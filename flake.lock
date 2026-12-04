@@ -1,0 +1,63 @@
+{
+  "nodes": {
+    "histos": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796279203,
+        "narHash": "sha256-llRXQycULr7cSxlOrMBp5wHRVf3jysczY8zGljp/SME=",
+        "owner": "chetgdp",
+        "repo": "histos",
+        "rev": "b4572c3b4aafbcdb26eca7f04170a6fa908c3bad",
+        "type": "github"
+      },
+      "original": {
+        "owner": "chetgdp",
+        "repo": "histos",
+        "rev": "b4572c3b4aafbcdb26eca7f04170a6fa908c3bad",
+        "type": "github"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1796087880,
+        "narHash": "sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "raylib": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1792077175,
+        "narHash": "sha256-z885D8MdNdx/sOG+xMfk2gwZfaIrgMnbW7Xx1Ee4f6M=",
+        "owner": "raysan5",
+        "repo": "raylib",
+        "rev": "02566453880e06bec97f5b8160fa6fe1e98397ca",
+        "type": "github"
+      },
+      "original": {
+        "owner": "raysan5",
+        "ref": "6.2",
+        "repo": "raylib",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "histos": "histos",
+        "nixpkgs": "nixpkgs",
+        "raylib": "raylib"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

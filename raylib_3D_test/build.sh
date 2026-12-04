@@ -1,10 +1,16 @@
 #!/bin/bash
 # Build raylib 6.2 (PLATFORM_WEB, WebGL1) + scene.c into one SINGLE_FILE emscripten JS, then pack with histos.
 set -e
-source /workspace/histos-c-wasm/emsdk/emsdk_env.sh >/dev/null 2>&1
-source "$HOME/.cargo/env"
-cd "$(dirname "$0")"; mkdir -p obj; cp -n ../histos-raylib-3d/obj/*.o obj/ 2>/dev/null || true
-RL=raylib/src
+if ! command -v emcc >/dev/null 2>&1 && [ -f /workspace/histos-c-wasm/emsdk/emsdk_env.sh ]; then
+  source /workspace/histos-c-wasm/emsdk/emsdk_env.sh >/dev/null 2>&1
+fi
+if ! command -v histos >/dev/null 2>&1 && [ -f "$HOME/.cargo/env" ]; then
+  source "$HOME/.cargo/env"
+fi
+cd "$(dirname "$0")"
+mkdir -p obj
+cp -n ../histos-raylib-3d/obj/*.o obj/ 2>/dev/null || true
+RL="${RAYLIB_SRC:-raylib/src}"
 CFG="-DPLATFORM_WEB -DGRAPHICS_API_OPENGL_ES2 \
  -DSUPPORT_MODULE_RAUDIO=0 -DSUPPORT_MODULE_RTEXT=0 -DSUPPORT_TRACELOG=0 \
  -DSUPPORT_SCREEN_CAPTURE=0 -DSUPPORT_COMPRESSION_API=0 -DSUPPORT_AUTOMATION_EVENTS=0 -DSUPPORT_GESTURES_SYSTEM=0 -DSUPPORT_CAMERA_SYSTEM=0 \

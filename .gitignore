@@ -2,3 +2,6 @@ obj/
 *.o
 scene.wasm.js
 index.html
+
+result
+result-*
