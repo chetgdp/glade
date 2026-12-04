@@ -14,7 +14,7 @@ Each project is a directory at the root.
 
 ## Dev shells
 
-Nix dev shells are scoped.
+Each project directory has a `devshell.nix` that defines its own dev env. The root flake collects those shells.
 
 - `nix develop` — shared tools for every project. Right now that is Histos.
 - `nix develop .#raylib_3D_test` — the shared tools, plus Emscripten and raylib 6.2 for `raylib_3D_test`.

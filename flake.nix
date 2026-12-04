@@ -1,8 +1,3 @@
-# going to leave some comments here for grok bot
-# this works for now, but as we start adding more and more projects to this repo
-# this will become unmaintainable and change too much, therefore
-# each project should get it's own file that defines its own dev env
-
 {
   description = "grokbot_play monorepo";
 
@@ -62,25 +57,23 @@
           };
         });
 
-      # basically this is the part that we should fix up
+      # Each project directory has a devshell.nix that owns that project's
+      # dev env. This flake only collects those shells. Shared tools stay
+      # in default. A new project adds its file and one attribute here.
       devShells = forAllSystems (system:
-        le
-        # basically this is the part that we should fix upt
+        let
           pkgs = nixpkgs.legacyPackages.${system};
-          shared = [ self.packages.${system}.histos ];
+          histosPkg = self.packages.${system}.histos;
         in
         {
-          # Monorepo shell: tools every project uses.
           default = pkgs.mkShell {
             name = "grokbot-play";
-            packages = shared;
+            packages = [ histosPkg ];
           };
 
-          # Project shell: shared tools, plus Emscripten and raylib 6.2.
-          raylib_3D_test = pkgs.mkShell {
-            name = "raylib_3D_test";
-            packages = shared ++ [ pkgs.emscripten ];
-            RAYLIB_SRC = "${raylib}/src";
+          raylib_3D_test = import ./raylib_3D_test/devshell.nix {
+            inherit pkgs raylib;
+            histos = histosPkg;
           };
         });
     };
