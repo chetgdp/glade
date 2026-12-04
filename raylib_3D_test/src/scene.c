@@ -161,9 +161,8 @@ typedef struct MoveParams {
     float wall_jump_cost;        // [doc] 0 for the first per airtime, 0.5 after (wiki Wall Jumping)
     float wall_fatigue_time;     // [doc] 1.25 s
     float wall_fatigue_min;      // [chosen] vertical scale at full fatigue
-    float wall_up_toward, wall_push_toward;   // [chosen] input toward wall: high vertical, low horizontal (shape doc)
-    float wall_up_neutral, wall_push_neutral; // [chosen]
-    float wall_up_away, wall_push_away;       // [chosen] input away: high horizontal, low vertical (shape doc)
+    float wall_launch_speed;     // [chosen] horizontal and vertical components are equal, so the launch is 45 deg up
+    float wall_away_min_dot;     // [chosen] cos(60 deg): input must lie in a 60 deg cone around the outward wall normal
     // mantle
     float mantle_max_h;          // [doc] 160 u ledge height (wiki Mantling, EMantle128 bucket)
     float mantle_reach;          // [chosen] 0.6 m from the body to the ledge
@@ -301,9 +300,7 @@ static Scene scene = {
         .stand_eye_h = 1.7f, .crouch_eye_h = 1.1f, .eye_h_rate = 6.0f,
         .down_dash_ticks = 28, .down_dash_cost = 0.5f, .down_dash_speed = 8.0f / 0.47f,
         .wall_reach = 0.3f, .wall_jump_cost = 0.5f, .wall_fatigue_time = 1.25f, .wall_fatigue_min = 0.5f,
-        .wall_up_toward = 295.0f * HU, .wall_push_toward = 1.5f,
-        .wall_up_neutral = 6.0f, .wall_push_neutral = 4.5f,
-        .wall_up_away = 4.0f, .wall_push_away = 7.0f,
+        .wall_launch_speed = 295.0f * HU, .wall_away_min_dot = 0.5f,
         .mantle_max_h = 160.0f * HU, .mantle_reach = 0.6f, .mantle_glide_speed = 550.0f * HU,
     },
     .move = { .mode = MODE_WALK, .grounded = 1, .stamina = 3.0f },
@@ -635,8 +632,9 @@ static int mantle_try(Scene *s, Vector3 fwd) {
   return 0;
 }
 
-// Air Space next to a wall. Velocity is set from the closest-point normal of the body
-// (wiki Corner Boosting), so at a box edge the normal tilts up and the jump goes steeper.
+// Air Space next to a wall, only if the movement input points away from the wall
+// within a cone around the outward normal. The launch follows that input vector,
+// with equal horizontal and vertical speed (45 deg up). Into the wall does not launch.
 static int wall_jump(Scene *s, Vector3 wish, int has_wish) {
   const MoveParams *p = &s->params;
   Player *pl = &s->player;
@@ -647,22 +645,21 @@ static int wall_jump(Scene *s, Vector3 wish, int has_wish) {
     if (gap <= p->wall_reach && fabsf(ni.y) < 0.7f && gap < best) { best = gap; n = ni; }
   }
   if (best > p->wall_reach) return 0;
+  if (!has_wish) return 0;
+  float nl = sqrtf(n.x * n.x + n.z * n.z);
+  if (nl < 1e-4f) return 0;
+  Vector3 nh = { n.x / nl, 0.0f, n.z / nl };
+  float away = wish.x * nh.x + wish.z * nh.z;
+  if (away < p->wall_away_min_dot) return 0;
   if (s->air.wall_jumps >= 1) {
     if (s->move.stamina < p->wall_jump_cost) return 0;
     s->move.stamina -= p->wall_jump_cost;
   }
-  float nl = sqrtf(n.x * n.x + n.z * n.z);
-  Vector3 nh = { n.x / nl, 0.0f, n.z / nl };
-  float wd = has_wish ? wish.x * nh.x + wish.z * nh.z : 0.0f;
-  float up = p->wall_up_neutral, push = p->wall_push_neutral;
-  if (wd < -0.3f)     { up = p->wall_up_toward; push = p->wall_push_toward; }
-  else if (wd > 0.3f) { up = p->wall_up_away;   push = p->wall_push_away; }
+  float speed = p->wall_launch_speed;
+  float up = speed;
   if (s->air.wall_fatigue > 0.0f)
     up *= 1.0f - (1.0f - p->wall_fatigue_min) * (s->air.wall_fatigue / p->wall_fatigue_time);
-  Vector3 v = pl->vel;
-  float vn = v.x * nh.x + v.z * nh.z;
-  // Keep speed along the wall (edge boosts stack with it); replace the rest.
-  pl->vel = (Vector3){ v.x - vn * nh.x + n.x * push, up + n.y * push, v.z - vn * nh.z + n.z * push };
+  pl->vel = (Vector3){ wish.x * speed, up, wish.z * speed };
   s->air.wall_jumps++;
   s->air.wall_fatigue = p->wall_fatigue_time;
   s->dash.active = 0;
