@@ -161,8 +161,7 @@ typedef struct MoveParams {
     float wall_jump_cost;        // [doc] 0 for the first per airtime, 0.5 after (wiki Wall Jumping)
     float wall_fatigue_time;     // [doc] 1.25 s
     float wall_fatigue_min;      // [chosen] vertical scale at full fatigue
-    float wall_launch_speed;     // [chosen] horizontal and vertical components are equal, so the launch is 45 deg up
-    float wall_away_min_dot;     // [chosen] cos(60 deg): input must lie in a 60 deg cone around the outward wall normal
+    float wall_launch_speed;     // [chosen] vertical speed; horizontal = input (into-wall part removed) * this, so away input is 45 deg up
     // mantle
     float mantle_max_h;          // [doc] 160 u ledge height (wiki Mantling, EMantle128 bucket)
     float mantle_reach;          // [chosen] 0.6 m from the body to the ledge
@@ -300,7 +299,7 @@ static Scene scene = {
         .stand_eye_h = 1.7f, .crouch_eye_h = 1.1f, .eye_h_rate = 6.0f,
         .down_dash_ticks = 28, .down_dash_cost = 0.5f, .down_dash_speed = 8.0f / 0.47f,
         .wall_reach = 0.3f, .wall_jump_cost = 0.5f, .wall_fatigue_time = 1.25f, .wall_fatigue_min = 0.5f,
-        .wall_launch_speed = 295.0f * HU, .wall_away_min_dot = 0.5f,
+        .wall_launch_speed = 295.0f * HU,
         .mantle_max_h = 160.0f * HU, .mantle_reach = 0.6f, .mantle_glide_speed = 550.0f * HU,
     },
     .move = { .mode = MODE_WALK, .grounded = 1, .stamina = 3.0f },
@@ -632,10 +631,11 @@ static int mantle_try(Scene *s, Vector3 fwd) {
   return 0;
 }
 
-// Air Space next to a wall, only if the movement input points away from the wall
-// within a cone around the outward normal. The launch follows that input vector,
-// with equal horizontal and vertical speed (45 deg up). Into the wall does not launch.
-static int wall_jump(Scene *s, Vector3 wish, int has_wish) {
+// [doc] Air Space next to a wall always wall-jumps, whatever keys are held.
+// [chosen] Movement input only adds horizontal direction: its into-wall component is
+// removed, so away = away+up 45 deg, along = forward/back+up, into wall or none = straight up.
+// Does not use the air jump, so wall jump -> air jump -> mantle still works.
+static int wall_jump(Scene *s, Vector3 wish) {
   const MoveParams *p = &s->params;
   Player *pl = &s->player;
   float best = 1e9f; Vector3 n = { 0, 0, 0 };
@@ -645,12 +645,12 @@ static int wall_jump(Scene *s, Vector3 wish, int has_wish) {
     if (gap <= p->wall_reach && fabsf(ni.y) < 0.7f && gap < best) { best = gap; n = ni; }
   }
   if (best > p->wall_reach) return 0;
-  if (!has_wish) return 0;
   float nl = sqrtf(n.x * n.x + n.z * n.z);
   if (nl < 1e-4f) return 0;
   Vector3 nh = { n.x / nl, 0.0f, n.z / nl };
-  float away = wish.x * nh.x + wish.z * nh.z;
-  if (away < p->wall_away_min_dot) return 0;
+  float into = wish.x * nh.x + wish.z * nh.z;
+  Vector3 h = wish;
+  if (into < 0.0f) { h.x -= into * nh.x; h.z -= into * nh.z; }
   if (s->air.wall_jumps >= 1) {
     if (s->move.stamina < p->wall_jump_cost) return 0;
     s->move.stamina -= p->wall_jump_cost;
@@ -659,7 +659,7 @@ static int wall_jump(Scene *s, Vector3 wish, int has_wish) {
   float up = speed;
   if (s->air.wall_fatigue > 0.0f)
     up *= 1.0f - (1.0f - p->wall_fatigue_min) * (s->air.wall_fatigue / p->wall_fatigue_time);
-  pl->vel = (Vector3){ wish.x * speed, up, wish.z * speed };
+  pl->vel = (Vector3){ h.x * speed, up, h.z * speed };
   s->air.wall_jumps++;
   s->air.wall_fatigue = p->wall_fatigue_time;
   s->dash.active = 0;
@@ -816,7 +816,7 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
   float vy_avg = pl->vel.y;
   if (!m->grounded) {
     if (jump_press && !jumped) {
-      if (wall_jump(s, wish, has_wish)) {
+      if (wall_jump(s, wish)) {
         jumped = 1;
       } else if (s->air.jumps < 1 && m->stamina >= 1.0f) {
         pl->vel.y = p->jump_speed;                              // air jump: 1 stamina, once per airtime
