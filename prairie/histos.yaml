@@ -1,0 +1,14 @@
+pack:
+  runtime:
+    enabled: false
+  metadata:
+    title: "Prairie"
+    author: "chǝЧ"
+    description: "A skybox and prairie grassland, drawn by raylib (WebGL) from procedural shaders, in one HTML file"
+  css:
+    - ./app.css
+  html:
+    - ./app.html
+  scripts:
+    - ./scene.wasm.js
+    - ./app.js
