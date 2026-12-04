@@ -188,6 +188,7 @@ typedef struct Dash {
     int active;
     int ground;             // 1 ground dash, 0 air dash
     int jump_locked;        // Space outside the window locks the dash-jump out for this dash
+    float miss_feedback_t;  // seconds left of the missed dash-jump color on the stamina bars
     float t;
     Vector3 dir;
     float along_before;     // air dash: speed along dir before the dash
@@ -752,6 +753,7 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
         jumped = 1;
       } else {
         s->dash.jump_locked = 1;
+        s->dash.miss_feedback_t = 0.75f;                        // bars show the miss, including a late press near the end of the dash
       }
     }
     // Ctrl during a ground dash: dash slide; a short tap is a short dash crouch cancel.
@@ -893,7 +895,8 @@ static void move_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed) {
   m->tick++;
   pl->prev_eye = eye_of(pl);
 
-  if (m->stamina < p->stamina_max) { m->stamina += dt / p->stamina_cooldown; if (m->stamina > p->stamina_max) m->stamina = p->stamina_max; }
+  m->stamina = p->stamina_max;                                 // infinite stamina for this test scene
+  if (s->dash.miss_feedback_t > 0.0f) s->dash.miss_feedback_t -= dt;
   if (s->air.wall_fatigue > 0.0f) s->air.wall_fatigue -= dt;
   if (s->air.air_control_t > 0.0f) s->air.air_control_t -= dt;
 
@@ -918,6 +921,7 @@ static void move_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed) {
     case MODE_MANTLE: mantle_tick(s, down); break;
     default:          walk_tick(s, down, pressed, wish, has_wish, fwd); break;
   }
+  m->stamina = p->stamina_max;
 }
 
 // Derived values: gravity from the documented jump, pad launch velocities from their arcs.
@@ -969,14 +973,16 @@ static void draw_pads(const JumpPads *ps) {
   }
 }
 
-// Crosshair and stamina bars; bars turn blue while the dash-jump window is open.
+// Crosshair and stamina bars. Blue while the dash-jump window is open; red after a missed dash-jump.
 static void draw_hud(const Scene *s) {
   int w = s->input.width, h = s->input.height;
   DrawRectangle(w / 2 - 2, h / 2 - 2, 4, 4, (Color){ 255, 255, 255, 200 });
   const Dash *d = &s->dash;
   int window = d->active && d->ground && !d->jump_locked &&
                d->t >= s->params.dash_jump_open && d->t <= s->params.dash_jump_close;
-  Color fill = window ? (Color){ 90, 190, 255, 235 } : (Color){ 255, 255, 255, 220 };
+  Color fill = (Color){ 255, 255, 255, 220 };
+  if (d->miss_feedback_t > 0.0f) fill = (Color){ 230, 70, 64, 235 };   // missed dash-jump
+  else if (window) fill = (Color){ 90, 190, 255, 235 };               // dash-jump window
   int bars = (int)s->params.stamina_max, bw = 36, bh = 6, gap = 6;
   int x = w / 2 - (bars * bw + (bars - 1) * gap) / 2, y = h / 2 + 40;
   for (int i = 0; i < bars; i++, x += bw + gap) {
