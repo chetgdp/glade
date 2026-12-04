@@ -1,9 +1,6 @@
 #!/bin/bash
 # Build raylib 6.2 (PLATFORM_WEB, WebGL1) + scene.c into one SINGLE_FILE emscripten JS, then pack with histos.
 set -e
-if ! command -v emcc >/dev/null 2>&1 && [ -f /workspace/histos-c-wasm/emsdk/emsdk_env.sh ]; then
-  source /workspace/histos-c-wasm/emsdk/emsdk_env.sh >/dev/null 2>&1
-fi
 if ! command -v histos >/dev/null 2>&1 && [ -f "$HOME/.cargo/env" ]; then
   source "$HOME/.cargo/env"
 fi
