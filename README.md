@@ -21,7 +21,13 @@ Nix dev shells are scoped.
 
 ## Publish
 
-A push to `main` builds `raylib_3D_test` in its Nix dev shell and publishes the packed HTML to the GitHub Pages repo as `raylib_3D_test.html`.
+The packed HTML is built here, in the project Nix shell, and committed in the project:
 
-The workflow is `.github/workflows/publish-pages.yml`. It needs a repository secret `PAGES_TOKEN` that can write Contents on `chetgdp/chetgdp.github.io`.
+```sh
+nix develop .#raylib_3D_test --command bash -c 'cd raylib_3D_test && ./build.sh'
+```
+
+That writes `raylib_3D_test/raylib_3D_test.html`.
+
+CD does not build. When that committed file lands on `main`, `.github/workflows/publish-pages.yml` copies it to [chetgdp/chetgdp.github.io](https://github.com/chetgdp/chetgdp.github.io) as `raylib_3D_test.html`.
 

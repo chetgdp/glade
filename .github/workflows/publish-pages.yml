@@ -1,13 +1,10 @@
-name: Publish raylib_3D_test to GitHub Pages
+name: Copy raylib_3D_test HTML to GitHub Pages
 
 on:
   push:
     branches: [main]
     paths:
-      - "raylib_3D_test/**"
-      - "flake.nix"
-      - "flake.lock"
-      - "nix/**"
+      - "raylib_3D_test/raylib_3D_test.html"
       - ".github/workflows/publish-pages.yml"
   workflow_dispatch:
 
@@ -15,25 +12,17 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  copy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: cachix/install-nix-action@v31
-        with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
-
-      - name: Build packed HTML
-        run: nix develop .#raylib_3D_test --command bash -c 'cd raylib_3D_test && ./build.sh'
-
-      - name: Check packed HTML
+      - name: Check committed HTML
         run: |
-          test -s raylib_3D_test/index.html
-          grep -q '<!DOCTYPE html>' raylib_3D_test/index.html
+          test -s raylib_3D_test/raylib_3D_test.html
+          grep -q '<!DOCTYPE html>' raylib_3D_test/raylib_3D_test.html
 
-      - name: Publish raylib_3D_test.html
+      - name: Copy into the Pages repo
         env:
           PAGES_TOKEN: ${{ secrets.PAGES_TOKEN }}
         run: |
@@ -44,7 +33,7 @@ jobs:
           fi
           dir="$(mktemp -d)"
           git clone --depth 1 "https://x-access-token:${PAGES_TOKEN}@github.com/chetgdp/chetgdp.github.io.git" "$dir"
-          cp raylib_3D_test/index.html "$dir/raylib_3D_test.html"
+          cp raylib_3D_test/raylib_3D_test.html "$dir/raylib_3D_test.html"
           cd "$dir"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -53,5 +42,5 @@ jobs:
             echo "raylib_3D_test.html is already up to date"
             exit 0
           fi
-          git commit -m "Publish raylib_3D_test.html from grokbot_play ${GITHUB_SHA}"
+          git commit -m "Copy raylib_3D_test.html from grokbot_play ${GITHUB_SHA}"
           git push origin main

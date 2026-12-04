@@ -23,5 +23,5 @@ emcc src/scene.c obj/*.o -o scene.wasm.js -I$RL -Oz -flto $CFG \
   -sINITIAL_MEMORY=16MB -sALLOW_MEMORY_GROWTH=0 -sSTACK_SIZE=256KB -sMIN_WEBGL_VERSION=1 -sMAX_WEBGL_VERSION=1 \
   --closure 1
 ls -l scene.wasm.js
-histos histos.yaml -o index.html
-ls -l index.html
+histos histos.yaml -o raylib_3D_test.html
+ls -l raylib_3D_test.html
