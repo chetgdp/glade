@@ -1,0 +1,57 @@
+name: Publish raylib_3D_test to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "raylib_3D_test/**"
+      - "flake.nix"
+      - "flake.lock"
+      - "nix/**"
+      - ".github/workflows/publish-pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Build packed HTML
+        run: nix develop .#raylib_3D_test --command bash -c 'cd raylib_3D_test && ./build.sh'
+
+      - name: Check packed HTML
+        run: |
+          test -s raylib_3D_test/index.html
+          grep -q '<!DOCTYPE html>' raylib_3D_test/index.html
+
+      - name: Publish raylib_3D_test.html
+        env:
+          PAGES_TOKEN: ${{ secrets.PAGES_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PAGES_TOKEN}" ]; then
+            echo "PAGES_TOKEN is not set. Add a repository secret that can write Contents on chetgdp/chetgdp.github.io."
+            exit 1
+          fi
+          dir="$(mktemp -d)"
+          git clone --depth 1 "https://x-access-token:${PAGES_TOKEN}@github.com/chetgdp/chetgdp.github.io.git" "$dir"
+          cp raylib_3D_test/index.html "$dir/raylib_3D_test.html"
+          cd "$dir"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add raylib_3D_test.html
+          if git diff --cached --quiet; then
+            echo "raylib_3D_test.html is already up to date"
+            exit 0
+          fi
+          git commit -m "Publish raylib_3D_test.html from grokbot_play ${GITHUB_SHA}"
+          git push origin main
