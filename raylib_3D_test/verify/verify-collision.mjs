@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { spawn } from 'child_process';
-const port = 9343, dir = path.dirname(fileURLToPath(import.meta.url)) + path.sep;
+const port = 9343, dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') + path.sep;
 const B = [[-4,3.5,-34,10,7,16],[10,2.5,-30,8,5,7],[-15,1.75,-24,5,3.5,5],[7,5,-44,4,10,4],[4,2,-17,4,4,4]];
 const R = 0.4;
 const sd = (x,y,z) => Math.min(...B.map(([cx,cy,cz,w,h,l]) => {

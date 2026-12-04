@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { spawn } from 'child_process';
-const port = 9344, dir = path.dirname(fileURLToPath(import.meta.url)) + path.sep;
+const port = 9344, dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') + path.sep;
 try { fs.rmSync('/tmp/raylib-3d-test-chrome3', { recursive: true, force: true }); } catch {}
 const chrome = spawn('google-chrome', ['--headless=new','--no-sandbox','--use-angle=swiftshader','--enable-unsafe-swiftshader',
   `--remote-debugging-port=${port}`,'--user-data-dir=/tmp/raylib-3d-test-chrome3','--window-size=1280,720','about:blank'],{stdio:'ignore'});

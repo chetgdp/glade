@@ -6,9 +6,9 @@ pack:
     author: "chǝЧ"
     description: "A raylib 3D test, packed by Histos into one HTML file"
   css:
-    - ./app.css
+    - ./web/app.css
   html:
-    - ./app.html
+    - ./web/app.html
   scripts:
     - ./scene.wasm.js
-    - ./app.js
+    - ./web/app.js

@@ -14,7 +14,7 @@ mkdir -p obj
 for m in rcore rshapes rtextures rmodels; do
   emcc -c $RL/$m.c -o obj/$m.o -Oz -flto -std=gnu99 $CFG -I$RL -I$RL/external/glfw/include -w
 done
-emcc scene.c obj/*.o -o scene.wasm.js -I$RL -Oz -flto $CFG \
+emcc src/scene.c obj/*.o -o scene.wasm.js -I$RL -Oz -flto $CFG \
   -sUSE_GLFW=3 -sSINGLE_FILE=1 -sENVIRONMENT=web -sFILESYSTEM=0 -sMALLOC=emmalloc \
   -sMODULARIZE=1 -sEXPORT_NAME=RaylibApp -sEXPORTED_FUNCTIONS=_main,_rl_frames,_rl_locked,_rl_pitch,_rl_yaw,_rl_x,_rl_y,_rl_z,_rl_fovx,_rl_fovy,_rl_aspect,_rl_feet_y,_rl_hspeed,_rl_vy,_rl_stamina,_rl_state \
   -sINITIAL_MEMORY=16MB -sALLOW_MEMORY_GROWTH=0 -sSTACK_SIZE=256KB -sMIN_WEBGL_VERSION=1 -sMAX_WEBGL_VERSION=1 \

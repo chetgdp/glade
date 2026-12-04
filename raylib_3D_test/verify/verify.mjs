@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { spawn } from 'child_process';
-const port = 9342, dir = path.dirname(fileURLToPath(import.meta.url)) + path.sep;
+const port = 9342, dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') + path.sep;
 const SENS = 1.0, MYAW = 0.022, DEG = Math.PI / 180;
 const radPerCount = SENS * MYAW * DEG;
 function scaleFOVByWidthRatio(fovDegrees, ratio) {
