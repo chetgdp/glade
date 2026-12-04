@@ -1,4 +1,4 @@
-// Prairie: procedural skybox + prairie ground, drawn by raylib (WebGL1 via rlgl).
+// raylib 3D test: procedural skybox and ground, drawn by raylib (WebGL1 via rlgl).
 // First-person, camera-only Deadlock movement on Deadlock's default keys, pointer-lock look.
 #include "raylib.h"
 #include "raymath.h"
@@ -149,7 +149,7 @@ typedef struct MoveParams {
     float slide_delay_land;      // [doc] 0.75 s from landing
     float slide_delay_mantle;    // [doc] 0.75 s from mantling
     float slide_delay_walk;      // [doc] 0.60 s from walk/run
-    float stand_eye_h;           // 1.7 m, the prairie spawn eye height
+    float stand_eye_h;           // 1.7 m, the spawn eye height
     float crouch_eye_h;          // [chosen] 1.1 m
     float eye_h_rate;            // [chosen] 6 m/s crouch transition
     // down dash
@@ -1063,7 +1063,7 @@ static Shader mk(const char *fsBody) {
 
 int main(void) {
   SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_WINDOW_RESIZABLE);
-  InitWindow(960, 540, "prairie");
+  InitWindow(960, 540, "raylib_3D_test");
   rlSetClipPlanes(0.1, 1500.0);
   scene.input.width = GetScreenWidth();
   scene.input.height = GetScreenHeight();

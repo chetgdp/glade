@@ -1,14 +1,16 @@
 import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { spawn } from 'child_process';
-const port = 9343, dir = '/workspace/histos-prairie/';
+const port = 9343, dir = path.dirname(fileURLToPath(import.meta.url)) + path.sep;
 const B = [[-4,3.5,-34,10,7,16],[10,2.5,-30,8,5,7],[-15,1.75,-24,5,3.5,5],[7,5,-44,4,10,4],[4,2,-17,4,4,4]];
 const R = 0.4;
 const sd = (x,y,z) => Math.min(...B.map(([cx,cy,cz,w,h,l]) => {
   const dx=Math.max(Math.abs(x-cx)-w/2,0), dy=Math.max(Math.abs(y-cy)-h/2,0), dz=Math.max(Math.abs(z-cz)-l/2,0);
   return Math.hypot(dx,dy,dz); }));
-try { fs.rmSync('/tmp/histos-prairie-chrome2', { recursive: true, force: true }); } catch {}
+try { fs.rmSync('/tmp/raylib-3d-test-chrome2', { recursive: true, force: true }); } catch {}
 const chrome = spawn('google-chrome', ['--headless=new','--no-sandbox','--use-angle=swiftshader','--enable-unsafe-swiftshader',
-  `--remote-debugging-port=${port}`,'--user-data-dir=/tmp/histos-prairie-chrome2','--window-size=1280,720','about:blank'],{stdio:'ignore'});
+  `--remote-debugging-port=${port}`,'--user-data-dir=/tmp/raylib-3d-test-chrome2','--window-size=1280,720','about:blank'],{stdio:'ignore'});
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let targets;
 for (let i=0;i<50;i++){ try{ targets=await (await fetch(`http://127.0.0.1:${port}/json`)).json(); if(targets.find(t=>t.type==='page'))break;}catch{} await sleep(200); }

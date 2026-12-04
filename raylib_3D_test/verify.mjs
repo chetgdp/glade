@@ -1,6 +1,8 @@
 import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { spawn } from 'child_process';
-const port = 9342, dir = '/workspace/histos-prairie/';
+const port = 9342, dir = path.dirname(fileURLToPath(import.meta.url)) + path.sep;
 const SENS = 1.0, MYAW = 0.022, DEG = Math.PI / 180;
 const radPerCount = SENS * MYAW * DEG;
 function scaleFOVByWidthRatio(fovDegrees, ratio) {
@@ -9,10 +11,10 @@ function scaleFOVByWidthRatio(fovDegrees, ratio) {
   t *= ratio;
   return (180 / Math.PI) * Math.atan(t) * 2;
 }
-try { fs.rmSync('/tmp/histos-prairie-chrome', { recursive: true, force: true }); } catch {}
+try { fs.rmSync('/tmp/raylib-3d-test-chrome', { recursive: true, force: true }); } catch {}
 const chrome = spawn('google-chrome', [
   '--headless=new', '--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
-  `--remote-debugging-port=${port}`, '--user-data-dir=/tmp/histos-prairie-chrome',
+  `--remote-debugging-port=${port}`, '--user-data-dir=/tmp/raylib-3d-test-chrome',
   '--window-size=1280,720', 'about:blank'
 ], { stdio: 'ignore' });
 const sleep = ms => new Promise(r => setTimeout(r, ms));

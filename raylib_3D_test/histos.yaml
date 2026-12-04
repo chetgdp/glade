@@ -2,9 +2,9 @@ pack:
   runtime:
     enabled: false
   metadata:
-    title: "Prairie"
+    title: "raylib_3D_test"
     author: "chǝЧ"
-    description: "A skybox and prairie grassland, drawn by raylib (WebGL) from procedural shaders, in one HTML file"
+    description: "A raylib 3D test, packed by Histos into one HTML file"
   css:
     - ./app.css
   html:

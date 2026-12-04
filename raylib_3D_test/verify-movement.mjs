@@ -1,9 +1,11 @@
 import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { spawn } from 'child_process';
-const port = 9344, dir = '/workspace/histos-prairie/';
-try { fs.rmSync('/tmp/histos-prairie-chrome3', { recursive: true, force: true }); } catch {}
+const port = 9344, dir = path.dirname(fileURLToPath(import.meta.url)) + path.sep;
+try { fs.rmSync('/tmp/raylib-3d-test-chrome3', { recursive: true, force: true }); } catch {}
 const chrome = spawn('google-chrome', ['--headless=new','--no-sandbox','--use-angle=swiftshader','--enable-unsafe-swiftshader',
-  `--remote-debugging-port=${port}`,'--user-data-dir=/tmp/histos-prairie-chrome3','--window-size=1280,720','about:blank'],{stdio:'ignore'});
+  `--remote-debugging-port=${port}`,'--user-data-dir=/tmp/raylib-3d-test-chrome3','--window-size=1280,720','about:blank'],{stdio:'ignore'});
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let targets;
 for (let i=0;i<50;i++){ try{ targets=await (await fetch(`http://127.0.0.1:${port}/json`)).json(); if(targets.find(t=>t.type==='page'))break;}catch{} await sleep(200); }
