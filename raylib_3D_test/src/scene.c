@@ -286,7 +286,7 @@ static Scene scene = {
         .move_speed = 6.7f, .sprint_speed = 1.8f, .crouch_speed = 4.8f,
         .sv_friction = 4.0f, .sv_stopspeed = 100.0f * HU, .sv_accelerate = 10.0f, .sv_airaccelerate = 10.0f,
         .air_speed_cap = 30.0f * HU, .air_drag = 0.2f,
-        .jump_speed = 295.0f * HU, .jump_height = 45.0f * HU, .gravity = 0.0f,   // gravity set in init_movement
+        .jump_speed = 295.0f * HU, .jump_height = 60.0f * HU, .gravity = 0.0f,   // gravity set in init_movement
         .stamina_max = 3.0f, .stamina_cooldown = 4.5f,
         .ground_dash_time = 0.68f, .air_dash_time = 0.47f,
         .ground_dash_speed = 10.0f / 0.68f, .air_dash_speed = 8.0f / 0.47f, .air_dash_cap = 700.0f * HU,

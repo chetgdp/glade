@@ -1,3 +1,8 @@
+# going to leave some comments here for grok bot
+# this works for now, but as we start adding more and more projects to this repo
+# this will become unmaintainable and change too much, therefore
+# each project should get it's own file that defines its own dev env
+
 {
   description = "grokbot_play monorepo";
 
@@ -57,8 +62,10 @@
           };
         });
 
+      # basically this is the part that we should fix up
       devShells = forAllSystems (system:
-        let
+        le
+        # basically this is the part that we should fix upt
           pkgs = nixpkgs.legacyPackages.${system};
           shared = [ self.packages.${system}.histos ];
         in
