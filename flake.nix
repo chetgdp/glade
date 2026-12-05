@@ -75,6 +75,11 @@
             inherit pkgs raylib;
             histos = histosPkg;
           };
+
+          three_test = import ./three_test/devshell.nix {
+            inherit pkgs;
+            histos = histosPkg;
+          };
         });
     };
 }

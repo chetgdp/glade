@@ -18,6 +18,7 @@ Each project directory has a `devshell.nix` that defines its own dev env. The ro
 
 - `nix develop` — shared tools for every project. Right now that is Histos.
 - `nix develop .#raylib_3D_test` — the shared tools, plus Emscripten and raylib 6.2 for `raylib_3D_test`.
+- `nix develop .#three_test` — the shared tools, plus bun for `three_test`. three.js comes from npm through bun, pinned in `three_test/package.json` and `three_test/bun.lock`.
 
 ## Publish
 

@@ -1,0 +1,13 @@
+pack:
+  runtime:
+    enabled: false
+  metadata:
+    title: "three_test"
+    author: "chǝЧ"
+    description: "A three.js test, bundled by bun and packed by Histos into one HTML file"
+  css:
+    - ./web/app.css
+  html:
+    - ./web/app.html
+  scripts:
+    - ./three_test.bundle.js
