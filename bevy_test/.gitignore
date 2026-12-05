@@ -1,0 +1,3 @@
+target/
+bevy_test_bg.wasm
+bevy_test.js

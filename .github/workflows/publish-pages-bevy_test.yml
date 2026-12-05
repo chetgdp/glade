@@ -1,0 +1,46 @@
+name: Copy bevy_test HTML to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "bevy_test/bevy_test.html"
+      - ".github/workflows/publish-pages-bevy_test.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check committed HTML
+        run: |
+          test -s bevy_test/bevy_test.html
+          grep -q '<!DOCTYPE html>' bevy_test/bevy_test.html
+
+      - name: Copy into the Pages repo
+        env:
+          PAGES_TOKEN: ${{ secrets.PAGES_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PAGES_TOKEN}" ]; then
+            echo "PAGES_TOKEN is not set. Add a repository secret that can write Contents on chetgdp/chetgdp.github.io."
+            exit 1
+          fi
+          dir="$(mktemp -d)"
+          git clone --depth 1 "https://x-access-token:${PAGES_TOKEN}@github.com/chetgdp/chetgdp.github.io.git" "$dir"
+          cp bevy_test/bevy_test.html "$dir/bevy_test.html"
+          cd "$dir"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bevy_test.html
+          if git diff --cached --quiet; then
+            echo "bevy_test.html is already up to date"
+            exit 0
+          fi
+          git commit -m "Copy bevy_test.html from grokbot_play ${GITHUB_SHA}"
+          git push origin main

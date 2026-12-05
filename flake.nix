@@ -80,6 +80,11 @@
             inherit pkgs;
             histos = histosPkg;
           };
+
+          bevy_test = import ./bevy_test/devshell.nix {
+            inherit pkgs;
+            histos = histosPkg;
+          };
         });
     };
 }

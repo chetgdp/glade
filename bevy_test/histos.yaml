@@ -1,0 +1,21 @@
+pack:
+  # core.js decodes the brotli WASM and calls wasm_bindgen(bytes); Bevy's main() is the start function.
+  runtime:
+    enabled: true
+    icon: false
+    core: true
+    decoder: true
+  metadata:
+    title: "bevy_test"
+    author: "chǝЧ"
+    description: "A Bevy test, compiled to WASM and packed by Histos into one HTML file"
+  css:
+    - ./web/app.css
+  html:
+    - ./web/app.html
+  wasm:
+    app:
+      binary: ./bevy_test_bg.wasm
+      glue: ./bevy_test.js
+      id: "bin-wasm-app"
+      compression: "brotli"

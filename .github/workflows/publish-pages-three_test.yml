@@ -1,0 +1,46 @@
+name: Copy three_test HTML to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "three_test/three_test.html"
+      - ".github/workflows/publish-pages-three_test.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check committed HTML
+        run: |
+          test -s three_test/three_test.html
+          grep -q '<!DOCTYPE html>' three_test/three_test.html
+
+      - name: Copy into the Pages repo
+        env:
+          PAGES_TOKEN: ${{ secrets.PAGES_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PAGES_TOKEN}" ]; then
+            echo "PAGES_TOKEN is not set. Add a repository secret that can write Contents on chetgdp/chetgdp.github.io."
+            exit 1
+          fi
+          dir="$(mktemp -d)"
+          git clone --depth 1 "https://x-access-token:${PAGES_TOKEN}@github.com/chetgdp/chetgdp.github.io.git" "$dir"
+          cp three_test/three_test.html "$dir/three_test.html"
+          cd "$dir"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add three_test.html
+          if git diff --cached --quiet; then
+            echo "three_test.html is already up to date"
+            exit 0
+          fi
+          git commit -m "Copy three_test.html from grokbot_play ${GITHUB_SHA}"
+          git push origin main

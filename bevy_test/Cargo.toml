@@ -1,0 +1,28 @@
+[package]
+name = "bevy_test"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# Only what a lit, spinning cube on WebGL2 needs. Default features pull in audio, UI, text, gltf, gamepads...
+bevy = { version = "=0.20.1", default-features = false, features = [
+  "std",
+  "web",
+  "webgl2",
+  "bevy_winit",
+  "bevy_window",
+  "bevy_asset",
+  "bevy_render",
+  "bevy_core_pipeline",
+  "bevy_pbr",
+  "bevy_log",
+] }
+# Must equal the wasm-bindgen-cli in devshell.nix.
+wasm-bindgen = "=0.2.130"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
