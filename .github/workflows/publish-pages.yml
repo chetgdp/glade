@@ -43,4 +43,11 @@ jobs:
             exit 0
           fi
           git commit -m "Copy raylib_3D_test.html from grokbot_play ${GITHUB_SHA}"
-          git push origin main
+          # The three copy workflows can run at once and each pushes to the same branch.
+          # They touch different files, so rebasing onto the other's commit never conflicts.
+          for attempt in 1 2 3 4 5; do
+            git push origin main && exit 0
+            sleep $((attempt * 3))
+            git pull --rebase origin main
+          done
+          exit 1
