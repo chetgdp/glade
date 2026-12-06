@@ -25,7 +25,7 @@ Scene g = {
     .page = DEFAULT_PAGE,
     .scroll = DEFAULT_SCROLL,
     .fire = DEFAULT_FIRE,
-    .embers = DEFAULT_EMBERS,
+    .heads = DEFAULT_HEADS,
     .tick_dt = TICK_DT,
 };
 
@@ -144,8 +144,8 @@ static void wrap_article(Page *P) {
 
 // --- fit ---------------------------------------------------------------------------------
 // From the output end: the screen size sets how much wall is visible; the text must stay at a
-// readable size, so the column narrows on narrow screens. The sheet is the wall window divided
-// by the shadow scale, about the fire's light.
+// readable size, so the column narrows on narrow screens. The window of letters is the visible
+// wall (plus a margin) divided by the shadow scale, about the fire's light.
 
 #define MAX_MASK 2048          // WebGL2 guarantees MAX_TEXTURE_SIZE >= 2048
 
@@ -157,50 +157,40 @@ void fit_layout(Scene *s) {
     int sh = s->input.height > 0 ? s->input.height : GetScreenHeight();
     float frac = sc->max > 0.0f ? sc->pos / sc->max : 0.0f;
 
+    // Visible wall, measured square-on at the eye's distance (the slight upward look is ignored).
     float aspect = (sh > 0) ? (float)sw / (float)sh : 1.0f;
-    float half_h = atanf(tanf(0.5f * v->fovy * DEG2RAD) * aspect);
-    v->visible_w = 2.0f * v->eye.z * tanf(half_h);
+    float tan_v = tanf(0.5f * v->fovy * DEG2RAD);
+    v->visible_h = 2.0f * v->eye.z * tan_v;
+    v->visible_w = v->visible_h * aspect;
     v->px_per_m = (float)sw / v->visible_w;
     v->fit_w = sw; v->fit_h = sh;
 
-    float avail = P->col_fill * v->visible_w;                     // m of wall for frame + column
-    float edge_em = 2.0f * (P->pad_em + P->frame_em);
+    float avail = P->col_fill * v->visible_w;                     // m of wall for the column and its margins
+    float edge_em = 2.0f * P->pad_em;
     float em = fminf(P->em_max, avail / (P->min_col_em + edge_em));
     P->em = em;
     float col_m = fminf(P->max_col_em * em, avail - edge_em * em);
     P->col_em = col_m / em;
     wrap_article(P);
-    P->win_em = P->win_h / em;
-    sc->max = fmaxf(0.0f, P->total_em + 2.0f * P->pad_em - P->win_em);
 
-    // wall rects (m): the window is the column plus padding; the frame wraps it
-    float M = P->shadow_scale;
+    float win_m = v->visible_h * (1.0f + P->win_margin);          // wall metres the window spans
+    P->win_em = win_m / em;
+    P->lead_em = P->lead_frac * P->win_em;
+    sc->max = fmaxf(0.0f, P->total_em + P->lead_em - P->end_frac * P->win_em);
+
+    // window on the wall: the column and margins, centred on the eye, spanning win_m around the look target
+    float M = P->shadow_scale = s->fire.base.z / (s->fire.base.z - P->occ_z);
     Vector3 Lp = { s->fire.base.x, s->fire.base.y + s->fire.light_y, s->fire.base.z };
-    P->occ_z = Lp.z * (M - 1.0f) / M;
-    float in_half = 0.5f * col_m + P->pad_em * em;
-    float fr = P->frame_em * em;
-    float in_x0 = -in_half, in_x1 = in_half, in_y0 = P->win_y0, in_y1 = P->win_y0 + P->win_h;
-    float out_x0 = in_x0 - fr, out_x1 = in_x1 + fr, out_y1 = in_y1 + fr, out_y0 = in_y0 - fr;
-    #define PX(a) (Lp.x + ((a) - Lp.x) / M)
-    #define PY(a) (Lp.y + ((a) - Lp.y) / M)
-    P->x0 = PX(out_x0);
-    P->w = PX(out_x1) - P->x0;
-    P->h = PY(out_y1);
+    float half = 0.5f * col_m + P->pad_em * em;
+    float wall_y0 = v->target.y - 0.5f * win_m;
+    P->x0 = Lp.x + (v->eye.x - half - Lp.x) / M;
+    P->y0 = Lp.y + (wall_y0 - Lp.y) / M;
+    P->w = 2.0f * half / M;
+    P->h = win_m / M;
     P->ppm = (float)P->mask_em_px / (em / M);
     float big = fmaxf(P->w, P->h) * P->ppm;
     if (big > MAX_MASK) P->ppm *= MAX_MASK / big;
     P->px_em = P->ppm * em / M;
-    #define TX(a) ((PX(a) - P->x0) * P->ppm)
-    #define TY(a) ((P->h - PY(a)) * P->ppm)
-    P->win_px   = (Rectangle){ TX(in_x0), TY(in_y1), TX(in_x1) - TX(in_x0), TY(in_y0) - TY(in_y1) };
-    P->frame_px = (Rectangle){ TX(out_x0), TY(out_y1), TX(out_x1) - TX(out_x0), TY(out_y0) - TY(out_y1) };
-    P->pole_w_px = P->pole_w / M * P->ppm;
-    P->pole_x_px[0] = P->frame_px.x + 0.2f * P->frame_px.width;
-    P->pole_x_px[1] = P->frame_px.x + 0.8f * P->frame_px.width;
-    #undef PX
-    #undef PY
-    #undef TX
-    #undef TY
 
     int mw = (int)ceilf(P->w * P->ppm), mh = (int)ceilf(P->h * P->ppm);
     if (P->mask.id == 0 || P->mask.texture.width != mw || P->mask.texture.height != mh) {

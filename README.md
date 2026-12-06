@@ -15,9 +15,9 @@ Each project is a directory at the root.
 - [`bevy_test`](bevy_test/) — Bevy spinning cube, compiled to WASM with wasm-bindgen, packed by Histos into one offline HTML file.
   - `src/` — `main.rs` wiring; `default.rs` tunables; `game.rs` components/resources; `init.rs`, `update.rs` (FixedUpdate 64 Hz), `draw.rs`
   - `verify/` — headless Chrome check
-- [`cave_test`](cave_test/) — Plato's cave as a scrollable article: a flickering fire throws the shadow of a framed sheet of cut-out text onto a wall, and you read the shadows. raylib + C on WebGL2, packed by Histos into one offline HTML file.
+- [`cave_test`](cave_test/) — Plato's cave, seen as the prisoner: you sit facing a rough rock wall, the fire and the carried letters are behind you, and the article is the letters' flickering shadow on the rock. Scroll to read. raylib + C on WebGL2, packed by Histos into one offline HTML file.
   - `article.txt` — the words on the wall: Republic VII 514a–517c, Jowett's translation (public domain, Project Gutenberg #1497). `# ` title, `## ` subtitle, blank line between paragraphs. Swap the file for other words.
-  - `src/` — `scene.h` structs; `default.h` tunables; `game.h` the one `Scene g`; `init.c` fonts, line wrap, fit to screen; `update.c` 64 Hz scroll, flicker, embers, camera sway; `draw.c` per-frame sheet mask and the scene; `main.c` loop
+  - `src/` — `scene.h` structs; `default.h` tunables; `game.h` the one `Scene g`; `init.c` fonts, line wrap, fit to screen; `update.c` 64 Hz scroll, flicker, camera sway; `draw.c` per-frame letter mask and the scene; `main.c` loop
   - `src/shaders/` — GLSL ES 3.00, compiled in with `#embed`
   - `verify/` — headless Chrome check: wheel scroll top to end, touch on a phone viewport, flicker pair
 

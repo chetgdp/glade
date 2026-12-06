@@ -15,7 +15,7 @@ void fit_layout(Scene *s);     // camera fit, line wrap and sheet geometry for t
 
 // update.c
 void sample_input(Scene *s);
-void tick(Scene *s);           // one 64 Hz step: scroll, flicker, embers, camera sway
+void tick(Scene *s);           // one 64 Hz step: scroll, flicker, camera sway
 float noise1(float x);
 
 // draw.c

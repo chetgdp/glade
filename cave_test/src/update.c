@@ -1,5 +1,5 @@
 // update.c
-// frame input sampling and the 64 Hz simulation: scroll, fire flicker, embers, camera sway.
+// frame input sampling and the 64 Hz simulation: scroll, fire flicker, camera sway.
 #include "game.h"
 
 // Per frame: raylib for keys and mouse; the page's JS listeners for wheel and touch, which
@@ -21,7 +21,7 @@ void sample_input(Scene *s) {
 
     const Page *P = &s->page;
     const Scroll *sc = &s->scroll;
-    float line = sc->key_lines * P->line_h, page = sc->page_frac * P->win_em;
+    float line = sc->key_lines * P->line_h, page = sc->page_frac * P->win_em / (1.0f + P->win_margin);
     int shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
     #define HIT(k) (IsKeyPressed(k) || IsKeyPressedRepeat(k))
     if (HIT(KEY_DOWN)) in->key_em += line;
@@ -46,13 +46,6 @@ float noise1(float x) {
     return hash1(i) + (hash1(i + 1) - hash1(i)) * u;
 }
 
-static unsigned int xorshift(unsigned int *st) {
-    unsigned int x = *st;
-    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
-    return *st = x;
-}
-static float frand(unsigned int *st) { return (float)(xorshift(st) & 0xffffffu) / (float)0xffffff; }   // 0..1
-
 // Flicker: three octaves of noise. Slow breathing, a medium waver, and the fast puffing.
 // One value, level, drives intensity, colour temperature and the flame's look, so they agree.
 static void tick_fire(Fire *f, float dt) {
@@ -69,28 +62,6 @@ static void tick_fire(Fire *f, float dt) {
         f->base.y + f->light_y + f->sway.y * (2.0f * level - 1.0f),
         f->base.z,
     };
-}
-
-static void tick_embers(Embers *e, const Fire *f, float dt) {
-    e->spawn_accum += e->rate * dt;
-    for (int i = 0; i < MAX_EMBERS; i++) {
-        if (e->life[i] <= 0.0f) {
-            if (e->spawn_accum < 1.0f) continue;
-            e->spawn_accum -= 1.0f;
-            float a = frand(&e->rng) * 2.0f * PI, r = 0.15f * sqrtf(frand(&e->rng));
-            e->pos[i] = (Vector3){ f->base.x + r * cosf(a), f->base.y + 0.25f, f->base.z + r * sinf(a) };
-            e->vel[i] = (Vector3){ (frand(&e->rng) - 0.5f) * 0.6f, 0.6f + frand(&e->rng) * 0.9f, (frand(&e->rng) - 0.5f) * 0.6f };
-            e->life[i] = e->lifetime * (0.5f + 0.5f * frand(&e->rng));
-            continue;
-        }
-        e->life[i] -= dt;
-        e->vel[i].x += (frand(&e->rng) - 0.5f) * 3.0f * dt;     // turbulence
-        e->vel[i].z += (frand(&e->rng) - 0.5f) * 3.0f * dt;
-        e->vel[i].y += e->rise * dt;
-        e->vel[i] = Vector3Scale(e->vel[i], 1.0f - e->drag * dt);
-        e->pos[i] = Vector3Add(e->pos[i], Vector3Scale(e->vel[i], dt));
-    }
-    if (e->spawn_accum > 4.0f) e->spawn_accum = 4.0f;            // no burst after a full pool
 }
 
 // Screen px to article em: px / (px per wall metre) / (wall metres per em).
@@ -131,7 +102,6 @@ void tick(Scene *s) {
     float dt = s->tick_dt;
     tick_scroll(&s->scroll, &s->input, &s->page, &s->view, dt);
     tick_fire(&s->fire, dt);
-    tick_embers(&s->embers, &s->fire, dt);
     tick_view(&s->view, &s->input, dt);
     s->ticks++;
 }

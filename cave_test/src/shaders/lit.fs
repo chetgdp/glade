@@ -1,24 +1,23 @@
 #version 300 es
-// Firelight on a surface, with the soft shadow of the letter plane.
-// The fire is an area light: an ellipse of N sample points facing the wall. For each sample,
-// the ray from this fragment to the sample crosses the plane z = u_occ_z; the mask there says
-// whether that ray is blocked. Visibility is the unblocked fraction. A point is fully lit,
-// in penumbra, or in umbra by how much of the flame it can see, so the edge softens with distance.
+// Firelight on cave rock, with the soft shadow of the carried letters.
+// The fire is an area light: an ellipse of N sample points. For each sample, the ray from this
+// fragment to the sample crosses the plane z = u_occ_z; the mask there says whether that ray is
+// blocked. Visibility is the unblocked fraction, so edges soften with distance from the letters.
 precision highp float;
 in vec3 wpos;
 in vec3 wnrm;
-in vec2 uv;
-uniform sampler2D texture0;  // occluder mask, r = solid, v = 1 at the top of the plane
-uniform vec3 u_albedo;       // linear rgb
+uniform sampler2D texture0;  // letter mask, r = solid, v = 1 at the top of the window
+uniform vec3 u_rock_lo;      // linear rgb, darkest rock tone (the floor uses u_floor_albedo)
+uniform vec3 u_rock_hi;
+uniform vec3 u_floor_albedo;
+uniform vec4 u_rock_p;       // x scale 1/m, y bump, z cavity, w strata; w < 0 draws the floor (-w is its bump)
 uniform vec3 u_light;        // flame light centroid, m
 uniform vec2 u_flame_half;   // area light half extents (x, y), m
 uniform vec3 u_light_col;    // linear rgb times intensity
-uniform vec4 u_occ;          // occluder plane rect: x0, y0, w, h (m)
-uniform float u_occ_z;       // occluder plane z, m
-uniform float u_self;        // 1 when drawing the occluder plane itself
+uniform vec4 u_occ;          // letter window on the plane: x0, y0, w, h (m)
+uniform float u_occ_z;       // plane z, m
 uniform vec3 u_ambient;
 uniform float u_exposure;
-uniform float u_rock;        // bump strength of the procedural rock
 out vec4 fragColor;
 
 const int N = 12;
@@ -29,16 +28,26 @@ float vnoise(vec2 p) {
     vec2 u = f * f * (3.0 - 2.0 * f);
     return mix(mix(hash2(i), hash2(i + vec2(1, 0)), u.x), mix(hash2(i + vec2(0, 1)), hash2(i + vec2(1, 1)), u.x), u.y);
 }
-float rock(vec2 p) {
+float fbm(vec2 p) {
     float s = 0.0, a = 0.5;
-    for (int i = 0; i < 4; i++) { s += a * vnoise(p); p = p * 2.07 + vec2(3.1, 7.7); a *= 0.5; }
+    for (int i = 0; i < 5; i++) { s += a * vnoise(p); p = p * 2.03 + vec2(3.1, 7.7); a *= 0.5; }
     return s;
 }
 // Interleaved gradient noise: a per-pixel rotation of the sample pattern turns banding into fine grain.
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 
+// Rock height at wall coordinates c (m): broken blocks (a ridged fbm), bedding bands, fine grain.
+float rock_h(vec2 c) {
+    vec2 p = c * u_rock_p.x;
+    float w = fbm(p * 0.5 + 9.0);
+    float blocks = 1.0 - abs(2.0 * fbm(p + w * 1.3) - 1.0);          // ridges: cracks between blocks
+    float bands = 0.5 + 0.5 * sin((c.y * 2.1 + w * 3.0) * 6.2831853 * 0.8);
+    float grain = fbm(p * 7.0);
+    return 0.62 * blocks + u_rock_p.w * 0.25 * bands + 0.22 * grain;
+}
+
 float visibility(vec3 p) {
-    if (u_self > 0.5 || p.z >= u_occ_z) return 1.0;    // the plane can only shadow what is behind it
+    if (p.z >= u_occ_z) return 1.0;                    // the plane can only shadow what is behind it
     float rot = ign(gl_FragCoord.xy) * 6.2831853;
     float blocked = 0.0;
     for (int i = 0; i < N; i++) {
@@ -55,25 +64,27 @@ float visibility(vec3 p) {
 }
 
 void main() {
-    if (u_self > 0.5 && texture(texture0, uv).r < 0.5) discard;
     vec3 n = normalize(wnrm);
-    vec3 albedo = u_albedo;
-    if (u_rock > 0.0) {
-        // planar coordinates on the surface: xy on the wall, xz on the floor
-        vec2 c = abs(n.y) > 0.5 ? wpos.xz : wpos.xy;
-        float e = 0.01;
-        float h = rock(c * 2.2);
-        float hx = rock((c + vec2(e, 0.0)) * 2.2), hy = rock((c + vec2(0.0, e)) * 2.2);
-        vec2 grad = vec2(hx - h, hy - h) / e;
-        vec3 t1 = abs(n.y) > 0.5 ? vec3(1, 0, 0) : vec3(1, 0, 0);
-        vec3 t2 = abs(n.y) > 0.5 ? vec3(0, 0, 1) : vec3(0, 1, 0);
-        n = normalize(n - u_rock * (grad.x * t1 + grad.y * t2));
-        albedo *= 0.8 + 0.4 * rock(c * 0.7 + 11.0);
+    vec3 albedo;
+    if (u_rock_p.w < 0.0) {                              // floor: planar xz, a plain bump
+        vec2 c = wpos.xz;
+        float e = 0.01, h = fbm(c * 3.0);
+        vec2 g = vec2(fbm((c + vec2(e, 0.0)) * 3.0) - h, fbm((c + vec2(0.0, e)) * 3.0) - h) / e;
+        n = normalize(n - (-u_rock_p.w) * vec3(g.x, 0.0, g.y));
+        albedo = u_floor_albedo * (0.7 + 0.6 * fbm(c * 0.9 + 11.0));
+    } else {                                             // wall: planar xy
+        vec2 c = wpos.xy;
+        float e = 0.012;
+        float h = rock_h(c);
+        vec2 g = vec2(rock_h(c + vec2(e, 0.0)) - h, rock_h(c + vec2(0.0, e)) - h) / e;
+        n = normalize(n - u_rock_p.y * vec3(g, 0.0));
+        float tone = clamp(h * 0.9 + 0.2 * (fbm(c * 0.6 + 4.0) - 0.5), 0.0, 1.0);
+        albedo = mix(u_rock_lo, u_rock_hi, tone) * mix(1.0, smoothstep(0.15, 0.7, h), u_rock_p.z);
     }
     vec3 L = u_light - wpos;
     float d2 = dot(L, L);
     float ndl = max(dot(n, L * inversesqrt(d2)), 0.0);
-    vec3 lit = u_light_col * (ndl * visibility(wpos) / (d2 + 0.3));   // the bias keeps the floor next to the fire from blowing out
+    vec3 lit = u_light_col * (ndl * visibility(wpos) / (d2 + 0.3));
     vec3 col = albedo * (u_ambient + lit);
     col = 1.0 - exp(-col * u_exposure);                  // tone map
     col = pow(col, vec3(1.0 / 2.2));                      // to display
