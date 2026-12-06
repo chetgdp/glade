@@ -1,16 +1,36 @@
 // update.c
-// frame input sampling and the 64 Hz simulation: fire flicker, embers, camera sway.
+// frame input sampling and the 64 Hz simulation: scroll, fire flicker, embers, camera sway.
 #include "game.h"
 
+// Per frame: raylib for keys and mouse; the page's JS listeners for wheel and touch, which
+// accumulate between frames (window.__wheel, __drag, __touching). The next tick consumes it all.
 void sample_input(Scene *s) {
+    FrameInput *in = &s->input;
     float dt = GetFrameTime();
     if (dt > 0.1f) dt = 0.1f;
-    s->input.dt = dt;
-    s->input.width = GetScreenWidth();
-    s->input.height = GetScreenHeight();
+    in->dt = dt;
+    in->width = GetScreenWidth();
+    in->height = GetScreenHeight();
     Vector2 d = GetMouseDelta();
-    if (d.x != 0.0f || d.y != 0.0f) s->input.mouse_seen = 1;
-    s->input.mouse = GetMousePosition();
+    if (d.x != 0.0f || d.y != 0.0f) in->mouse_seen = 1;
+    in->mouse = GetMousePosition();
+
+    in->wheel_px += (float)EM_ASM_DOUBLE({ var v = window["__wheel"] || 0; window["__wheel"] = 0; return v; });
+    in->drag_px  += (float)EM_ASM_DOUBLE({ var v = window["__drag"] || 0; window["__drag"] = 0; return v; });
+    in->touching  = EM_ASM_INT({ return window["__touching"] ? 1 : 0; });
+
+    const Page *P = &s->page;
+    const Scroll *sc = &s->scroll;
+    float line = sc->key_lines * P->line_h, page = sc->page_frac * P->win_em;
+    int shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+    #define HIT(k) (IsKeyPressed(k) || IsKeyPressedRepeat(k))
+    if (HIT(KEY_DOWN)) in->key_em += line;
+    if (HIT(KEY_UP)) in->key_em -= line;
+    if (HIT(KEY_PAGE_DOWN) || (HIT(KEY_SPACE) && !shift)) in->key_em += page;
+    if (HIT(KEY_PAGE_UP) || (HIT(KEY_SPACE) && shift)) in->key_em -= page;
+    #undef HIT
+    if (IsKeyPressed(KEY_HOME)) in->jump = -1;
+    if (IsKeyPressed(KEY_END)) in->jump = 1;
 }
 
 // 1D value noise, 0..1, smooth between integer lattice points.
@@ -73,9 +93,32 @@ static void tick_embers(Embers *e, const Fire *f, float dt) {
     if (e->spawn_accum > 4.0f) e->spawn_accum = 4.0f;            // no burst after a full pool
 }
 
+// Screen px to article em: px / (px per wall metre) / (wall metres per em).
+static void tick_scroll(Scroll *sc, FrameInput *in, const Page *P, const View *v, float dt) {
+    sc->prev = sc->pos;
+    float px_to_em = 1.0f / (v->px_per_m * P->em);
+    if (in->touching) {
+        // the text follows the finger 1:1; finger up = read on
+        float before = sc->pos;
+        sc->pos = Clamp(sc->pos - in->drag_px * px_to_em, 0.0f, sc->max);
+        sc->target = sc->pos;
+        sc->vel = Lerp(sc->vel, (sc->pos - before) / dt, 0.35f);
+        sc->dragging = 1;
+    } else {
+        if (sc->dragging) { sc->target = sc->pos + sc->vel * sc->fling; sc->vel = 0.0f; sc->dragging = 0; }
+        sc->target += in->wheel_px * px_to_em * sc->wheel_gain + in->key_em - in->drag_px * px_to_em;
+        if (in->jump < 0) sc->target = 0.0f;
+        if (in->jump > 0) sc->target = sc->max;
+        sc->target = Clamp(sc->target, 0.0f, sc->max);
+        sc->pos += (sc->target - sc->pos) * (1.0f - expf(-sc->follow * dt));
+    }
+    in->wheel_px = in->drag_px = in->key_em = 0.0f;
+    in->jump = 0;
+}
+
 static void tick_view(View *v, const FrameInput *in, float dt) {
     v->off_prev = v->off;
-    if (in->mouse_seen && in->width > 0 && in->height > 0) {
+    if (in->mouse_seen && !in->touching && in->width > 0 && in->height > 0) {
         v->aim.x = Clamp(2.0f * in->mouse.x / (float)in->width - 1.0f, -1.0f, 1.0f);
         v->aim.y = Clamp(1.0f - 2.0f * in->mouse.y / (float)in->height, -1.0f, 1.0f);
     }
@@ -86,6 +129,7 @@ static void tick_view(View *v, const FrameInput *in, float dt) {
 
 void tick(Scene *s) {
     float dt = s->tick_dt;
+    tick_scroll(&s->scroll, &s->input, &s->page, &s->view, dt);
     tick_fire(&s->fire, dt);
     tick_embers(&s->embers, &s->fire, dt);
     tick_view(&s->view, &s->input, dt);

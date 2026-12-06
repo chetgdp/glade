@@ -15,10 +15,11 @@ Each project is a directory at the root.
 - [`bevy_test`](bevy_test/) — Bevy spinning cube, compiled to WASM with wasm-bindgen, packed by Histos into one offline HTML file.
   - `src/` — `main.rs` wiring; `default.rs` tunables; `game.rs` components/resources; `init.rs`, `update.rs` (FixedUpdate 64 Hz), `draw.rs`
   - `verify/` — headless Chrome check
-- [`cave_test`](cave_test/) — Plato's cave in letters: a flickering fire throws soft shadows of cut-out letters onto a wall. raylib + C on WebGL2, packed by Histos into one offline HTML file.
-  - `src/` — `scene.h` structs; `default.h` tunables (the text is `CAVE_TEXT`); `game.h` the one `Scene g`; `init.c` letter mask; `update.c` 64 Hz flicker, embers, camera sway; `draw.c`; `main.c` loop
+- [`cave_test`](cave_test/) — Plato's cave as a scrollable article: a flickering fire throws the shadow of a framed sheet of cut-out text onto a wall, and you read the shadows. raylib + C on WebGL2, packed by Histos into one offline HTML file.
+  - `article.txt` — the words on the wall: Republic VII 514a–517c, Jowett's translation (public domain, Project Gutenberg #1497). `# ` title, `## ` subtitle, blank line between paragraphs. Swap the file for other words.
+  - `src/` — `scene.h` structs; `default.h` tunables; `game.h` the one `Scene g`; `init.c` fonts, line wrap, fit to screen; `update.c` 64 Hz scroll, flicker, embers, camera sway; `draw.c` per-frame sheet mask and the scene; `main.c` loop
   - `src/shaders/` — GLSL ES 3.00, compiled in with `#embed`
-  - `verify/` — headless Chrome check
+  - `verify/` — headless Chrome check: wheel scroll top to end, touch on a phone viewport, flicker pair
 
 ## Dev shells
 
@@ -27,7 +28,7 @@ Each project directory has a `devshell.nix` that defines its own dev env. The ro
 - `nix develop` — shared tools for every project. Right now that is Histos.
 - `nix develop .#raylib_3D_test` — the shared tools, plus Emscripten and raylib 6.2 for `raylib_3D_test`.
 - `nix develop .#three_test` — the shared tools, plus bun for `three_test`. three.js comes from npm through bun, pinned in `three_test/package.json` and `three_test/bun.lock`.
-- `nix develop .#cave_test` — the shared tools, plus Emscripten, raylib 6.2 and the Cinzel font for `cave_test`.
+- `nix develop .#cave_test` — the shared tools, plus Emscripten, raylib 6.2, Cinzel (title) and Libre Baskerville (body) for `cave_test`.
 - `nix develop .#bevy_test` — the shared tools, plus rustc/cargo (nixpkgs rustc ships the wasm32 std), wasm-bindgen-cli 0.2.130 and binaryen for `bevy_test`. Bevy comes from crates.io, pinned in `bevy_test/Cargo.toml` and `bevy_test/Cargo.lock`.
 
 ## Publish

@@ -5,18 +5,15 @@
 EMSCRIPTEN_KEEPALIVE int cv_frames(void) { return g.frames; }
 EMSCRIPTEN_KEEPALIVE int cv_ticks(void) { return g.ticks; }
 EMSCRIPTEN_KEEPALIVE float cv_light(void) { return g.fire.now.level; }
-
-// Keep the horizontal fov at least min_fov_h, so the shadow line fits on narrow screens.
-static float fit_fovy(const View *v, int w, int h) {
-    float aspect = (h > 0) ? (float)w / (float)h : 1.0f;
-    float from_h = 2.0f * atanf(tanf(0.5f * v->min_fov_h * DEG2RAD) / aspect) * RAD2DEG;
-    return fmaxf(v->min_fov_v, from_h);
-}
+EMSCRIPTEN_KEEPALIVE float cv_scroll(void) { return g.scroll.pos; }
+EMSCRIPTEN_KEEPALIVE float cv_scroll_max(void) { return g.scroll.max; }
+EMSCRIPTEN_KEEPALIVE int cv_lines(void) { return g.page.count; }
+EMSCRIPTEN_KEEPALIVE float cv_col_em(void) { return g.page.col_em; }
 
 static void frame(void) {
     Scene *s = &g;
     sample_input(s);
-    s->view.fovy = fit_fovy(&s->view, s->input.width, s->input.height);
+    if (s->input.width != s->view.fit_w || s->input.height != s->view.fit_h) fit_layout(s);
 
     // Fixed 64 Hz ticks; the frame draws between the last two.
     s->accum += s->input.dt;

@@ -8,7 +8,7 @@ precision highp float;
 in vec3 wpos;
 in vec3 wnrm;
 in vec2 uv;
-uniform sampler2D texture0;  // occluder mask, alpha = solid, v = 0 at the top of the plane
+uniform sampler2D texture0;  // occluder mask, r = solid, v = 1 at the top of the plane
 uniform vec3 u_albedo;       // linear rgb
 uniform vec3 u_light;        // flame light centroid, m
 uniform vec2 u_flame_half;   // area light half extents (x, y), m
@@ -21,7 +21,7 @@ uniform float u_exposure;
 uniform float u_rock;        // bump strength of the procedural rock
 out vec4 fragColor;
 
-const int N = 24;
+const int N = 12;
 
 float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float vnoise(vec2 p) {
@@ -49,13 +49,13 @@ float visibility(vec3 p) {
         vec2 q = p.xy + t * (lp.xy - p.xy);
         vec2 m = (q - u_occ.xy) / u_occ.zw;
         if (m.x >= 0.0 && m.x <= 1.0 && m.y >= 0.0 && m.y <= 1.0)
-            blocked += textureLod(texture0, vec2(m.x, 1.0 - m.y), 0.0).a;
+            blocked += textureLod(texture0, m, 0.0).r;
     }
     return 1.0 - blocked / float(N);
 }
 
 void main() {
-    if (u_self > 0.5 && texture(texture0, uv).a < 0.5) discard;
+    if (u_self > 0.5 && texture(texture0, uv).r < 0.5) discard;
     vec3 n = normalize(wnrm);
     vec3 albedo = u_albedo;
     if (u_rock > 0.0) {
@@ -68,7 +68,7 @@ void main() {
         vec3 t1 = abs(n.y) > 0.5 ? vec3(1, 0, 0) : vec3(1, 0, 0);
         vec3 t2 = abs(n.y) > 0.5 ? vec3(0, 0, 1) : vec3(0, 1, 0);
         n = normalize(n - u_rock * (grad.x * t1 + grad.y * t2));
-        albedo *= 0.7 + 0.6 * rock(c * 0.7 + 11.0);
+        albedo *= 0.8 + 0.4 * rock(c * 0.7 + 11.0);
     }
     vec3 L = u_light - wpos;
     float d2 = dot(L, L);

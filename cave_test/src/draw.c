@@ -17,7 +17,8 @@ static const char flame_fs[] = {
 #embed "flame.fs"
 , 0 };
 
-// A quad in world space with corners o, o+u, o+v, o+u+v. Normal = u x v. uv.y = 0 at o+v (the top).
+// A quad in world space with corners o, o+u, o+v, o+u+v. Normal = u x v. uv.y = 1 at o+v (the top),
+// matching a RenderTexture, whose top row is at v = 1.
 static Mesh quad_mesh(Vector3 o, Vector3 u, Vector3 v) {
     Mesh m = { 0 };
     m.vertexCount = 4;
@@ -27,7 +28,7 @@ static Mesh quad_mesh(Vector3 o, Vector3 u, Vector3 v) {
     m.normals   = MemAlloc(4 * 3 * sizeof(float));
     m.indices   = MemAlloc(6 * sizeof(unsigned short));
     Vector3 p[4] = { o, Vector3Add(o, u), Vector3Add(Vector3Add(o, u), v), Vector3Add(o, v) };
-    float tc[8] = { 0, 1,  1, 1,  1, 0,  0, 0 };
+    float tc[8] = { 0, 0,  1, 0,  1, 1,  0, 1 };
     Vector3 n = Vector3Normalize(Vector3CrossProduct(u, v));
     for (int i = 0; i < 4; i++) {
         memcpy(&m.vertices[i * 3], &p[i], sizeof(Vector3));
@@ -43,14 +44,13 @@ static Mesh quad_mesh(Vector3 o, Vector3 u, Vector3 v) {
 static Model lit_model(Scene *s, Mesh mesh) {
     Model m = LoadModelFromMesh(mesh);
     m.materials[0].shader = s->gpu.lit;
-    m.materials[0].maps[MATERIAL_MAP_ALBEDO].texture = s->letters.mask;   // every lit surface reads the occluder mask
+    m.materials[0].maps[MATERIAL_MAP_ALBEDO].texture = s->page.mask.texture;   // every lit surface reads the occluder mask
     return m;
 }
 
 void init_gpu(Scene *s) {
     Gpu *G = &s->gpu;
     const Room *R = &s->room;
-    const Letters *L = &s->letters;
     G->lit = LoadShaderFromMemory(lit_vs, lit_fs);
     G->flame = LoadShaderFromMemory(flame_vs, flame_fs);
     G->loc_albedo     = GetShaderLocation(G->lit, "u_albedo");
@@ -68,7 +68,7 @@ void init_gpu(Scene *s) {
 
     G->wall    = lit_model(s, quad_mesh((Vector3){ -0.5f * R->wall_w, 0, 0 }, (Vector3){ R->wall_w, 0, 0 }, (Vector3){ 0, R->wall_h, 0 }));
     G->floor   = lit_model(s, quad_mesh((Vector3){ -0.5f * R->wall_w, 0, R->floor_d }, (Vector3){ R->wall_w, 0, 0 }, (Vector3){ 0, 0, -R->floor_d }));
-    G->letters = lit_model(s, quad_mesh((Vector3){ L->x0, 0, L->occ_z }, (Vector3){ L->w, 0, 0 }, (Vector3){ 0, L->h, 0 }));
+    G->sheet   = lit_model(s, quad_mesh((Vector3){ 0, 0, 0 }, (Vector3){ 1, 0, 0 }, (Vector3){ 0, 1, 0 }));   // scaled at draw
 
     Image dot = GenImageGradientRadial(32, 32, 0.0f, WHITE, BLANK);
     G->spark = LoadTextureFromImage(dot);
@@ -82,11 +82,41 @@ void init_gpu(Scene *s) {
 static void set_f(Shader sh, int loc, float v) { SetShaderValue(sh, loc, &v, SHADER_UNIFORM_FLOAT); }
 static void set_v3(Shader sh, int loc, Vector3 v) { SetShaderValue(sh, loc, &v, SHADER_UNIFORM_VEC3); }
 
-static void draw_lit(const Gpu *G, Model m, Vector3 albedo, float self, float rock) {
+static void draw_lit(const Gpu *G, Model m, Texture2D mask, Vector3 pos, Vector3 scale, Vector3 albedo, float self, float rock) {
+    m.materials[0].maps[MATERIAL_MAP_ALBEDO].texture = mask;   // the mask is rebuilt on resize
     set_v3(G->lit, G->loc_albedo, albedo);
     set_f(G->lit, G->loc_self, self);
     set_f(G->lit, G->loc_rock, rock);
-    DrawModel(m, (Vector3){ 0, 0, 0 }, 1.0f, WHITE);
+    DrawModelEx(m, pos, (Vector3){ 0, 1, 0 }, 0.0f, scale, WHITE);
+}
+
+// The sheet mask for this frame: frame, poles, and the lines that fall inside the window.
+// Clear is 0 (open); white is solid. The scissor clips lines half out of the window.
+void draw_mask(const Scene *s, float scroll) {
+    const Page *P = &s->page;
+    Rectangle f = P->frame_px, w = P->win_px;
+    BeginTextureMode(P->mask);
+    ClearBackground((Color){ 0, 0, 0, 0 });
+    DrawRectangleRec((Rectangle){ f.x, f.y, f.width, w.y - f.y }, WHITE);                                  // top
+    DrawRectangleRec((Rectangle){ f.x, w.y + w.height, f.width, f.y + f.height - w.y - w.height }, WHITE); // bottom
+    DrawRectangleRec((Rectangle){ f.x, w.y, w.x - f.x, w.height }, WHITE);                                 // left
+    DrawRectangleRec((Rectangle){ w.x + w.width, w.y, f.x + f.width - w.x - w.width, w.height }, WHITE);   // right
+    for (int i = 0; i < 2; i++)
+        DrawRectangleRec((Rectangle){ P->pole_x_px[i] - 0.5f * P->pole_w_px, f.y + f.height - 1.0f, P->pole_w_px, (float)P->mask.texture.height }, WHITE);
+    BeginScissorMode((int)w.x, (int)w.y, (int)ceilf(w.width), (int)ceilf(w.height));
+    float em = P->px_em;
+    float top = scroll - P->pad_em, bottom = top + P->win_em;   // article em at the window's top and bottom
+    for (int i = 0; i < P->count; i++) {
+        const Line *L = &P->lines[i];
+        if (L->y > bottom) break;
+        if (L->y + 2.5f * P->line_h < top) continue;
+        int title = L->kind == LINE_TITLE;
+        float size = (title ? P->title_em : L->kind == LINE_SUBTITLE ? P->subtitle_em : 1.0f) * em;
+        Vector2 at = { w.x + (P->pad_em + L->x) * em, w.y + (L->y - top) * em };
+        DrawTextEx(title ? P->title : P->body, P->buf + L->off, at, size, 0.0f, WHITE);
+    }
+    EndScissorMode();
+    EndTextureMode();
 }
 
 // The flame quad turns about y to face the camera; its base sits on the fire bed.
@@ -140,7 +170,7 @@ static void draw_embers(const Embers *e, Camera3D cam, Texture2D spark) {
 void draw_frame(const Scene *s, float alpha) {
     const Gpu *G = &s->gpu;
     const View *v = &s->view;
-    const Letters *L = &s->letters;
+    const Page *P = &s->page;
     const Room *R = &s->room;
     const Fire *f = &s->fire;
 
@@ -158,9 +188,11 @@ void draw_frame(const Scene *s, float alpha) {
         .projection = CAMERA_PERSPECTIVE,
     };
 
-    float occ[4] = { L->x0, 0.0f, L->w, L->h };
+    draw_mask(s, Lerp(s->scroll.prev, s->scroll.pos, alpha));
+
+    float occ[4] = { P->x0, 0.0f, P->w, P->h };
     SetShaderValue(G->lit, G->loc_occ, occ, SHADER_UNIFORM_VEC4);
-    set_f(G->lit, G->loc_occ_z, L->occ_z);
+    set_f(G->lit, G->loc_occ_z, P->occ_z);
     set_v3(G->lit, G->loc_light, light.pos);
     SetShaderValue(G->lit, G->loc_flame_half, &f->flame_half, SHADER_UNIFORM_VEC2);
     set_v3(G->lit, G->loc_light_col, light.color);
@@ -170,9 +202,10 @@ void draw_frame(const Scene *s, float alpha) {
     BeginDrawing();
     ClearBackground((Color){ 3, 2, 2, 255 });
     BeginMode3D(cam);
-        draw_lit(G, G->wall, R->wall_albedo, 0.0f, 0.035f);
-        draw_lit(G, G->floor, R->floor_albedo, 0.0f, 0.05f);
-        draw_lit(G, G->letters, L->albedo, 1.0f, 0.06f);
+        Vector3 o = { 0, 0, 0 }, one = { 1, 1, 1 };
+        draw_lit(G, G->wall, P->mask.texture, o, one, R->wall_albedo, 0.0f, R->wall_rock);
+        draw_lit(G, G->floor, P->mask.texture, o, one, R->floor_albedo, 0.0f, R->floor_rock);
+        draw_lit(G, G->sheet, P->mask.texture, (Vector3){ P->x0, 0, P->occ_z }, (Vector3){ P->w, P->h, 1 }, P->albedo, 1.0f, 0.0f);
         draw_logs(f);
         rlDrawRenderBatchActive();
         rlDisableDepthMask();

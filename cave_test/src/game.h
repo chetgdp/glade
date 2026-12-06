@@ -10,15 +10,17 @@
 extern Scene g;
 
 // init.c
-void InitGame(void);           // derived values, the letter mask, meshes and shaders
+void InitGame(void);           // fonts, layout, meshes and shaders
+void fit_layout(Scene *s);     // camera fit, line wrap and sheet geometry for the current screen size
 
 // update.c
 void sample_input(Scene *s);
-void tick(Scene *s);           // one 64 Hz step: flicker, embers, camera sway
-float noise1(float x);         // value noise, 0..1
+void tick(Scene *s);           // one 64 Hz step: scroll, flicker, embers, camera sway
+float noise1(float x);
 
 // draw.c
-void draw_frame(const Scene *s, float alpha);
 void init_gpu(Scene *s);
+void draw_mask(const Scene *s, float scroll);   // the visible window of the article into the sheet mask
+void draw_frame(const Scene *s, float alpha);
 
 #endif // GAME_H
