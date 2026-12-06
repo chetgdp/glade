@@ -28,7 +28,7 @@ Each project directory has a `devshell.nix` that defines its own dev env. The ro
 - `nix develop` — shared tools for every project. Right now that is Histos.
 - `nix develop .#raylib_3D_test` — the shared tools, plus Emscripten and raylib 6.2 for `raylib_3D_test`.
 - `nix develop .#three_test` — the shared tools, plus bun for `three_test`. three.js comes from npm through bun, pinned in `three_test/package.json` and `three_test/bun.lock`.
-- `nix develop .#cave_test` — the shared tools, plus Emscripten, raylib 6.2, Cinzel (title) and Libre Baskerville (body) for `cave_test`.
+- `nix develop .#cave_test` — the shared tools, plus Emscripten, raylib 6.2, ET Book (title bold, body roman; nixpkgs#et-book) for `cave_test`.
 - `nix develop .#bevy_test` — the shared tools, plus rustc/cargo (nixpkgs rustc ships the wasm32 std), wasm-bindgen-cli 0.2.130 and binaryen for `bevy_test`. Bevy comes from crates.io, pinned in `bevy_test/Cargo.toml` and `bevy_test/Cargo.lock`.
 
 ## Publish

@@ -28,12 +28,12 @@ static const Room DEFAULT_ROOM = {
     .exposure = 1.0f,                            // [chosen]
 };
 
-// Legibility sets most of these. Body em on the wall is up to 0.075 m; at 50 deg vertical fov from 2.6 m
-// that is ~25 px per em at 1280x800. The penumbra on the wall is 2 * flame_half * occ_z / (fire.z - occ_z),
+// Legibility sets most of these. Body em on the wall is up to 0.085 m; at 50 deg vertical fov from 2.6 m
+// that is ~28 px per em at 1280x800, to make up for ET Book's smaller x-height. The penumbra on the wall is 2 * flame_half * occ_z / (fire.z - occ_z),
 // kept under a stroke width (~0.1 em).
 static const Page DEFAULT_PAGE = {
     .occ_z = 4.0f,                               // [chosen] between the prisoner (z 2.6) and the fire (z 6.5); scale 6.5 / 2.5 = 2.6 [derived]
-    .em_max = 0.075f,                            // [chosen]
+    .em_max = 0.085f,                            // [chosen] a step up from 0.075: ET Book's x-height is smaller than Baskerville Bold
     .min_col_em = 17.0f,                         // [chosen] ~34 characters a line on a phone
     .line_h = 1.45f,                             // [chosen]
     .para_gap = 0.55f,                           // [chosen]

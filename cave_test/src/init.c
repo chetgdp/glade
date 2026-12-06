@@ -10,8 +10,9 @@ static const char article_txt[] = {
 #embed "article.txt"
 , 0 };
 
-// Libre Baskerville Bold (OFL, Impallari Type), a book serif drawn for body text on screens,
-// and Cinzel Black (OFL, Natanael Gama) for the title. From nixpkgs; build.sh copies them to obj/.
+// ET Book (MIT, Edward Tufte / github.com/edwardtufte/et-book), from nixpkgs#et-book.
+// Title is Bold (line figures). Body is Roman (old-style figures), the same face as the notes site.
+// build.sh copies them to obj/.
 static const unsigned char body_ttf[] = {
 #embed "body.ttf"
 };
