@@ -1,0 +1,14 @@
+pack:
+  runtime:
+    enabled: false
+  metadata:
+    title: "cave_test"
+    author: "chǝЧ"
+    description: "Shadows of letters thrown on a wall by a flickering fire. raylib + C on WebGL2, packed by Histos into one HTML file"
+  css:
+    - ./web/app.css
+  html:
+    - ./web/app.html
+  scripts:
+    - ./scene.wasm.js
+    - ./web/app.js

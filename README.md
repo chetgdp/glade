@@ -15,6 +15,10 @@ Each project is a directory at the root.
 - [`bevy_test`](bevy_test/) — Bevy spinning cube, compiled to WASM with wasm-bindgen, packed by Histos into one offline HTML file.
   - `src/` — `main.rs` wiring; `default.rs` tunables; `game.rs` components/resources; `init.rs`, `update.rs` (FixedUpdate 64 Hz), `draw.rs`
   - `verify/` — headless Chrome check
+- [`cave_test`](cave_test/) — Plato's cave in letters: a flickering fire throws soft shadows of cut-out letters onto a wall. raylib + C on WebGL2, packed by Histos into one offline HTML file.
+  - `src/` — `scene.h` structs; `default.h` tunables (the text is `CAVE_TEXT`); `game.h` the one `Scene g`; `init.c` letter mask; `update.c` 64 Hz flicker, embers, camera sway; `draw.c`; `main.c` loop
+  - `src/shaders/` — GLSL ES 3.00, compiled in with `#embed`
+  - `verify/` — headless Chrome check
 
 ## Dev shells
 
@@ -23,6 +27,7 @@ Each project directory has a `devshell.nix` that defines its own dev env. The ro
 - `nix develop` — shared tools for every project. Right now that is Histos.
 - `nix develop .#raylib_3D_test` — the shared tools, plus Emscripten and raylib 6.2 for `raylib_3D_test`.
 - `nix develop .#three_test` — the shared tools, plus bun for `three_test`. three.js comes from npm through bun, pinned in `three_test/package.json` and `three_test/bun.lock`.
+- `nix develop .#cave_test` — the shared tools, plus Emscripten, raylib 6.2 and the Cinzel font for `cave_test`.
 - `nix develop .#bevy_test` — the shared tools, plus rustc/cargo (nixpkgs rustc ships the wasm32 std), wasm-bindgen-cli 0.2.130 and binaryen for `bevy_test`. Bevy comes from crates.io, pinned in `bevy_test/Cargo.toml` and `bevy_test/Cargo.lock`.
 
 ## Publish
@@ -38,9 +43,10 @@ That writes `raylib_3D_test/raylib_3D_test.html`. The others build the same way:
 ```sh
 nix develop .#three_test --command bash -c 'cd three_test && ./build.sh'
 nix develop .#bevy_test --command bash -c 'cd bevy_test && ./build.sh'
+nix develop .#cave_test --command bash -c 'cd cave_test && ./build.sh'
 ```
 
-CD does not build. When that committed file lands on `main`, `.github/workflows/publish-pages.yml` copies it to [chetgdp/chetgdp.github.io](https://github.com/chetgdp/chetgdp.github.io) as `raylib_3D_test.html`. `publish-pages-three_test.yml` and `publish-pages-bevy_test.yml` do the same for `three_test.html` and `bevy_test.html`.
+CD does not build. When that committed file lands on `main`, `.github/workflows/publish-pages.yml` copies it to [chetgdp/chetgdp.github.io](https://github.com/chetgdp/chetgdp.github.io) as `raylib_3D_test.html`. `publish-pages-three_test.yml`, `publish-pages-bevy_test.yml` and `publish-pages-cave_test.yml` do the same for `three_test.html`, `bevy_test.html` and `cave_test.html`.
 
-Live: <https://chetgdp.github.io/raylib_3D_test>, <https://chetgdp.github.io/three_test>, <https://chetgdp.github.io/bevy_test>
+Live: <https://chetgdp.github.io/raylib_3D_test>, <https://chetgdp.github.io/three_test>, <https://chetgdp.github.io/bevy_test>, <https://chetgdp.github.io/cave_test>
 

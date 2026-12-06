@@ -10,7 +10,7 @@
       flake = false;
     };
 
-    # Project-specific: raylib 6.2 sources, compiled by Emscripten in raylib_3D_test.
+    # Project-specific: raylib 6.2 sources, compiled by Emscripten in raylib_3D_test and cave_test.
     raylib = {
       url = "github:raysan5/raylib/6.2";
       flake = false;
@@ -83,6 +83,11 @@
 
           bevy_test = import ./bevy_test/devshell.nix {
             inherit pkgs;
+            histos = histosPkg;
+          };
+
+          cave_test = import ./cave_test/devshell.nix {
+            inherit pkgs raylib;
             histos = histosPkg;
           };
         });

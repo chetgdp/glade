@@ -1,0 +1,53 @@
+name: Copy cave_test HTML to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cave_test/cave_test.html"
+      - ".github/workflows/publish-pages-cave_test.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check committed HTML
+        run: |
+          test -s cave_test/cave_test.html
+          grep -q '<!DOCTYPE html>' cave_test/cave_test.html
+
+      - name: Copy into the Pages repo
+        env:
+          PAGES_TOKEN: ${{ secrets.PAGES_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PAGES_TOKEN}" ]; then
+            echo "PAGES_TOKEN is not set. Add a repository secret that can write Contents on chetgdp/chetgdp.github.io."
+            exit 1
+          fi
+          dir="$(mktemp -d)"
+          git clone --depth 1 "https://x-access-token:${PAGES_TOKEN}@github.com/chetgdp/chetgdp.github.io.git" "$dir"
+          cp cave_test/cave_test.html "$dir/cave_test.html"
+          cd "$dir"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add cave_test.html
+          if git diff --cached --quiet; then
+            echo "cave_test.html is already up to date"
+            exit 0
+          fi
+          git commit -m "Copy cave_test.html from grokbot_play ${GITHUB_SHA}"
+          # The copy workflows can run at once and each pushes to the same branch.
+          # They touch different files, so rebasing onto the other's commit never conflicts.
+          for attempt in 1 2 3 4 5; do
+            git push origin main && exit 0
+            sleep $((attempt * 3))
+            git pull --rebase origin main
+          done
+          exit 1
