@@ -1,18 +1,17 @@
 //! update.rs
-//! input -> sim. Runs in FixedUpdate at TICK_HZ. Touches only sim data (Spin, Counters),
+//! input -> sim. Runs in FixedUpdate at TICK_HZ. Touches only sim data (Spin),
 //! never Transform. There is no player input yet; the tick is the whole sim.
 
 use bevy::prelude::*;
 
 use crate::default::*;
-use crate::game::{Counters, Spin};
+use crate::game::Spin;
 
-pub fn tick(time: Res<Time<Fixed>>, mut spins: Query<&mut Spin>, mut counters: ResMut<Counters>) {
+pub fn tick(time: Res<Time<Fixed>>, mut spins: Query<&mut Spin>) {
     let dt = time.delta_secs();
     let rate = Vec2::new(SPIN_RATE_X, SPIN_RATE_Y);
     for mut s in &mut spins {
         s.prev = s.rot;
         s.rot += rate * dt;
     }
-    counters.ticks += 1;
 }

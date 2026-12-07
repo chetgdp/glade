@@ -12,5 +12,4 @@ export const g = {
     cube: { rot: { x: 0, y: 0 }, prev: { x: 0, y: 0 } },   // radians; prev is last tick, for render interpolation
   },
   gpu: { renderer: null, scene: null, camera: null, cube: null },   // filled by init
-  frames: 0,
 };

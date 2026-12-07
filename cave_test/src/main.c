@@ -1,14 +1,6 @@
 // main.c
-// window, main loop, and the keepalive exports used by the verify script.
+// window and main loop.
 #include "game.h"
-
-EMSCRIPTEN_KEEPALIVE int cv_frames(void) { return g.frames; }
-EMSCRIPTEN_KEEPALIVE int cv_ticks(void) { return g.ticks; }
-EMSCRIPTEN_KEEPALIVE float cv_light(void) { return g.fire.now.level; }
-EMSCRIPTEN_KEEPALIVE float cv_scroll(void) { return g.scroll.pos; }
-EMSCRIPTEN_KEEPALIVE float cv_scroll_max(void) { return g.scroll.max; }
-EMSCRIPTEN_KEEPALIVE int cv_lines(void) { return g.page.count; }
-EMSCRIPTEN_KEEPALIVE float cv_col_em(void) { return g.page.col_em; }
 
 static void frame(void) {
     Scene *s = &g;
@@ -26,7 +18,6 @@ static void frame(void) {
     if (n == 8) s->accum = 0.0f;
 
     draw_frame(s, s->accum / s->tick_dt);
-    s->frames++;
 }
 
 int main(void) {

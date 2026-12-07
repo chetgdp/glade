@@ -171,8 +171,6 @@ typedef struct Scene {
     Gpu gpu;
     float tick_dt;
     float accum;
-    int ticks;
-    int frames;
 } Scene;
 
 #endif // SCENE_H

@@ -103,5 +103,4 @@ void tick(Scene *s) {
     tick_scroll(&s->scroll, &s->input, &s->page, &s->view, dt);
     tick_fire(&s->fire, dt);
     tick_view(&s->view, &s->input, dt);
-    s->ticks++;
 }

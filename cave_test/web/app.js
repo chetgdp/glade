@@ -26,4 +26,4 @@ window.addEventListener("keydown", function (e) {
   var k = e.code;
   if (k === "Space" || k === "ArrowUp" || k === "ArrowDown" || k === "PageUp" || k === "PageDown" || k === "Home" || k === "End") e.preventDefault();
 });
-RaylibApp({ canvas: cv }).then(function (M) { window.__M = M; cv.focus(); });
+RaylibApp({ canvas: cv }).then(function () { cv.focus(); });

@@ -21,7 +21,7 @@ done
 emcc src/main.c src/init.c src/update.c src/draw.c obj/rcore.o obj/rshapes.o obj/rtextures.o obj/rtext.o obj/rmodels.o \
   -o scene.wasm.js -I$RL -Isrc -Oz -flto -std=gnu2x --embed-dir=obj --embed-dir=src/shaders --embed-dir=. $CFG \
   -sUSE_GLFW=3 -sSINGLE_FILE=1 -sENVIRONMENT=web -sFILESYSTEM=0 -sMALLOC=emmalloc \
-  -sMODULARIZE=1 -sEXPORT_NAME=RaylibApp -sEXPORTED_FUNCTIONS=_main,_cv_frames,_cv_ticks,_cv_light,_cv_scroll,_cv_scroll_max,_cv_lines,_cv_col_em \
+  -sMODULARIZE=1 -sEXPORT_NAME=RaylibApp -sEXPORTED_FUNCTIONS=_main \
   -sINITIAL_MEMORY=64MB -sALLOW_MEMORY_GROWTH=0 -sSTACK_SIZE=256KB -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 \
   --closure 1
 ls -l scene.wasm.js

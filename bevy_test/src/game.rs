@@ -13,10 +13,3 @@ pub struct Spin {
     pub rot: Vec2,
     pub prev: Vec2,
 }
-
-/// Counters the headless check reads through the exported functions in main.rs.
-#[derive(Resource, Default)]
-pub struct Counters {
-    pub ticks: u32,
-    pub frames: u32,
-}
