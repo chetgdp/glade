@@ -20,7 +20,9 @@ typedef struct Room {
     Vector3 rock_lo, rock_hi;    // linear rgb, the rock's darkest and lightest tone
     Vector3 floor_albedo;
     float rock_scale;            // 1/m, size of the main rock features
-    float rock_bump;             // normal tilt per unit height; the raking firelight turns it into relief
+    float rock_relief;           // m, height range of the rock; the raking firelight turns it into relief
+    Vector4 rock_rect;           // m, x0, y0, w, h: the wall area baked at startup (covers every view)
+    int rock_res_x, rock_res_y;  // texels of the bake
     float rock_cavity;           // 0..1, how much the low spots darken
     float strata;                // 0..1, strength of the horizontal bedding bands
     float floor_rock;            // bump strength of the floor
@@ -152,9 +154,10 @@ typedef struct FrameInput {
 typedef struct Gpu {
     Shader lit;                  // wall and floor: firelight with the soft shadow of the letters
     Model wall, floor;
-    Texture2D vignette, head;
+    Texture2D head;
+    RenderTexture2D rock;        // baked once: normal, tone, height
     int loc_light, loc_flame_half, loc_light_col, loc_occ, loc_occ_z, loc_ambient, loc_exposure;
-    int loc_rock_lo, loc_rock_hi, loc_rock_p, loc_floor_albedo;
+    int loc_rock_lo, loc_rock_hi, loc_rock_p, loc_floor_albedo, loc_rock_rect, loc_relief, loc_eye, loc_res;
 } Gpu;
 
 typedef struct Scene {

@@ -7,10 +7,15 @@ precision highp float;
 in vec3 wpos;
 in vec3 wnrm;
 uniform sampler2D texture0;  // letter mask, r = solid, v = 1 at the top of the window
+uniform sampler2D texture1;  // baked rock (rock_n.fs): rg normal, b tone, a height
+uniform vec4 u_rock_rect;    // wall area the rock is baked over: x0, y0, w, h (m)
+uniform float u_relief;      // m, the rock's height range: the shadow lands on the relief, not the plane
+uniform vec3 u_eye;
+uniform vec2 u_res;          // framebuffer px, for the vignette
 uniform vec3 u_rock_lo;      // linear rgb, darkest rock tone (the floor uses u_floor_albedo)
 uniform vec3 u_rock_hi;
 uniform vec3 u_floor_albedo;
-uniform vec4 u_rock_p;       // x scale 1/m, y bump, z cavity, w strata; w < 0 draws the floor (-w is its bump)
+uniform vec4 u_rock_p;       // w < 0 draws the floor (-w is its bump); w >= 0 the wall
 uniform vec3 u_light;        // flame light centroid, m
 uniform vec2 u_flame_half;   // area light half extents (x, y), m
 uniform vec3 u_light_col;    // linear rgb times intensity
@@ -36,16 +41,6 @@ float fbm(vec2 p) {
 // Interleaved gradient noise: a per-pixel rotation of the sample pattern turns banding into fine grain.
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 
-// Rock height at wall coordinates c (m): broken blocks (a ridged fbm), bedding bands, fine grain.
-float rock_h(vec2 c) {
-    vec2 p = c * u_rock_p.x;
-    float w = fbm(p * 0.5 + 9.0);
-    float blocks = 1.0 - abs(2.0 * fbm(p + w * 1.3) - 1.0);          // ridges: cracks between blocks
-    float bands = 0.5 + 0.5 * sin((c.y * 2.1 + w * 3.0) * 6.2831853 * 0.8);
-    float grain = fbm(p * 7.0);
-    return 0.62 * blocks + u_rock_p.w * 0.25 * bands + 0.22 * grain;
-}
-
 float visibility(vec3 p) {
     if (p.z >= u_occ_z) return 1.0;                    // the plane can only shadow what is behind it
     float rot = ign(gl_FragCoord.xy) * 6.2831853;
@@ -66,27 +61,44 @@ float visibility(vec3 p) {
 void main() {
     vec3 n = normalize(wnrm);
     vec3 albedo;
+    vec3 p = wpos;
+    float wet = 0.0;
     if (u_rock_p.w < 0.0) {                              // floor: planar xz, a plain bump
         vec2 c = wpos.xz;
         float e = 0.01, h = fbm(c * 3.0);
         vec2 g = vec2(fbm((c + vec2(e, 0.0)) * 3.0) - h, fbm((c + vec2(0.0, e)) * 3.0) - h) / e;
         n = normalize(n - (-u_rock_p.w) * vec3(g.x, 0.0, g.y));
         albedo = u_floor_albedo * (0.7 + 0.6 * fbm(c * 0.9 + 11.0));
-    } else {                                             // wall: planar xy
-        vec2 c = wpos.xy;
-        float e = 0.012;
-        float h = rock_h(c);
-        vec2 g = vec2(rock_h(c + vec2(e, 0.0)) - h, rock_h(c + vec2(0.0, e)) - h) / e;
-        n = normalize(n - u_rock_p.y * vec3(g, 0.0));
-        float tone = clamp(h * 0.9 + 0.2 * (fbm(c * 0.6 + 4.0) - 0.5), 0.0, 1.0);
-        albedo = mix(u_rock_lo, u_rock_hi, tone) * mix(1.0, smoothstep(0.15, 0.7, h), u_rock_p.z);
+    } else {                                             // wall: one fetch of the startup bake
+        vec4 r = texture(texture1, (wpos.xy - u_rock_rect.xy) / u_rock_rect.zw);
+        vec2 nxy = r.xy * 2.0 - 1.0;
+        n = vec3(nxy, sqrt(max(1.0 - dot(nxy, nxy), 0.0)));
+        // Albedo curve: dark tones stay warm brown, pale ones go to limestone, so the relief is not one flat orange.
+        albedo = mix(u_rock_lo, u_rock_hi, r.b * r.b * (3.0 - 2.0 * r.b));
+        // Half the relief for the shadow ray: the letters bend over ledges and bulges, but a fissure
+        // does not tear a stroke apart.
+        p.z += (r.a - 0.5) * 0.5 * u_relief;
+        wet = smoothstep(0.55, 0.8, r.b);                // pale polished faces catch a little sheen
     }
-    vec3 L = u_light - wpos;
+    vec3 L = u_light - p;
     float d2 = dot(L, L);
-    float ndl = max(dot(n, L * inversesqrt(d2)), 0.0);
-    vec3 lit = u_light_col * (ndl * visibility(wpos) / (d2 + 0.3));
-    vec3 col = albedo * (u_ambient + lit);
+    vec3 l = L * inversesqrt(d2);
+    float ndl = dot(n, l);
+    // Soft terminator: rock is rough, its faces turned from the flame still catch a sliver of light.
+    float diff = max(ndl * 0.85 + 0.15, 0.0) / 1.15;
+    vec3 v = normalize(u_eye - p);
+    float spec = pow(max(dot(n, normalize(l + v)), 0.0), 24.0) * 0.08 * wet;
+    float vis = visibility(p);
+    vec3 lit = u_light_col * ((diff + spec) * vis / (d2 + 0.3));
+    // Bounce: firelight off the floor and the cave behind, from below and behind; unshadowed by the
+    // letters (a broad source), kept small so the shadow keeps its contrast.
+    // Its direction (from below, toward the viewer) keeps the rock's form visible inside the letter shadows.
+    vec3 bounce = u_light_col * (0.0015 * max(0.35 - 0.55 * n.y + 0.3 * n.x, 0.05));
+    vec3 col = albedo * (u_ambient + lit + bounce);
     col = 1.0 - exp(-col * u_exposure);                  // tone map
+    // Vignette in the shader, before the dither: an 8-bit overlay texture bands in the dark corners.
+    vec2 sc = (gl_FragCoord.xy / u_res - 0.5) * vec2(1.0, 1.15);
+    col *= 1.0 - smoothstep(0.25, 0.75, length(sc)) * 0.85;
     col = pow(col, vec3(1.0 / 2.2));                      // to display
     col += (ign(gl_FragCoord.xy + 17.0) - 0.5) / 255.0;   // dither the dark gradients
     fragColor = vec4(col, 1.0);

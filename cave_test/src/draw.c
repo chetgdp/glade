@@ -1,6 +1,7 @@
 // draw.c
 // the GPU side: meshes and shaders at startup, then the Scene turned into pixels each frame.
 #include "game.h"
+#include "rlgl.h"
 #include <string.h>
 
 // GLSL ES 3.00 sources, compiled in with #embed (build.sh: --embed-dir=src/shaders).
@@ -9,6 +10,15 @@ static const char lit_vs[]   = {
 , 0 };
 static const char lit_fs[]   = {
 #embed "lit.fs"
+, 0 };
+static const char bake_vs[]  = {
+#embed "bake.vs"
+, 0 };
+static const char rock_h_fs[] = {
+#embed "rock_h.fs"
+, 0 };
+static const char rock_n_fs[] = {
+#embed "rock_n.fs"
 , 0 };
 
 // A quad in world space with corners o, o+u, o+v, o+u+v. Normal = u x v.
@@ -34,6 +44,45 @@ static Mesh quad_mesh(Vector3 o, Vector3 u, Vector3 v) {
     return m;
 }
 
+// The rock is static: bake height, then normals/tone/height, once, so each frame is one texture fetch
+// instead of dozens of noise evaluations per pixel.
+static RenderTexture2D bake_rock(const Room *R) {
+    int w = R->rock_res_x, h = R->rock_res_y;
+    RenderTexture2D hgt = LoadRenderTexture(w, h);
+    RenderTexture2D out = LoadRenderTexture(w, h);
+    Shader sh = LoadShaderFromMemory(bake_vs, rock_h_fs);
+    Vector2 size = { (float)w, (float)h };
+    Vector3 rp = { R->rock_scale, R->strata, R->rock_cavity };
+    SetShaderValue(sh, GetShaderLocation(sh, "u_rect"), &R->rock_rect, SHADER_UNIFORM_VEC4);
+    SetShaderValue(sh, GetShaderLocation(sh, "u_size"), &size, SHADER_UNIFORM_VEC2);
+    SetShaderValue(sh, GetShaderLocation(sh, "u_rock_p"), &rp, SHADER_UNIFORM_VEC3);
+    // Blending off: the alpha channels carry data, not coverage.
+    rlDisableColorBlend();
+    BeginTextureMode(hgt);
+    BeginShaderMode(sh);
+    DrawRectangle(0, 0, w, h, WHITE);
+    EndShaderMode();
+    EndTextureMode();
+    UnloadShader(sh);
+
+    sh = LoadShaderFromMemory(bake_vs, rock_n_fs);
+    Vector2 texel = { R->rock_rect.z / (float)w, R->rock_rect.w / (float)h };
+    SetShaderValue(sh, GetShaderLocation(sh, "u_texel_m"), &texel, SHADER_UNIFORM_VEC2);
+    SetShaderValue(sh, GetShaderLocation(sh, "u_relief"), &R->rock_relief, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(sh, GetShaderLocation(sh, "u_cavity"), &R->rock_cavity, SHADER_UNIFORM_FLOAT);
+    BeginTextureMode(out);
+    BeginShaderMode(sh);
+    DrawTexture(hgt.texture, 0, 0, WHITE);
+    EndShaderMode();
+    EndTextureMode();
+    rlEnableColorBlend();
+    UnloadShader(sh);
+    UnloadRenderTexture(hgt);
+    SetTextureFilter(out.texture, TEXTURE_FILTER_BILINEAR);
+    SetTextureWrap(out.texture, TEXTURE_WRAP_CLAMP);
+    return out;
+}
+
 void init_gpu(Scene *s) {
     Gpu *G = &s->gpu;
     const Room *R = &s->room;
@@ -49,16 +98,18 @@ void init_gpu(Scene *s) {
     G->loc_rock_hi     = GetShaderLocation(G->lit, "u_rock_hi");
     G->loc_rock_p      = GetShaderLocation(G->lit, "u_rock_p");
     G->loc_floor_albedo = GetShaderLocation(G->lit, "u_floor_albedo");
+    G->loc_rock_rect   = GetShaderLocation(G->lit, "u_rock_rect");
+    G->loc_relief      = GetShaderLocation(G->lit, "u_relief");
+    G->loc_eye         = GetShaderLocation(G->lit, "u_eye");
+    G->loc_res         = GetShaderLocation(G->lit, "u_res");
+    G->rock = bake_rock(R);
 
     G->wall  = LoadModelFromMesh(quad_mesh((Vector3){ -0.5f * R->wall_w, 0, 0 }, (Vector3){ R->wall_w, 0, 0 }, (Vector3){ 0, R->wall_h, 0 }));
     G->floor = LoadModelFromMesh(quad_mesh((Vector3){ -0.5f * R->wall_w, 0, R->floor_d }, (Vector3){ R->wall_w, 0, 0 }, (Vector3){ 0, 0, -R->floor_d }));
     G->wall.materials[0].shader = G->floor.materials[0].shader = G->lit;
+    G->wall.materials[0].maps[MATERIAL_MAP_METALNESS].texture = G->rock.texture;   // bound as texture1
 
-    // Screen-space shapes: a vignette (clear centre, black edges) and a soft dark blob for a head.
-    Image vig = GenImageGradientRadial(256, 256, 0.35f, (Color){ 0, 0, 0, 0 }, (Color){ 0, 0, 0, 235 });
-    G->vignette = LoadTextureFromImage(vig);
-    SetTextureFilter(G->vignette, TEXTURE_FILTER_BILINEAR);
-    UnloadImage(vig);
+    // Screen-space shape: a soft dark blob for a head.
     Image head = GenImageGradientRadial(128, 128, 0.55f, (Color){ 4, 2, 2, 255 }, (Color){ 4, 2, 2, 0 });
     G->head = LoadTextureFromImage(head);
     SetTextureFilter(G->head, TEXTURE_FILTER_BILINEAR);
@@ -139,16 +190,18 @@ void draw_frame(const Scene *s, float alpha) {
     SetShaderValue(G->lit, G->loc_exposure, &R->exposure, SHADER_UNIFORM_FLOAT);
     set_v3(G->lit, G->loc_rock_lo, R->rock_lo);
     set_v3(G->lit, G->loc_rock_hi, R->rock_hi);
+    SetShaderValue(G->lit, G->loc_rock_rect, &R->rock_rect, SHADER_UNIFORM_VEC4);
+    SetShaderValue(G->lit, G->loc_relief, &R->rock_relief, SHADER_UNIFORM_FLOAT);
+    set_v3(G->lit, G->loc_eye, cam.position);
+    Vector2 res = { (float)GetRenderWidth(), (float)GetRenderHeight() };
+    SetShaderValue(G->lit, G->loc_res, &res, SHADER_UNIFORM_VEC2);
 
     BeginDrawing();
     ClearBackground((Color){ 3, 2, 2, 255 });
     BeginMode3D(cam);
-        draw_wall(s, G->wall, R->floor_albedo, (Vector4){ R->rock_scale, R->rock_bump, R->rock_cavity, R->strata });
+        draw_wall(s, G->wall, R->floor_albedo, (Vector4){ 0, 0, 0, 1 });
         draw_wall(s, G->floor, R->floor_albedo, (Vector4){ 0, 0, 0, -R->floor_rock });
     EndMode3D();
     draw_heads(s);
-    // Vignette: black, alpha rising to the edges, stretched past the corners.
-    float w = (float)s->input.width, h = (float)s->input.height;
-    DrawTexturePro(G->vignette, (Rectangle){ 0, 0, 256, 256 }, (Rectangle){ -0.2f * w, -0.25f * h, 1.4f * w, 1.5f * h }, (Vector2){ 0, 0 }, 0.0f, WHITE);
     EndDrawing();
 }
