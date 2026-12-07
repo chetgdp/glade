@@ -177,7 +177,7 @@ typedef struct Lighting {
     Vector3 sun;            // [chosen] linear radiance; warm, and bright enough that the low sun still reads
     float sky_gain;         // [chosen] share of the sky radiance that reaches a surface; the rest is the sun's
     float exposure;         // [chosen] ACES input scale, kept under the white shoulder so faces keep their colour
-    int bounce_rays;        // [chosen] 64: grain falls as 1/sqrt(rays); 5 boxes keep each ray cheap
+    int bounce_rays;        // [chosen] grain falls as 1/sqrt(rays); cost grows linearly with them
     int bounce;             // 1 ray-traced bounce, 0 flat sky ambient; the B key flips it
     int half_res;           // [chosen] 1 traces the bounce at half resolution, a quarter of the pixels; the H key flips it
     int blur;               // 1 runs the edge-aware blur on the half-resolution bounce; the N key flips it

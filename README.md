@@ -19,6 +19,8 @@ Each project is a directory at the root.
   - `article.txt` — the words on the wall: Republic VII 514a–517c, Jowett's translation (public domain, Project Gutenberg #1497). `# ` title, `## ` subtitle, blank line between paragraphs. Swap the file for other words.
   - `src/` — `scene.h` structs; `default.h` tunables; `game.h` the one `Scene g`; `init.c` fonts, line wrap, fit to screen; `update.c` 64 Hz scroll, flicker, camera sway; `draw.c` per-frame letter mask and the scene; `main.c` loop
   - `src/shaders/` — GLSL ES 3.00, compiled in with `#embed`
+- [`raytrace_ps2_test`](raytrace_ps2_test/) — PS2-scale low-poly meshes lit by per-pixel ray tracing in GLSL ES 3.00 on WebGL2. Spec: `docs/ps2_raytracing_test_specification.md`. Step 2: a procedural town (~120k triangles, flat colours) rasterised with sun and sky shading, no rays yet.
+  - `src/generate.c` builds the town at startup from `SceneSpec` in `default.h`; collision is a separate list of boxes
 
 ## Dev shells
 
@@ -28,6 +30,7 @@ Each project directory has a `devshell.nix` that defines its own dev env. The ro
 - `nix develop .#raylib_3D_test` — the shared tools, plus Emscripten and raylib 6.2 for `raylib_3D_test`.
 - `nix develop .#three_test` — the shared tools, plus bun for `three_test`. three.js comes from npm through bun, pinned in `three_test/package.json` and `three_test/bun.lock`.
 - `nix develop .#cave_test` — the shared tools, plus Emscripten, raylib 6.2, ET Book (title bold, body roman; nixpkgs#et-book) for `cave_test`.
+- `nix develop .#raytrace_ps2_test` — the shared tools, plus Emscripten and raylib 6.2 for `raytrace_ps2_test`.
 - `nix develop .#bevy_test` — the shared tools, plus rustc/cargo (nixpkgs rustc ships the wasm32 std), wasm-bindgen-cli 0.2.130 and binaryen for `bevy_test`. Bevy comes from crates.io, pinned in `bevy_test/Cargo.toml` and `bevy_test/Cargo.lock`.
 
 ## Publish

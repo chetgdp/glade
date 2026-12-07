@@ -90,6 +90,11 @@
             inherit pkgs raylib;
             histos = histosPkg;
           };
+
+          raytrace_ps2_test = import ./raytrace_ps2_test/devshell.nix {
+            inherit pkgs raylib;
+            histos = histosPkg;
+          };
         });
     };
 }

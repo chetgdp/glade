@@ -1,0 +1,461 @@
+// generate.c
+// Procedural low-poly town: render triangles plus one AABB collider per solid.
+#include "game.h"
+#include <stdint.h>
+#include <stdlib.h>
+
+#define TAU 6.28318530718f
+
+typedef struct Gen {
+  Tri *tris;
+  int n, cap;
+  Buildings *bs;
+  uint32_t rng;
+  int full;
+} Gen;
+
+static Gen gen;
+
+static uint32_t rnd(void) {
+  gen.rng ^= gen.rng << 13;
+  gen.rng ^= gen.rng >> 17;
+  gen.rng ^= gen.rng << 5;
+  return gen.rng;
+}
+
+static float rf(void) { return (rnd() >> 8) * (1.0f / 16777216.0f); }
+static float rr(float a, float b) { return a + (b - a) * rf(); }
+static int ri(int a, int b) { return a + (int)(rnd() % (uint32_t)(b - a + 1)); }
+
+// Keep the spawn disc clear: a box whose nearest point is closer than 10 m gets no collider.
+static int clear_of_spawn(float x, float z, float sx, float sz) {
+  float dx = fmaxf(fabsf(x) - sx * 0.5f, 0.0f);
+  float dz = fmaxf(fabsf(z) - sz * 0.5f, 0.0f);
+  return dx * dx + dz * dz >= 100.0f;
+}
+
+static void add_collider(float x, float y, float z, float sx, float sy, float sz, Color c) {
+  if (gen.bs->count >= MAX_COLLIDERS || !clear_of_spawn(x, z, sx, sz)) return;
+  Building *b = &gen.bs->items[gen.bs->count++];
+  b->center = (Vector3){ x, y, z };
+  b->size = (Vector3){ sx, sy, sz };
+  b->color = c;
+}
+
+static int fits(int n) {
+  if (gen.n + n > gen.cap) { gen.full = 1; return 0; }
+  return 1;
+}
+
+static Color jit(Color c, int amt) {
+  int r = c.r + ri(-amt, amt), g = c.g + ri(-amt, amt), b = c.b + ri(-amt, amt);
+  return (Color){ (unsigned char)(r < 0 ? 0 : r > 255 ? 255 : r),
+                  (unsigned char)(g < 0 ? 0 : g > 255 ? 255 : g),
+                  (unsigned char)(b < 0 ? 0 : b > 255 ? 255 : b), 255 };
+}
+
+static Color pal(void) {
+  return DEFAULT_PALETTE[rnd() % (sizeof(DEFAULT_PALETTE) / sizeof(DEFAULT_PALETTE[0]))];
+}
+
+static Color pal_other(Color a) {
+  for (;;) {
+    Color c = pal();
+    if (c.r != a.r || c.g != a.g || c.b != a.b) return c;
+  }
+}
+
+static const Color STONE = { 206, 198, 176, 255 };
+static const Color DARK = { 58, 60, 72, 255 };
+static const Color WOOD = { 112, 78, 48, 255 };
+static const Color LEAF = { 96, 140, 72, 255 };
+static const Color WARM = { 248, 230, 150, 255 };
+static const Color PAPER = { 240, 236, 220, 255 };
+
+static void tri(Vector3 a, Vector3 b, Vector3 c, Color col) {
+  if (gen.n >= gen.cap) return;
+  gen.tris[gen.n++] = (Tri){ a, b, c, col };
+}
+
+// quad(a,b,c,d) emits (a,b,c) and (d,c,b); callers pass the CCW order seen from outside.
+static void quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color col) {
+  tri(a, b, c, col);
+  tri(d, c, b, col);
+}
+
+static void box(Vector3 c, Vector3 s, Color col) {
+  float x0 = c.x - s.x * 0.5f, x1 = c.x + s.x * 0.5f;
+  float y0 = c.y - s.y * 0.5f, y1 = c.y + s.y * 0.5f;
+  float z0 = c.z - s.z * 0.5f, z1 = c.z + s.z * 0.5f;
+  quad((Vector3){ x0, y0, z1 }, (Vector3){ x1, y0, z1 }, (Vector3){ x0, y1, z1 }, (Vector3){ x1, y1, z1 }, col);
+  quad((Vector3){ x0, y0, z0 }, (Vector3){ x0, y1, z0 }, (Vector3){ x1, y0, z0 }, (Vector3){ x1, y1, z0 }, col);
+  quad((Vector3){ x0, y1, z0 }, (Vector3){ x0, y1, z1 }, (Vector3){ x1, y1, z0 }, (Vector3){ x1, y1, z1 }, col);
+  quad((Vector3){ x1, y0, z0 }, (Vector3){ x1, y1, z0 }, (Vector3){ x1, y0, z1 }, (Vector3){ x1, y1, z1 }, col);
+  quad((Vector3){ x0, y0, z0 }, (Vector3){ x0, y0, z1 }, (Vector3){ x0, y1, z0 }, (Vector3){ x0, y1, z1 }, col);
+  quad((Vector3){ x0, y0, z0 }, (Vector3){ x1, y0, z0 }, (Vector3){ x0, y0, z1 }, (Vector3){ x1, y0, z1 }, col);
+}
+
+static void gable(Vector3 c, float w, float d, float h, Color col) {
+  float x0 = c.x - w * 0.5f, x1 = c.x + w * 0.5f;
+  float z0 = c.z - d * 0.5f, z1 = c.z + d * 0.5f;
+  float y = c.y, yr = c.y + h, zc = c.z;
+  quad((Vector3){ x0, y, z1 }, (Vector3){ x1, y, z1 }, (Vector3){ x1, yr, zc }, (Vector3){ x0, yr, zc }, col);
+  quad((Vector3){ x0, y, z0 }, (Vector3){ x0, yr, zc }, (Vector3){ x1, y, z0 }, (Vector3){ x1, yr, zc }, col);
+  tri((Vector3){ x0, y, z0 }, (Vector3){ x0, y, z1 }, (Vector3){ x0, yr, zc }, col);
+  tri((Vector3){ x1, y, z0 }, (Vector3){ x1, yr, zc }, (Vector3){ x1, y, z1 }, col);
+}
+
+// Vertical n-sided prism, caps included.
+static void cylinder(int n, Vector3 base, float r, float h, Color col) {
+  if (n < 3 || !fits(4 * n)) return;
+  Vector3 top = { base.x, base.y + h, base.z };
+  for (int i = 0; i < n; i++) {
+    float a0 = TAU * (float)i / (float)n, a1 = TAU * (float)(i + 1) / (float)n;
+    Vector3 b0 = { base.x + r * cosf(a0), base.y, base.z + r * sinf(a0) };
+    Vector3 b1 = { base.x + r * cosf(a1), base.y, base.z + r * sinf(a1) };
+    Vector3 t0 = { b0.x, top.y, b0.z }, t1 = { b1.x, top.y, b1.z };
+    quad(b0, t0, b1, t1, col);
+    tri(top, t1, t0, col);
+    tri(base, b0, b1, col);
+  }
+}
+
+// n-sided cone standing on its base, bottom cap included.
+static void cone(int n, Vector3 base, float r, float h, Color col) {
+  if (n < 3 || !fits(2 * n)) return;
+  Vector3 apex = { base.x, base.y + h, base.z };
+  for (int i = 0; i < n; i++) {
+    float a0 = TAU * (float)i / (float)n, a1 = TAU * (float)(i + 1) / (float)n;
+    Vector3 p0 = { base.x + r * cosf(a0), base.y, base.z + r * sinf(a0) };
+    Vector3 p1 = { base.x + r * cosf(a1), base.y, base.z + r * sinf(a1) };
+    tri(p0, apex, p1, col);
+    tri(base, p0, p1, col);
+  }
+}
+
+// Ground grid: the only ground, emitted before every other face.
+static void ground(const SceneSpec *sp) {
+  float pitch = sp->block_size + sp->street_width;
+  float ex = 0.5f * (float)sp->blocks_x * pitch + 40.0f;
+  float ez = 0.5f * (float)sp->blocks_z * pitch + 40.0f;
+  float cell = sp->ground_cell;
+  int i0 = (int)floorf(-ex / cell), i1 = (int)ceilf(ex / cell);
+  int k0 = (int)floorf(-ez / cell), k1 = (int)ceilf(ez / cell);
+  for (int i = i0; i < i1; i++) {
+    for (int k = k0; k < k1; k++) {
+      float x0 = (float)i * cell, x1 = x0 + cell;
+      float z0 = (float)k * cell, z1 = z0 + cell;
+      Color base = ((i + k) & 1) ? STONE : (Color){ 182, 176, 160, 255 };
+      quad((Vector3){ x0, 0, z0 }, (Vector3){ x0, 0, z1 }, (Vector3){ x1, 0, z0 }, (Vector3){ x1, 0, z1 }, jit(base, 10));
+    }
+  }
+}
+
+static void building(float x, float z, float w, float d) {
+  if (!fits(40)) return;
+  float h = rr(5.0f, 20.0f);
+  float h1 = h * rr(0.45f, 0.68f);
+  Color c1 = pal(), c2 = pal_other(c1);
+  box((Vector3){ x, h1 * 0.5f, z }, (Vector3){ w, h1, d }, c1);
+  box((Vector3){ x, h1 + (h - h1) * 0.5f, z }, (Vector3){ w * 0.94f, h - h1, d * 0.94f }, c2);
+  int roof = ri(0, 3);
+  Color rc = jit(DARK, 10);
+  if (roof == 0) {
+    box((Vector3){ x, h + 0.12f, z }, (Vector3){ w + 0.5f, 0.24f, d + 0.5f }, rc);
+  } else if (roof == 1) {
+    float sh = rr(1.0f, 2.4f), sw = w * rr(0.45f, 0.65f), sd = d * rr(0.45f, 0.65f);
+    box((Vector3){ x, h + sh * 0.5f, z }, (Vector3){ sw, sh, sd }, c2);
+  } else if (roof == 2) {
+    gable((Vector3){ x, h, z }, w * 0.98f, d * 0.98f, rr(1.4f, 2.8f), c1);
+  }
+  if (rf() < 0.55f) {
+    float wy = h1 * rr(0.15f, 0.70f), ww = w * rr(0.35f, 0.65f), wh = rr(0.30f, 0.55f);
+    Color wc = rf() < 0.5f ? PAPER : WARM;
+    int face = ri(0, 3);
+    float x0 = x - ww * 0.5f, x1 = x + ww * 0.5f;
+    float z0 = z - ww * 0.5f, z1 = z + ww * 0.5f;
+    float uw = w * 0.5f + 0.03f, ud = d * 0.5f + 0.03f;
+    if (face == 0) { float zz = z + ud; quad((Vector3){ x0, wy, zz }, (Vector3){ x1, wy, zz }, (Vector3){ x0, wy + wh, zz }, (Vector3){ x1, wy + wh, zz }, wc); }
+    if (face == 1) { float zz = z - ud; quad((Vector3){ x0, wy, zz }, (Vector3){ x0, wy + wh, zz }, (Vector3){ x1, wy, zz }, (Vector3){ x1, wy + wh, zz }, wc); }
+    if (face == 2) { float xx = x + uw; quad((Vector3){ xx, wy, z0 }, (Vector3){ xx, wy + wh, z0 }, (Vector3){ xx, wy, z1 }, (Vector3){ xx, wy + wh, z1 }, wc); }
+    if (face == 3) { float xx = x - uw; quad((Vector3){ xx, wy, z0 }, (Vector3){ xx, wy, z1 }, (Vector3){ xx, wy + wh, z0 }, (Vector3){ xx, wy + wh, z1 }, wc); }
+  }
+  add_collider(x, h * 0.5f, z, w, h, d, c1);
+}
+
+static void bldg(float x0, float x1, float z0, float z1) {
+  float w = (x1 - x0) - 1.2f, d = (z1 - z0) - 1.2f;
+  if (w < 2.0f || d < 2.0f) return;
+  float x = 0.5f * (x0 + x1) + rr(-0.25f, 0.25f);
+  float z = 0.5f * (z0 + z1) + rr(-0.25f, 0.25f);
+  building(x, z, w * rr(0.86f, 1.0f), d * rr(0.86f, 1.0f));
+}
+
+// Fixed block walk. The four blocks touching the spawn are built in their outer half so
+// the plaza reaches the 10 m spawn disc.
+static void building_block(int i, int j, const SceneSpec *sp) {
+  float pitch = sp->block_size + sp->street_width;
+  float cx = ((float)i + 0.5f - 0.5f * (float)sp->blocks_x) * pitch;
+  float cz = ((float)j + 0.5f - 0.5f * (float)sp->blocks_z) * pitch;
+  float h = 0.5f * sp->block_size;
+  // Odd block counts put a block on the spawn; it stays open as part of the plaza.
+  if (fabsf(cx) < h && fabsf(cz) < h) return;
+  float u0 = -h, u1 = h, v0 = -h, v1 = h;
+  // Restrict the half faces toward the spawn so the 10 m disc stays clear. Restricting z
+  // first keeps the block's full width as a street frontage within 20 m of the spawn.
+  float dx = fmaxf(fabsf(cx) - h, 0.0f), dz = fmaxf(fabsf(cz) - h, 0.0f);
+  if (dx * dx + dz * dz < 121.0f) {
+    if (fabsf(cz) >= 11.0f) {
+      if (cz > 0.0f) v0 = 0.0f; else v1 = 0.0f;
+    } else if (fabsf(cx) >= 11.0f) {
+      if (cx > 0.0f) u0 = 0.0f; else u1 = 0.0f;
+    } else {
+      if (cx > 0.0f) u0 = 0.0f; else u1 = 0.0f;
+      if (cz > 0.0f) v0 = 0.0f; else v1 = 0.0f;
+    }
+  }
+  int n = ri(1, 3);
+  if (n == 1) {
+    bldg(cx + u0, cx + u1, cz + v0, cz + v1);
+  } else if (n == 2) {
+    if (u1 - u0 >= v1 - v0) {
+      float mid = u0 + (u1 - u0) * rr(0.42f, 0.58f);
+      bldg(cx + u0, cx + mid - 0.5f, cz + v0, cz + v1);
+      bldg(cx + mid + 0.5f, cx + u1, cz + v0, cz + v1);
+    } else {
+      float mid = v0 + (v1 - v0) * rr(0.42f, 0.58f);
+      bldg(cx + u0, cx + u1, cz + v0, cz + mid - 0.5f);
+      bldg(cx + u0, cx + u1, cz + mid + 0.5f, cz + v1);
+    }
+  } else {
+    float mid = u0 + (u1 - u0) * rr(0.42f, 0.58f);
+    bldg(cx + u0, cx + mid - 0.4f, cz + v0, cz + v1);
+    float mz = v0 + (v1 - v0) * rr(0.42f, 0.58f);
+    bldg(cx + mid + 0.4f, cx + u1, cz + v0, cz + mz - 0.4f);
+    bldg(cx + mid + 0.4f, cx + u1, cz + mz + 0.4f, cz + v1);
+  }
+}
+
+static void bench(float x, float z, int along_x, int face) {
+  if (!fits(48)) return;
+  Color c = jit(WOOD, 14);
+  float lx = along_x ? 1.8f : 0.5f, lz = along_x ? 0.5f : 1.8f;
+  box((Vector3){ x, 0.45f, z }, (Vector3){ lx, 0.12f, lz }, c);
+  box((Vector3){ x + (along_x ? 0.0f : -0.24f * (float)face), 0.78f, z + (along_x ? -0.24f * (float)face : 0.0f) },
+      (Vector3){ along_x ? 1.8f : 0.10f, 0.55f, along_x ? 0.10f : 1.8f }, c);
+  float ax = along_x ? 0.72f : 0.0f, az = along_x ? 0.0f : 0.72f;
+  box((Vector3){ x - ax, 0.20f, z - az }, (Vector3){ along_x ? 0.12f : 0.45f, 0.40f, along_x ? 0.45f : 0.12f }, c);
+  box((Vector3){ x + ax, 0.20f, z + az }, (Vector3){ along_x ? 0.12f : 0.45f, 0.40f, along_x ? 0.45f : 0.12f }, c);
+}
+
+static void fountain(void) {
+  if (!fits(128)) return;
+  float z = -14.0f;
+  cylinder(8, (Vector3){ 0, 0, z }, 2.6f, 0.75f, jit(STONE, 6));
+  cylinder(8, (Vector3){ 0, 0.62f, z }, 2.15f, 0.16f, (Color){ 38, 110, 128, 255 });
+  cylinder(8, (Vector3){ 0, 0.78f, z }, 0.45f, 1.5f, jit(STONE, 4));
+  cylinder(8, (Vector3){ 0, 2.13f, z }, 0.8f, 0.22f, jit(STONE, 4));
+  add_collider(0, 0.38f, z, 5.2f, 0.75f, 5.2f, STONE);
+}
+
+static void arch(float x, float z) {
+  if (!fits(88)) return;
+  Color c = jit(STONE, 5);
+  float r = 3.4f, t = 0.42f, hw = 0.34f;
+  box((Vector3){ x - r - t * 0.5f, r * 0.5f, z }, (Vector3){ t + 0.3f, r, 2.0f * hw + 0.3f }, c);
+  box((Vector3){ x + r + t * 0.5f, r * 0.5f, z }, (Vector3){ t + 0.3f, r, 2.0f * hw + 0.3f }, c);
+  // One collider per pier: a single arch AABB would seal the street.
+  add_collider(x - r - t * 0.5f, r * 0.5f, z, t + 0.3f, r, 2.0f * hw + 0.3f, c);
+  add_collider(x + r + t * 0.5f, r * 0.5f, z, t + 0.3f, r, 2.0f * hw + 0.3f, c);
+  int seg = 8;
+  for (int i = 0; i < seg; i++) {
+    float a0 = PI * (float)i / (float)seg, a1 = PI * (float)(i + 1) / (float)seg;
+    float c0 = cosf(a0), s0 = sinf(a0), c1 = cosf(a1), s1 = sinf(a1);
+    float ri0 = r, ro0 = r + t, ri1 = r, ro1 = r + t;
+    Vector3 i0f = { x + ri0 * c0, r + ri0 * s0, z + hw }, o0f = { x + ro0 * c0, r + ro0 * s0, z + hw };
+    Vector3 i1f = { x + ri1 * c1, r + ri1 * s1, z + hw }, o1f = { x + ro1 * c1, r + ro1 * s1, z + hw };
+    Vector3 i0b = { i0f.x, i0f.y, z - hw }, o0b = { o0f.x, o0f.y, z - hw };
+    Vector3 i1b = { i1f.x, i1f.y, z - hw }, o1b = { o1f.x, o1f.y, z - hw };
+    quad(i0f, o0f, i1f, o1f, c);
+    quad(i0b, i1b, o0b, o1b, c);
+    quad(o0f, o0b, o1f, o1b, c);
+    quad(i0f, i1f, i0b, i1b, c);
+  }
+}
+
+static void stairs(float x, float z, int along_x, int dir) {
+  int steps = 5;
+  if (!fits(12 * steps)) return;
+  Color c = jit(STONE, 7);
+  for (int i = 0; i < steps; i++) {
+    float h = (float)(i + 1) * 0.30f;
+    float t = (float)i * 0.42f;
+    if (along_x) box((Vector3){ x + (float)dir * t, h * 0.5f, z }, (Vector3){ 0.5f, h, 2.4f }, c);
+    else box((Vector3){ x, h * 0.5f, z + (float)dir * t }, (Vector3){ 2.4f, h, 0.5f }, c);
+  }
+}
+
+static void lamp(float x, float z) {
+  if (!fits(48)) return;
+  cylinder(6, (Vector3){ x, 0, z }, 0.08f, 4.0f, jit(DARK, 6));
+  box((Vector3){ x + 0.34f, 3.98f, z }, (Vector3){ 0.66f, 0.10f, 0.10f }, DARK);
+  box((Vector3){ x + 0.62f, 3.80f, z }, (Vector3){ 0.26f, 0.34f, 0.26f }, WARM);
+}
+
+static void fence(float x, float z, int along_x) {
+  if (!fits(48)) return;
+  Color c = jit(WOOD, 12);
+  float d = 1.8f;
+  float px = along_x ? d : 0.0f, pz = along_x ? 0.0f : d;
+  box((Vector3){ x - px, 0.55f, z - pz }, (Vector3){ 0.12f, 1.1f, 0.12f }, c);
+  box((Vector3){ x + px, 0.55f, z + pz }, (Vector3){ 0.12f, 1.1f, 0.12f }, c);
+  box((Vector3){ x, 0.88f, z }, along_x ? (Vector3){ 2.0f * d, 0.12f, 0.10f } : (Vector3){ 0.10f, 0.12f, 2.0f * d }, c);
+  box((Vector3){ x, 0.50f, z }, along_x ? (Vector3){ 2.0f * d, 0.12f, 0.10f } : (Vector3){ 0.10f, 0.12f, 2.0f * d }, c);
+}
+
+static void crate(float x, float z, int stack) {
+  int n = stack ? ri(2, 3) : 1;
+  if (!fits(12 * n)) return;
+  float s = rr(0.62f, 0.88f);
+  Color c = pal();
+  for (int i = 0; i < n; i++) {
+    float ox = rr(-0.12f, 0.12f), oz = rr(-0.12f, 0.12f);
+    box((Vector3){ x + ox, s * 0.5f + (float)i * s, z + oz }, (Vector3){ s, s, s }, jit(c, 8));
+    add_collider(x + ox, (float)i * s + s * 0.5f, z + oz, s, s, s, c);
+  }
+}
+
+static void barrel(float x, float z) {
+  if (!fits(32)) return;
+  float r = 0.42f, h = rr(0.8f, 1.0f);
+  Color c = pal();
+  cylinder(8, (Vector3){ x, 0, z }, r, h, jit(c, 6));
+  add_collider(x, h * 0.5f, z, 2.0f * r, h, 2.0f * r, c);
+}
+
+static void tree(float x, float z) {
+  int cones = 2 + ri(0, 1);
+  if (!fits(20 + 12 * cones)) return;
+  cylinder(5, (Vector3){ x, 0, z }, 0.18f, 2.2f, WOOD);
+  float y = 1.55f, r = 1.75f;
+  for (int i = 0; i < cones; i++) {
+    cone(6, (Vector3){ x, y, z }, r, 2.0f, jit(LEAF, 14));
+    y += 1.05f;
+    r *= 0.72f;
+  }
+}
+
+static void car(float x, float z, int along_z) {
+  if (!fits(72)) return;
+  Color body = pal();
+  float lx = along_z ? 1.9f : 4.2f, lz = along_z ? 4.2f : 1.9f;
+  box((Vector3){ x, 0.55f, z }, (Vector3){ lx, 0.50f, lz }, body);
+  box((Vector3){ x, 1.02f, z }, (Vector3){ lx * 0.82f, 0.50f, lz * 0.44f }, jit(body, 8));
+  float ax = along_z ? 0.92f : 1.45f, az = along_z ? 1.45f : 0.92f;
+  for (int sx = -1; sx <= 1; sx += 2) {
+    for (int sz = -1; sz <= 1; sz += 2) {
+      box((Vector3){ x + (float)sx * ax, 0.28f, z + (float)sz * az },
+          (Vector3){ along_z ? 0.22f : 0.62f, 0.56f, along_z ? 0.62f : 0.22f }, DARK);
+    }
+  }
+  add_collider(x, 0.70f, z, lx + 0.1f, 1.40f, lz + 0.1f, body);
+}
+
+static void column(float x, float z) {
+  if (!fits(56)) return;
+  Color c = jit(STONE, 5);
+  float h = rr(2.8f, 4.0f);
+  box((Vector3){ x, 0.15f, z }, (Vector3){ 1.1f, 0.30f, 1.1f }, c);
+  cylinder(8, (Vector3){ x, 0.30f, z }, 0.34f, h, c);
+  box((Vector3){ x, h + 0.42f, z }, (Vector3){ 0.95f, 0.24f, 0.95f }, c);
+  add_collider(x, (h + 0.3f) * 0.5f, z, 1.1f, h + 0.3f, 1.1f, c);
+}
+
+static void prop(float x, float z, int along_x) {
+  if (x * x + z * z < 121.0f) return;   // no clutter in the spawn plaza
+  switch (ri(0, 5)) {
+    case 0: lamp(x, z); break;
+    case 1: fence(x, z, along_x); break;
+    case 2: crate(x, z, ri(0, 3) == 0); break;
+    case 3: barrel(x, z); break;
+    case 4: tree(x, z); break;
+    default: column(x, z); break;
+  }
+}
+
+static void block_props(int i, int j, const SceneSpec *sp, int pass) {
+  float pitch = sp->block_size + sp->street_width;
+  float cx = ((float)i + 0.5f - 0.5f * (float)sp->blocks_x) * pitch;
+  float cz = ((float)j + 0.5f - 0.5f * (float)sp->blocks_z) * pitch;
+  float h = 0.5f * sp->block_size;
+  float span = sp->block_size - 2.0f;
+  int slots = (int)(span / 1.7f) + 1;
+  if (slots < 1) slots = 1;
+  for (int side = 0; side < 4 && !gen.full; side++) {
+    for (int k = 0; k < 2 && !gen.full; k++) {
+      int slot = (pass * 3 + side * 7 + k * 5) % slots;
+      float t = -h + 1.0f + ((float)slot + 0.5f) * (span / (float)slots);
+      float off = (k ? 2.25f : 0.85f) + rr(-0.12f, 0.12f);
+      int along_x;
+      float x, z;
+      if (side == 0) { x = cx + t; z = cz - h - off; along_x = 1; }
+      else if (side == 1) { x = cx + h + off; z = cz + t; along_x = 0; }
+      else if (side == 2) { x = cx + t; z = cz + h + off; along_x = 1; }
+      else { x = cx - h - off; z = cz + t; along_x = 0; }
+      prop(x, z, along_x);
+    }
+  }
+}
+
+void generate_world(Scene *s) {
+  const SceneSpec *sp = &s->spec;
+  if (!s->world.tris) s->world.tris = malloc(sizeof(Tri) * MAX_TRIANGLES);
+  gen.tris = s->world.tris;
+  gen.n = 0;
+  gen.cap = sp->triangle_budget;
+  if (gen.cap > MAX_TRIANGLES) gen.cap = MAX_TRIANGLES;
+  if (gen.cap < 0) gen.cap = 0;
+  gen.bs = &s->buildings;
+  gen.rng = (uint32_t)sp->seed * 2654435761u;
+  if (gen.rng == 0) gen.rng = 1;
+  gen.full = 0;
+  s->world.tri_count = 0;
+  s->buildings.count = 0;
+  if (!gen.tris) return;
+
+  ground(sp);
+
+  // Plaza first, then the fixed block walk, then the fixed decor pieces.
+  fountain();
+  bench(4.2f, -14.0f, 0, -1);
+  bench(-4.2f, -14.0f, 0, 1);
+  bench(0.0f, -18.3f, 1, 1);
+  bench(0.0f, -10.8f, 1, -1);
+
+  for (int j = 0; j < sp->blocks_z && !gen.full; j++)
+    for (int i = 0; i < sp->blocks_x && !gen.full; i++)
+      building_block(i, j, sp);
+
+  arch(0.0f, -34.0f);
+  arch(0.0f, 34.0f);
+  stairs(-7.0f, -12.0f, 0, -1);
+  stairs(7.0f, -12.0f, 0, -1);
+  stairs(9.0f, 8.0f, 1, 1);
+  column(10.0f, 10.0f);
+  column(-10.0f, 10.0f);
+  column(10.0f, -10.0f);
+  column(-10.0f, -10.0f);
+  car(26.0f, -8.0f, 1);
+  car(-26.0f, 16.0f, 1);
+  car(1.2f, -24.0f, 1);
+
+  for (int pass = 0; pass < 64 && !gen.full; pass++) {
+    int before = gen.n;
+    for (int j = 0; j < sp->blocks_z && !gen.full; j++)
+      for (int i = 0; i < sp->blocks_x && !gen.full; i++)
+        block_props(i, j, sp, pass);
+    if (gen.n == before) break;
+  }
+
+  s->world.tri_count = gen.n;
+}

@@ -1,0 +1,154 @@
+# PS2-scale ray-traced lighting test: working document
+## Purpose
+Test one graphics aesthetic: PS2 / original Xbox era meshes (2000-2006: low poly, flat colour, no textures) lit with lighting far beyond what that hardware could do, ray traced per pixel in GLSL ES 3.00 on WebGL2. The bet: if lighting is excellent, mesh fidelity can stay low and the result still reads as high quality.
+
+The project is `raytrace_ps2_test/`. Steps 1-4 of the original plan are built. The next phase is performance: make the BVH-traced bounce cheap enough to run at 120-240 Hz on this machine, before steps 5-8 add more work per pixel.
+
+## Hard constraints from the user
+- Crisp: no temporal accumulation, no TAA, no history buffers. Everything a frame shows comes from that frame.
+- raylib 6.2 + C, WebGL2, GLSL ES 3.00 shaders in `src/shaders/`, compiled in with `#embed`. Packed by Histos into one offline HTML file.
+- Open builds with plain `open <file>` (default browser). Never Chrome.
+- Never render on the CPU (SwiftShader, `--use-angle=swiftshader`, `--disable-gpu`): it overheats the laptop. This is what the verify scripts removed in commit `c60084c` did.
+- No verify scripts committed to the repo. Measurement commands live in this document and in `/tmp` only.
+- One change per approval. Explain what each step does and why: the user wants to learn the techniques.
+- New tunables in `default.h` with `[doc]`/`[derived]`/`[chosen]` tags; the value lives only in `default.h`.
+- Follow `rule://doe` (`~/Code/harness/DOE.md`). Assurance level AL6 by worst credible defect (broken frame or crashed tab), held to AL5 because the build is published.
+- Target hardware: this machine only (Apple M5 Pro, 240 Hz display).
+
+## Current state
+Nothing in `raytrace_ps2_test/` is committed yet. The files are marked to git with `git add -N` so the flake can see them.
+
+The transformation as built:
+```text
+SceneSpec preset -> generate.c (triangles + collision boxes) -> bvh.c binned SAH build (CPU)
+  -> node texture (wide nodes) + triangle texture (RGBA32F) -> trace.fs walk
+  -> lit.fs: sun shadow ray per pixel + N bounce rays at 1/div resolution -> blur.fs -> upsample -> frame
+```
+
+| File | Role |
+|---|---|
+| `src/generate.c` | Deterministic procedural town from a `SceneSpec`; fills `World.tris` and the collision boxes |
+| `src/bvh.c` | Binned SAH build (12 bins, leaf 4, depth cap 32); upload as two RGBA32F textures 4096 wide |
+| `src/noise.c` | 64x64 blue noise by void-and-cluster at startup |
+| `src/shaders/trace.fs` | `occluded()` (any hit) and `closest_hit()`; brute force path for scene 1 |
+| `src/shaders/lit.fs` | World shading: sun, traced shadow, traced bounce, half-target write/read, fog |
+| `src/shaders/blur.fs` | Separable edge-aware blur, view-distance weights only |
+| `src/perf.c` | HUD: fps, avg/worst frame, 1% low, GPU ms via `EXT_disjoint_timer_query_webgl2`, 240-frame graph |
+
+GPU data layout:
+- Node texture: one entry per inner node, 4 texels = both children's boxes: `(L.lo, L.ref) (L.hi, L.count) (R.lo, R.ref) (R.hi, R.count)`. `count > 0`: leaf, `ref` = first triangle. `count == 0`: inner, `ref` = its entry. Entry 0 is the root. Leaves are tested from their parent and never pushed.
+- Triangle texture: 3 texels per triangle in leaf order: `(v0, alb.r) (e1, alb.g) (e2, alb.b)`.
+
+Keys:
+
+| Key | Effect |
+|---|---|
+| 1-4 | Scene preset: 972 / 15,000 / 59,972 / 119,996 triangles |
+| T | Shadows: BVH, brute force (scene 1 only), off |
+| R | Bounce rays: 1, 2, 4, 8, 16, 32, 64 |
+| B | Bounce on/off |
+| H | Bounce resolution: full, half, quarter |
+| N | Blur on/off |
+| G | Blue noise on/off (also jitters elevation strata) |
+
+Defaults: scene 4, BVH, 16 rays, half res, blur on, blue noise off.
+
+## What is measured
+All numbers: headless Brave, Metal, 960x540, spawn view, scene 4 (119,996 triangles) unless stated. Virtual-time runs, so fps is meaningless; GPU ms is the reading.
+
+| Configuration | GPU ms |
+|---|---|
+| Step 2: raster only, flat colour | 0.61 |
+| Step 3: + BVH sun shadow per pixel | 1.90 |
+| Step 4: + bounce, 16 rays, half res, blur | 58.1 |
+| Step 4 with the bounce-hit shadow ray removed (experiment, reverted) | 48.7 |
+
+- BVH at scene 4: 72,765 nodes, depth 26, CPU build 57-59 ms in the browser.
+- So of 58 ms, ~10 ms is the shadow ray from each bounce hit and ~46 ms is the bounce `closest_hit` walk.
+- The wide-node traversal rewrite (current code) is NOT measured. It should cut texture reads per visit from 6-8 to 4 and halve stack traffic. Expected faster, unverified.
+
+Visual comparison, user's judgement (scene 1, equal total rays):
+
+| Bounce res | Rays | Look |
+|---|---|---|
+| full | 1 | Crispest; pronounced dot noise |
+| half | 2 | Best looking overall |
+| quarter | 4 | Smooth, blocky at contact shading |
+
+The user wants half res, 2 rays considered as the target look, but only after the optimisation passes.
+
+## Measurement method
+Headless Brave stopped producing any output at 15:48 on 2026-12-07, even for a plain HTML page, with or without the GPU, sandbox, or a fresh profile, and after a Brave restart. It hangs until killed (exit 15 = the timeout's SIGTERM). Cause unknown. Do not spend time on it unless the user asks.
+
+Use Firefox headless driven by geckodriver over WebDriver. It renders on the real GPU: it reports `ANGLE Metal Renderer: Apple M5 Pro` once fingerprint masking is off.
+
+Capture one build (save as `/tmp/capture_firefox.sh`, run with `nix shell nixpkgs#geckodriver -c /tmp/capture_firefox.sh <abs.html> <out.png> [wait_s]`):
+```bash
+#!/bin/bash
+set -e
+P=4444; D=$(mktemp -d)
+cat > "$D/user.js" <<'PREFS'
+user_pref("privacy.resistFingerprinting", false);
+user_pref("webgl.sanitize-unmasked-renderer", false);
+PREFS
+geckodriver --port $P --binary /Applications/Firefox.app/Contents/MacOS/firefox >/tmp/gd.log 2>&1 & GD=$!
+trap 'kill $GD 2>/dev/null' EXIT
+sleep 2
+J='Content-Type: application/json'
+SID=$(curl -s -H "$J" -XPOST 127.0.0.1:$P/session -d "{\"capabilities\":{\"alwaysMatch\":{\"moz:firefoxOptions\":{\"args\":[\"-headless\",\"-profile\",\"$D\"]}}}}" | jq -r .value.sessionId)
+curl -s -H "$J" -XPOST 127.0.0.1:$P/session/$SID/window/rect -d '{"width":960,"height":540}' >/dev/null
+curl -s -H "$J" -XPOST 127.0.0.1:$P/session/$SID/url -d "{\"url\":\"file://$1\"}" >/dev/null
+sleep "${3:-3}"
+curl -s 127.0.0.1:$P/session/$SID/screenshot | jq -r .value | base64 -d > "$2"
+curl -s -XDELETE 127.0.0.1:$P/session/$SID >/dev/null
+```
+Notes:
+- Use `127.0.0.1`, not `localhost`, and send the JSON content type; both failures return empty bodies silently.
+- Before trusting any number, confirm the renderer with `WEBGL_debug_renderer_info` through `/session/$SID/execute/sync`. If it ever says SwiftShader or llvmpipe, stop.
+- `macOS screencapture` fails from this terminal (no Screen Recording permission).
+
+Open problem, the first thing to solve: Firefox shows "GPU n/a". It exposes only `EXT_disjoint_timer_query` (the WebGL1 name) on WebGL2 contexts; `perf.c` asks only for `EXT_disjoint_timer_query_webgl2`. Firefox also caps rAF near 120 Hz here, so frame time is not cost. Candidate fixes, propose to the user one at a time:
+1. `perf.c` falls back to `EXT_disjoint_timer_query` and uses the same query enums (`0x88BF` TIME_ELAPSED, `0x8FBB` GPU_DISJOINT). Unknown whether Firefox times WebGL2 queries through it.
+2. A page flag that disables vsync (`emscripten_set_main_loop_timing(EM_TIMING_SETTIMEOUT, 0)`) and reports average frame time. Works without a timer, includes CPU time.
+
+To vary a configuration for a capture without touching keys: copy `src/default.h` aside, edit `DEFAULT_SCENE_PRESET`, `.ray_step`, `.bounce_div`, `.blue_noise`, build, copy the HTML to `/tmp/<tag>.html`, restore `default.h`, rebuild. Always restore.
+
+## Performance phase
+### Method
+- Fixed benchmark view: spawn point, scene 4, 960x540. Primary configuration: half res, 16 rays, blur on. Also record half res 2 rays (target look) and 64 rays (stress).
+- Report GPU ms as the mean over at least 2 s after a 2 s warm-up, plus the worst frame. Same window size every run.
+- Keep a ledger table in this document: change, configuration, GPU ms before, GPU ms after, kept or reverted. A change is kept only if it is faster beyond run-to-run noise (measure noise first: 3 runs of the same build) and the image is unchanged, or the user accepts the difference.
+- Check correctness after each traversal change: scene 1 with T = BVH vs brute force must show identical shadows.
+- One change per approval. Explain the technique before applying it.
+
+### Passes, in expected payoff order (all unmeasured)
+1. Measure the current wide-node traversal against the 58.1 ms baseline (same view, same configuration). Establish the noise floor.
+2. Bounce-hit shadow ray (~10 ms). Options: trace it only for a subset of rays; cap its length; skip it when the hit is far (fog hides it).
+3. Bounce ray length cap (e.g. 40 m, a `[chosen]` tunable). Far hits contribute little after fog; a cap lets `closest_hit` cull distant boxes. Misses beyond the cap return sky.
+4. BVH build tuning: bins 12 -> 16/32, leaf size 2/4/8, SAH traversal/intersection cost ratio. Depth 26 suggests imbalance. Re-measure GPU ms and build ms.
+5. Node boxes in half floats (RGBA16F, rounded outward) to halve node bandwidth.
+6. Triangle test: precomputed data to reduce ALU (e.g. Woop-style transform), if profiling shows triangle tests dominate.
+7. Only after the above: revisit the target look (half res, 2 rays, blue noise) and then the original steps 5-8.
+
+## Remaining original plan (after performance)
+5. Edge-aware blur that uses normals as well as distance (add a second target or pack the normal).
+6. Importance sampling, then spatial ReSTIR. Measure grain at equal GPU time.
+7. Emissive surfaces as lights.
+8. Moving objects: per-object BVH plus a per-frame top-level BVH over their transforms.
+
+## Known issues
+- The collision list is full at scenes 3-4 (512 of 512). Some solid props have no collider.
+- The ground is pale and washes out toward white.
+- The bottom ~80 px of the 960x540 screenshot shows the clear colour instead of ground. Cause not investigated.
+- `raylib_3D_test/src/scene.h` has an uncommitted change from before this project; it was copied into the scaffold as is.
+
+## Glossary
+- **Ray tracing in a shader**: each pixel's shader computes where a line from a point in a direction hits the scene, by maths on the scene data.
+- **Bounce light / indirect light**: light that reaches a surface after reflecting off another surface.
+- **Cosine-weighted rays**: more rays near the surface normal, where light contributes most.
+- **BVH (bounding volume hierarchy)**: a tree of boxes around groups of triangles. A ray skips every group whose box it misses.
+- **SAH (surface area heuristic)**: build rule that splits where the expected ray cost, by box surface area times triangle count, is lowest.
+- **Blue noise**: random values with no low-frequency clumps; grain looks even and fine instead of blotchy.
+- **Importance sampling**: aiming rays where light is likely to come from.
+- **ReSTIR**: pixels share their best light samples with neighbours. Only the spatial form fits the no-history rule.
+- **Edge-aware blur**: averaging a pixel with its neighbours only where they lie on the same surface.

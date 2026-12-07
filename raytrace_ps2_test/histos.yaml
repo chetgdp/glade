@@ -1,0 +1,14 @@
+pack:
+  runtime:
+    enabled: false
+  metadata:
+    title: "raytrace_ps2_test"
+    author: "chǝЧ"
+    description: "PS2-scale meshes with ray-traced lighting, packed by Histos into one HTML file"
+  css:
+    - ./web/app.css
+  html:
+    - ./web/app.html
+  scripts:
+    - ./scene.wasm.js
+    - ./web/app.js
