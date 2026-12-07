@@ -171,13 +171,35 @@ typedef struct Mantle {
     float t, duration;
 } Mantle;
 
+// Real-time sun and one-bounce lighting. The sun stays fixed and low so the long
+// shadows carry the shape of these low-poly boxes without any extra geometry.
+typedef struct Lighting {
+    Vector3 sun;            // [chosen] linear radiance; warm, and bright enough that the low sun still reads
+    float sky_gain;         // [chosen] share of the sky radiance that reaches a surface; the rest is the sun's
+    float exposure;         // [chosen] ACES input scale, kept under the white shoulder so faces keep their colour
+    int bounce_rays;        // [chosen] 64: grain falls as 1/sqrt(rays); 5 boxes keep each ray cheap
+    int bounce;             // 1 ray-traced bounce, 0 flat sky ambient; the B key flips it
+    int half_res;           // [chosen] 1 traces the bounce at half resolution, a quarter of the pixels; the H key flips it
+    int blur;               // 1 runs the edge-aware blur on the half-resolution bounce; the N key flips it
+    int blur_radius;        // [chosen] 4 half-res texels each side (~8 screen px): hides grain, keeps contact shading
+} Lighting;
+
 typedef struct Gpu {
     Model sky;              // cube, 900
     Model ground;           // plane, 1400 x 1400, 1 x 1 subdivisions
     Shader sh_sky;
-    Shader sh_ground;
+    Shader sh_lit;          // ground, buildings and pads
     int view_loc_sky;
-    int view_loc_ground;
+    int lit_view_loc;
+    int lit_ground_loc;
+    int lit_bounce_loc;
+    int lit_mode_loc;
+    int lit_full_loc;
+    RenderTexture2D half;   // RGBA16F: rgb bounce light, a = view distance for the edge-aware upsample
+    RenderTexture2D half_tmp; // ping-pong partner of half for the separable blur
+    Shader sh_blur;
+    int blur_dir_loc;
+    int blur_radius_loc;
 } Gpu;
 
 // Axis-aligned box standing on the ground: center.y == size.y / 2.
@@ -212,6 +234,18 @@ typedef struct JumpPads {
     int lock;               // launched; cleared once the feet leave every pad
 } JumpPads;
 
+// Profiler state. The ring holds ~4 s at 120 fps: enough frames for a stable 1% low.
+#define PERF_FRAMES 512
+typedef struct Perf {
+    float ms[PERF_FRAMES];  // wall-clock interval between frames
+    float gpu[PERF_FRAMES]; // GPU time of a recent frame, -1 if none resolved that frame
+    int next;               // slot the next frame writes
+    int count;              // filled slots
+    int gpu_ok;             // timer query extension present
+    double shown_at;        // s, last readout update
+    float fps, avg_ms, worst_ms, low1_fps, gpu_avg_ms;   // readout, over the last second
+} Perf;
+
 typedef struct Scene {
     Player player;
     FrameInput input;
@@ -225,8 +259,9 @@ typedef struct Scene {
     Mantle mantle;
     Buildings buildings;
     JumpPads pads;
+    Lighting light;
+    Perf perf;
     Gpu gpu;
-    int frames;
 } Scene;
 
 #endif // SCENE_H

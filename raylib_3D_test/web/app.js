@@ -34,7 +34,4 @@ cv.addEventListener("click", function () {
     if (p && p.catch) p.catch(function () {});
   }
 });
-RaylibApp({ canvas: cv }).then(function (M) {
-  window.__M = M;
-  cv.focus();
-});
+RaylibApp({ canvas: cv }).then(function () { cv.focus(); });

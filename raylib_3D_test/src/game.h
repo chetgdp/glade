@@ -35,5 +35,17 @@ void draw_building(const Building *b);
 void draw_pads(const JumpPads *ps);
 void draw_hud(const Scene *s);
 void init_shaders(Scene *s);
+void ensure_half_target(Scene *s);
+void blur_half_target(Scene *s);
+void draw_world(Scene *s, Camera3D cam, int mode);
+// Texture unit for the half-resolution bounce; nothing else in this scene binds past unit 0.
+#define HALF_UNIT 3
+
+// perf.c
+void perf_init(Perf *p);
+void perf_frame(Perf *p);
+void perf_begin_gpu(void);
+void perf_end_gpu(void);
+void perf_draw(const Perf *p);
 
 #endif // GAME_H

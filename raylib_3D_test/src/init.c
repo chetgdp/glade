@@ -15,6 +15,7 @@ Scene g = {
     },
     .view = { .default_fov = 90.0f, .aspect = 1.0f },
     .params = DEFAULT_MOVE_PARAMS,
+    .light = DEFAULT_LIGHTING,
     .move = { .mode = MODE_WALK, .grounded = 1, .stamina = 3.0f },
     .air = { .last_crouch_tick = -100000 },
     // A small farmstead ahead in -Z (spawn looks down -Z at yaw 0).

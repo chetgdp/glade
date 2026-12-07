@@ -1,32 +1,15 @@
 // main.c
-// window, main loop, and the keepalive exports used by the verify scripts.
+// window and main loop.
 #include "game.h"
-
-EMSCRIPTEN_KEEPALIVE int rl_frames(void) { return g.frames; }
-EMSCRIPTEN_KEEPALIVE int rl_locked(void) { return EM_ASM_INT({ return (document.pointerLockElement === Module.canvas) ? 1 : 0; }); }
-EMSCRIPTEN_KEEPALIVE float rl_pitch(void) { return g.player.pitch; }
-EMSCRIPTEN_KEEPALIVE float rl_yaw(void) { return g.player.yaw; }
-EMSCRIPTEN_KEEPALIVE float rl_x(void) { return g.player.feet.x; }
-EMSCRIPTEN_KEEPALIVE float rl_y(void) { return g.player.feet.y + g.player.eye_h; }   // eye
-EMSCRIPTEN_KEEPALIVE float rl_z(void) { return g.player.feet.z; }
-EMSCRIPTEN_KEEPALIVE float rl_fovx(void) { return g.view.fov_h_deg; }
-EMSCRIPTEN_KEEPALIVE float rl_fovy(void) { return g.view.fov_v_deg; }
-EMSCRIPTEN_KEEPALIVE float rl_aspect(void) { return g.view.aspect; }
-EMSCRIPTEN_KEEPALIVE float rl_feet_y(void) { return g.player.feet.y; }
-EMSCRIPTEN_KEEPALIVE float rl_hspeed(void) { Vector3 v = g.player.vel; return sqrtf(v.x * v.x + v.z * v.z); }
-EMSCRIPTEN_KEEPALIVE float rl_vy(void) { return g.player.vel.y; }
-EMSCRIPTEN_KEEPALIVE float rl_stamina(void) { return g.move.stamina; }
-// bit 0 grounded, 1 crouching, 2 sliding, 3 dashing, 4 ground dash; bits 8+ mode
-EMSCRIPTEN_KEEPALIVE int rl_state(void) {
-  const MoveState *m = &g.move;
-  return m->grounded | (m->crouching << 1) | (m->sliding << 2) | (g.dash.active << 3) |
-         (g.dash.ground << 4) | ((int)m->mode << 8);
-}
 
 static void frame(void) {
   Scene *s = &g;
+  if (IsKeyPressed(KEY_B)) s->light.bounce = !s->light.bounce;
+  if (IsKeyPressed(KEY_H)) s->light.half_res = !s->light.half_res;
+  if (IsKeyPressed(KEY_N)) s->light.blur = !s->light.blur;
   sample_input(s);
   update_fov(s);
+  perf_frame(&s->perf);
 
   // Click captures the pointer (browsers require a gesture). After that, movement
   // alone looks around. Escape releases the lock. No button hold required.
@@ -70,22 +53,41 @@ static void frame(void) {
   };
 
   float vp[3] = { eye.x, eye.y, eye.z };
-  SetShaderValue(s->gpu.sh_ground, s->gpu.view_loc_ground, vp, SHADER_UNIFORM_VEC3);
   SetShaderValue(s->gpu.sh_sky, s->gpu.view_loc_sky, vp, SHADER_UNIFORM_VEC3);
+  SetShaderValue(s->gpu.sh_lit, s->gpu.lit_view_loc, vp, SHADER_UNIFORM_VEC3);
+  SetShaderValue(s->gpu.sh_lit, s->gpu.lit_bounce_loc, &s->light.bounce, SHADER_UNIFORM_INT);
+  float full[2] = { (float)GetRenderWidth(), (float)GetRenderHeight() };
+  SetShaderValue(s->gpu.sh_lit, s->gpu.lit_full_loc, full, SHADER_UNIFORM_VEC2);
+  int half = s->light.bounce && s->light.half_res;
 
+  perf_begin_gpu();
+  if (half) {
+    ensure_half_target(s);
+    // Unbound while rendering into it: WebGL rejects a draw whose program samples its own target.
+    rlActiveTextureSlot(HALF_UNIT); rlDisableTexture(); rlActiveTextureSlot(0);
+    BeginTextureMode(s->gpu.half);
+    ClearBackground((Color){ 0, 0, 0, 0 });   // a = 0 marks texels with no geometry
+    // Blending off: alpha carries the view distance, not coverage.
+    rlDisableColorBlend();
+    BeginMode3D(cam);
+      draw_world(s, cam, 1);
+    EndMode3D();
+    EndTextureMode();
+    if (s->light.blur) blur_half_target(s);
+    rlEnableColorBlend();
+    rlActiveTextureSlot(HALF_UNIT); rlEnableTexture(s->gpu.half.texture.id); rlActiveTextureSlot(0);
+  }
   BeginDrawing();
   ClearBackground((Color){ 214, 227, 235, 255 });
   BeginMode3D(cam);
     rlDisableDepthMask(); rlDisableBackfaceCulling();
     DrawModel(s->gpu.sky, cam.position, 1.0f, WHITE);
     rlEnableBackfaceCulling(); rlEnableDepthMask();
-    DrawModel(s->gpu.ground, (Vector3){ cam.position.x, 0, cam.position.z }, 1.0f, WHITE);
-    for (int i = 0; i < s->buildings.count; i++) draw_building(&s->buildings.items[i]);
-    draw_pads(&s->pads);
+    draw_world(s, cam, half ? 2 : 0);
   EndMode3D();
   draw_hud(s);
   EndDrawing();
-  s->frames++;
+  perf_end_gpu();
 }
 
 int main(void) {
@@ -98,11 +100,12 @@ int main(void) {
   InitGame();
 
   init_shaders(&g);
+  perf_init(&g.perf);
 
   g.gpu.sky = LoadModelFromMesh(GenMeshCube(900, 900, 900));
   g.gpu.sky.materials[0].shader = g.gpu.sh_sky;
   g.gpu.ground = LoadModelFromMesh(GenMeshPlane(1400, 1400, 1, 1));
-  g.gpu.ground.materials[0].shader = g.gpu.sh_ground;
+  g.gpu.ground.materials[0].shader = g.gpu.sh_lit;
 
   DisableCursor(); // deferred until the next user click (browser requirement)
   emscripten_set_main_loop(frame, 0, 1);

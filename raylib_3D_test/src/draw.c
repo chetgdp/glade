@@ -2,52 +2,26 @@
 // shaders, building/pad/HUD rendering, and the frame loop.
 #include "game.h"
 
-static const char *VS =
-  "#version 100\n"
-  "attribute vec3 vertexPosition;\n"
-  "uniform mat4 mvp; uniform mat4 matModel;\n"
-  "varying vec3 wp; varying vec3 lp;\n"
-  "void main(){ lp=vertexPosition; wp=vec3(matModel*vec4(vertexPosition,1.0)); gl_Position=mvp*vec4(vertexPosition,1.0); }\n";
+// GLSL ES 3.00 sources, compiled in with #embed (build.sh: --embed-dir=src/shaders).
+static const char lit_vs[] = {
+#embed "lit.vs"
+, 0 };
+static const char common_fs[] = {
+#embed "common.fs"
+, 0 };
+static const char sky_fs[] = {
+#embed "sky.fs"
+, 0 };
+static const char lit_fs[] = {
+#embed "lit.fs"
+, 0 };
+static const char blur_fs[] = {
+#embed "blur.fs"
+, 0 };
 
-static const char *COMMON =
-  "#version 100\n"
-  "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n"
-  "varying vec3 wp; varying vec3 lp;\n"
-  "uniform vec3 viewPos;\n"
-  "const vec3 SUN = vec3(0.55,0.16,-0.82);\n"   // fixed, low and warm
-  "vec3 skyCol(vec3 d){\n"
-  "  float h=clamp(d.y,0.0,1.0);\n"
-  "  vec3 hor=vec3(0.84,0.89,0.92), zen=vec3(0.16,0.40,0.78);\n"
-  "  vec3 c=mix(hor,zen,pow(h,0.5));\n"
-  "  float s=max(dot(normalize(d),normalize(SUN)),0.0);\n"
-  "  c+=vec3(1.0,0.72,0.40)*(pow(s,6.0)*0.12+pow(s,48.0)*0.14)+vec3(1.0,0.95,0.85)*smoothstep(0.9993,0.9997,s)*0.9;\n"
-  "  return c; }\n";
-
-static const char *FS_SKY =
-  "void main(){ gl_FragColor=vec4(skyCol(normalize(lp)),1.0); }\n";
-
-static const char *FS_GROUND =
-  "float hash(vec2 p){ p=fract(p*vec2(0.1031,0.1030)); p+=dot(p,p.yx+33.33); return fract((p.x+p.y)*p.x); }\n"
-  "float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);\n"
-  "  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }\n"
-  "void main(){\n"
-  "  vec2 p=wp.xz; float d=length(wp-viewPos);\n"
-  "  float lod=1.0-smoothstep(6.0,70.0,d);\n"
-  "  float broad=vnoise(p*0.035)*0.6+vnoise(p*0.11+7.0)*0.4;\n"           // big drifting patches
-  "  float mid=vnoise(p*0.7);\n"
-  "  float blade=vnoise(vec2(p.x*9.0,p.y*2.2))*0.6+vnoise(vec2(p.x*23.0,p.y*5.0))*0.4;\n"  // fine streaks
-  "  vec3 straw=vec3(0.78,0.66,0.34), gold=vec3(0.66,0.52,0.22), green=vec3(0.40,0.50,0.20), dark=vec3(0.30,0.34,0.14);\n"
-  "  vec3 c=mix(green,straw,smoothstep(0.25,0.75,broad));\n"
-  "  c=mix(c,gold,smoothstep(0.55,0.9,vnoise(p*0.3+3.0))*0.5);\n"
-  "  c=mix(c,c*0.78+dark*0.22,(mid-0.5)*0.9*lod);\n"
-  "  c*=1.0+(blade-0.5)*0.55*lod;\n"
-  "  vec3 sunTint=vec3(1.0,0.94,0.82); c*=sunTint*0.96;\n"
-  "  float fog=0.82*(1.0-exp(-d*0.0085));\n"
-  "  vec3 hz=skyCol(normalize(vec3(wp.x-viewPos.x,0.0,wp.z-viewPos.z)));\n"
-  "  gl_FragColor=vec4(mix(c,hz,fog),1.0); }\n";
-
-static void quad_tri(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color col, float k) {
-  rlColor4ub((unsigned char)(col.r * k), (unsigned char)(col.g * k), (unsigned char)(col.b * k), 255);
+// Face winding is fixed; shade comes from the shader's sun and bounce trace.
+static void quad_tri(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color col) {
+  rlColor4ub(col.r, col.g, col.b, 255);
   rlVertex3f(a.x, a.y, a.z); rlVertex3f(b.x, b.y, b.z); rlVertex3f(c.x, c.y, c.z);
   rlVertex3f(d.x, d.y, d.z); rlVertex3f(c.x, c.y, c.z); rlVertex3f(b.x, b.y, b.z);
 }
@@ -58,11 +32,11 @@ void draw_building(const Building *b) {
   float z0 = b->center.z - b->size.z * 0.5f, z1 = b->center.z + b->size.z * 0.5f;
   Color c = b->color;
   rlBegin(RL_TRIANGLES);
-    quad_tri((Vector3){x0,y0,z1}, (Vector3){x1,y0,z1}, (Vector3){x0,y1,z1}, (Vector3){x1,y1,z1}, c, 0.72f); // +z
-    quad_tri((Vector3){x0,y0,z0}, (Vector3){x0,y1,z0}, (Vector3){x1,y0,z0}, (Vector3){x1,y1,z0}, c, 0.88f); // -z
-    quad_tri((Vector3){x0,y1,z0}, (Vector3){x0,y1,z1}, (Vector3){x1,y1,z0}, (Vector3){x1,y1,z1}, c, 1.00f); // top
-    quad_tri((Vector3){x1,y0,z0}, (Vector3){x1,y1,z0}, (Vector3){x1,y0,z1}, (Vector3){x1,y1,z1}, c, 0.96f); // +x
-    quad_tri((Vector3){x0,y0,z0}, (Vector3){x0,y0,z1}, (Vector3){x0,y1,z0}, (Vector3){x0,y1,z1}, c, 0.60f); // -x
+    quad_tri((Vector3){x0,y0,z1}, (Vector3){x1,y0,z1}, (Vector3){x0,y1,z1}, (Vector3){x1,y1,z1}, c); // +z
+    quad_tri((Vector3){x0,y0,z0}, (Vector3){x0,y1,z0}, (Vector3){x1,y0,z0}, (Vector3){x1,y1,z0}, c); // -z
+    quad_tri((Vector3){x0,y1,z0}, (Vector3){x0,y1,z1}, (Vector3){x1,y1,z0}, (Vector3){x1,y1,z1}, c); // top
+    quad_tri((Vector3){x1,y0,z0}, (Vector3){x1,y1,z0}, (Vector3){x1,y0,z1}, (Vector3){x1,y1,z1}, c); // +x
+    quad_tri((Vector3){x0,y0,z0}, (Vector3){x0,y0,z1}, (Vector3){x0,y1,z0}, (Vector3){x0,y1,z1}, c); // -x
   rlEnd();
 }
 
@@ -78,9 +52,10 @@ void draw_pads(const JumpPads *ps) {
   }
 }
 
-// Crosshair and stamina bars. Blue while the dash-jump window is open; red after a missed dash-jump.
+// Profiler readout, crosshair and stamina bars. Blue while the dash-jump window is open; red after a missed dash-jump.
 void draw_hud(const Scene *s) {
   int w = s->input.width, h = s->input.height;
+  perf_draw(&s->perf);
   DrawRectangle(w / 2 - 2, h / 2 - 2, 4, 4, (Color){ 255, 255, 255, 200 });
   const Dash *d = &s->dash;
   int window = d->active && d->ground && !d->jump_locked &&
@@ -97,18 +72,115 @@ void draw_hud(const Scene *s) {
   }
 }
 
-static void mk(const char *fsBody, Shader *out) {
-  char buf[4096]; int n = 0;
-  for (const char *p = COMMON; *p; p++) buf[n++] = *p;
-  for (const char *p = fsBody; *p; p++) buf[n++] = *p;
+static void mk(const char *body, Shader *out) {
+  static char buf[12288];
+  size_t n = 0;
+  for (const char *p = common_fs; *p && n < sizeof(buf) - 1; p++) buf[n++] = *p;
+  for (const char *p = body; *p && n < sizeof(buf) - 1; p++) buf[n++] = *p;
   buf[n] = 0;
-  *out = LoadShaderFromMemory(VS, buf);
+  *out = LoadShaderFromMemory(lit_vs, buf);
   (*out).locs[SHADER_LOC_MATRIX_MODEL] = GetShaderLocation(*out, "matModel");
 }
 
+// Float render targets need EXT_color_buffer_float; emscripten does not enable it by default.
+EM_JS(void, enable_float_targets, (void), { GLctx.getExtension("EXT_color_buffer_float"); });
+
+// Half-float colour plus a depth renderbuffer. raylib's LoadRenderTexture is RGBA8 only, and
+// bounce light above 1.0 would clip there.
+static RenderTexture2D load_half_target(int w, int h) {
+  RenderTexture2D t = { 0 };
+  t.id = rlLoadFramebuffer();
+  rlEnableFramebuffer(t.id);
+  t.texture = (Texture2D){ rlLoadTexture(NULL, w, h, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16, 1), w, h, 1,
+                           PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 };
+  t.depth = (Texture2D){ rlLoadTextureDepth(w, h, true), w, h, 1, 19 };
+  rlFramebufferAttach(t.id, t.texture.id, RL_ATTACHMENT_COLOR_CHANNEL0, RL_ATTACHMENT_TEXTURE2D, 0);
+  rlFramebufferAttach(t.id, t.depth.id, RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_RENDERBUFFER, 0);
+  rlFramebufferComplete(t.id);
+  rlDisableFramebuffer();
+  return t;
+}
+
+// Follows the framebuffer size, so a window resize or zoom never stretches the bounce.
+void ensure_half_target(Scene *s) {
+  int w = GetRenderWidth() / 2, h = GetRenderHeight() / 2;
+  if (w < 1) w = 1;
+  if (h < 1) h = 1;
+  if (s->gpu.half.id && s->gpu.half.texture.width == w && s->gpu.half.texture.height == h) return;
+  if (s->gpu.half.id) { UnloadRenderTexture(s->gpu.half); UnloadRenderTexture(s->gpu.half_tmp); }
+  s->gpu.half = load_half_target(w, h);
+  s->gpu.half_tmp = load_half_target(w, h);
+}
+
+static void blur_pass(Scene *s, RenderTexture2D src, RenderTexture2D dst, float dx, float dy) {
+  float dir[2] = { dx, dy };
+  SetShaderValue(s->gpu.sh_blur, s->gpu.blur_dir_loc, dir, SHADER_UNIFORM_VEC2);
+  BeginTextureMode(dst);
+  BeginShaderMode(s->gpu.sh_blur);
+  DrawTextureRec(src.texture, (Rectangle){ 0, 0, (float)src.texture.width, (float)src.texture.height }, (Vector2){ 0, 0 }, WHITE);
+  EndShaderMode();
+  EndTextureMode();
+}
+
+// Horizontal then vertical, ending back in half. Caller has blending off: alpha is distance.
+void blur_half_target(Scene *s) {
+  SetShaderValue(s->gpu.sh_blur, s->gpu.blur_radius_loc, &s->light.blur_radius, SHADER_UNIFORM_INT);
+  blur_pass(s, s->gpu.half, s->gpu.half_tmp, 1.0f, 0.0f);
+  blur_pass(s, s->gpu.half_tmp, s->gpu.half, 0.0f, 1.0f);
+}
+
+// Ground, buildings and pads with the lit shader in the given mode.
+void draw_world(Scene *s, Camera3D cam, int mode) {
+  SetShaderValue(s->gpu.sh_lit, s->gpu.lit_mode_loc, &mode, SHADER_UNIFORM_INT);
+  int is_ground = 1;
+  SetShaderValue(s->gpu.sh_lit, s->gpu.lit_ground_loc, &is_ground, SHADER_UNIFORM_INT);
+  DrawModel(s->gpu.ground, (Vector3){ cam.position.x, 0, cam.position.z }, 1.0f, WHITE);
+  is_ground = 0;
+  SetShaderValue(s->gpu.sh_lit, s->gpu.lit_ground_loc, &is_ground, SHADER_UNIFORM_INT);
+  BeginShaderMode(s->gpu.sh_lit);
+  for (int i = 0; i < s->buildings.count; i++) draw_building(&s->buildings.items[i]);
+  draw_pads(&s->pads);
+  EndShaderMode();
+}
+
 void init_shaders(Scene *s) {
-  mk(FS_SKY, &s->gpu.sh_sky);
-  mk(FS_GROUND, &s->gpu.sh_ground);
-  s->gpu.view_loc_ground = GetShaderLocation(s->gpu.sh_ground, "viewPos");
+  // Fragment-only pass; lit.vs supplies the position, its outputs are unused here.
+  s->gpu.sh_blur = LoadShaderFromMemory(lit_vs, blur_fs);
+  s->gpu.blur_dir_loc = GetShaderLocation(s->gpu.sh_blur, "u_dir");
+  s->gpu.blur_radius_loc = GetShaderLocation(s->gpu.sh_blur, "u_radius");
+  mk(sky_fs, &s->gpu.sh_sky);
+  mk(lit_fs, &s->gpu.sh_lit);
   s->gpu.view_loc_sky = GetShaderLocation(s->gpu.sh_sky, "viewPos");
+  s->gpu.lit_view_loc = GetShaderLocation(s->gpu.sh_lit, "viewPos");
+  s->gpu.lit_ground_loc = GetShaderLocation(s->gpu.sh_lit, "u_ground");
+  s->gpu.lit_bounce_loc = GetShaderLocation(s->gpu.sh_lit, "u_bounce");
+  s->gpu.lit_mode_loc = GetShaderLocation(s->gpu.sh_lit, "u_mode");
+  s->gpu.lit_full_loc = GetShaderLocation(s->gpu.sh_lit, "u_full");
+  int unit = HALF_UNIT;
+  SetShaderValue(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_half"), &unit, SHADER_UNIFORM_SAMPLER2D);
+  // WebGL2 can sample half floats but only renders into them with this extension.
+  enable_float_targets();
+
+  // Boxes for the shadow and bounce trace, uploaded once: they never move after InitGame.
+  float bmin[MAX_BUILDINGS * 3], bmax[MAX_BUILDINGS * 3], balb[MAX_BUILDINGS * 3];
+  for (int i = 0; i < s->buildings.count; i++) {
+    const Building *b = &s->buildings.items[i];
+    Vector3 lo = Vector3Subtract(b->center, Vector3Scale(b->size, 0.5f));
+    Vector3 hi = Vector3Add(b->center, Vector3Scale(b->size, 0.5f));
+    bmin[i * 3 + 0] = lo.x; bmin[i * 3 + 1] = lo.y; bmin[i * 3 + 2] = lo.z;
+    bmax[i * 3 + 0] = hi.x; bmax[i * 3 + 1] = hi.y; bmax[i * 3 + 2] = hi.z;
+    balb[i * 3 + 0] = b->color.r / 255.0f;
+    balb[i * 3 + 1] = b->color.g / 255.0f;
+    balb[i * 3 + 2] = b->color.b / 255.0f;
+  }
+  int nb = s->buildings.count;
+  SetShaderValueV(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_bmin"), bmin, SHADER_UNIFORM_VEC3, nb);
+  SetShaderValueV(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_bmax"), bmax, SHADER_UNIFORM_VEC3, nb);
+  SetShaderValueV(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_balb"), balb, SHADER_UNIFORM_VEC3, nb);
+  SetShaderValue(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_nb"), &nb, SHADER_UNIFORM_INT);
+  SetShaderValue(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_sun"), &s->light.sun.x, SHADER_UNIFORM_VEC3);
+  SetShaderValue(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_sky_gain"), &s->light.sky_gain, SHADER_UNIFORM_FLOAT);
+  SetShaderValue(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_exposure"), &s->light.exposure, SHADER_UNIFORM_FLOAT);
+  SetShaderValue(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_nrays"), &s->light.bounce_rays, SHADER_UNIFORM_INT);
+  SetShaderValue(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_bounce"), &s->light.bounce, SHADER_UNIFORM_INT);
 }

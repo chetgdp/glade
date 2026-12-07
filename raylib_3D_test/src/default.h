@@ -1,5 +1,5 @@
 // default.h
-// all tunable movement parameters, with provenance tags on each entry.
+// all tunable parameters, with provenance tags on each entry.
 // Hero-dependent stats are Seven (hero_gigawatt), dash bucket 2. Not blended with other heroes.
 #ifndef DEFAULT_H
 #define DEFAULT_H
@@ -26,6 +26,18 @@ static const MoveParams DEFAULT_MOVE_PARAMS = {
     .wall_reach = 0.3f, .wall_jump_cost = 0.5f, .wall_fatigue_time = 1.25f, .wall_fatigue_min = 0.5f,
     .wall_launch_speed = 295.0f * HU,
     .mantle_max_h = 160.0f * HU, .mantle_reach = 0.6f, .mantle_glide_speed = 550.0f * HU,
+};
+
+// Sun radiance is linear and warm; the sky fill only has to keep shadowed faces readable.
+static const Lighting DEFAULT_LIGHTING = {
+    .sun = { 14.0f, 11.2f, 7.5f },
+    .sky_gain = 1.0f,
+    .exposure = 1.6f,
+    .bounce_rays = 64,
+    .bounce = 1,
+    .half_res = 1,
+    .blur = 1,
+    .blur_radius = 4,
 };
 
 #endif // DEFAULT_H
