@@ -12,6 +12,12 @@ typedef struct Gen {
   Buildings *bs;
   uint32_t rng;
   int full;
+  int faces;              // flat polygons emitted; both triangles of a quad share one id
+  LightGrid *lg;          // lights recorded from the emissive faces (work list item 3)
+  Lighting *light;        // live tunables: the light intensities
+  unsigned char emit;     // emissive strength stamped into the next faces' vertex alpha
+  float *face_refl;       // one reflection factor per flat face (work list item 8)
+  float refl;             // factor stamped into the next faces
 } Gen;
 
 static Gen gen;
@@ -72,15 +78,64 @@ static const Color LEAF = { 96, 140, 72, 255 };
 static const Color WARM = { 248, 230, 150, 255 };
 static const Color PAPER = { 240, 236, 220, 255 };
 
-static void tri(Vector3 a, Vector3 b, Vector3 c, Color col) {
+static void tri_face(Vector3 a, Vector3 b, Vector3 c, Color col, int face) {
   if (gen.n >= gen.cap) return;
-  gen.tris[gen.n++] = (Tri){ a, b, c, col };
+  // The vertex alpha carries the flat emissive strength; every other program reads only .rgb, so
+  // the marker is free, and it survives the multiplication by the albedo in the lighting pass.
+  gen.tris[gen.n++] = (Tri){ a, b, c, (Color){ col.r, col.g, col.b, gen.emit }, face };
+  // Work list item 8: the mirror strength is per flat face. Alpha is already the emitter's, so the
+  // factor travels in its own array and its own corner map instead of a second vertex channel.
+  if (face >= 0 && face < MAX_TRIANGLES) gen.face_refl[face] = gen.refl;
+}
+
+// How much of the next faces' shading is the mirror ray. 0 for everything structural, so only the
+// authored materials trace anything.
+static void refl_faces(float factor) { gen.refl = factor; }
+
+// Work list item 3: every emissive face also becomes one light of the grid, so the glowing panes
+// and the lights that light the street can never disagree.
+static void light_add(Vector3 pos, Vector3 rgb) {
+  LightGrid *lg = gen.lg;
+  if (lg->count == lg->cap) {
+    int cap = lg->cap ? lg->cap * 2 : 256;
+    Light *grown = realloc(lg->items, sizeof(Light) * (size_t)cap);
+    if (!grown) return;
+    lg->items = grown;
+    lg->cap = cap;
+  }
+  lg->items[lg->count++] = (Light){ pos, rgb };
+}
+
+// The emitter's tint in linear light: its display-space albedo ^2.2. The intensity already carries
+// the wattage, so only the hue has to move from the flat colour to the light.
+static Vector3 light_tint(Color c) {
+  return (Vector3){ powf((float)c.r / 255.0f, 2.2f), powf((float)c.g / 255.0f, 2.2f),
+                    powf((float)c.b / 255.0f, 2.2f) };
+}
+
+// A fraction of the face albedo; 255 saturates to white through ACES.
+static void emit_faces(int strength) { gen.emit = (unsigned char)strength; }
+
+// A pane is a light on the outside of its wall: sampled at the pane's centre, pushed 0.12 m clear
+// of the quad so its own shadow ray leaves through the street and not through the wall behind it.
+static void window_light(Vector3 c, Vector3 n, float area, Color tint) {
+  Vector3 rgb = light_tint(tint), k = { area * gen.light->window_radiance, 0.0f, 0.0f };
+  light_add((Vector3){ c.x + n.x * 0.12f, c.y + n.y * 0.12f, c.z + n.z * 0.12f },
+            (Vector3){ rgb.x * k.x, rgb.y * k.x, rgb.z * k.x });
+  gen.lg->windows++;
+}
+
+// A lone triangle is one flat face.
+static void tri(Vector3 a, Vector3 b, Vector3 c, Color col) {
+  tri_face(a, b, c, col, gen.faces++);
 }
 
 // quad(a,b,c,d) emits (a,b,c) and (d,c,b); callers pass the CCW order seen from outside.
+// Both triangles carry one face id, so a filter can treat the diagonal as interior.
 static void quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color col) {
-  tri(a, b, c, col);
-  tri(d, c, b, col);
+  int face = gen.faces++;
+  tri_face(a, b, c, col, face);
+  tri_face(d, c, b, col, face);
 }
 
 static void box(Vector3 c, Vector3 s, Color col) {
@@ -141,6 +196,9 @@ static void ground(const SceneSpec *sp) {
   float cell = sp->ground_cell;
   int i0 = (int)floorf(-ex / cell), i1 = (int)ceilf(ex / cell);
   int k0 = (int)floorf(-ez / cell), k1 = (int)ceilf(ez / cell);
+  // Work list item 8: the street is wet, so every ground cell is a weak mirror. It is the largest
+  // reflective surface in frame, which is what makes the toggle read at the spawn view.
+  refl_faces(gen.light->refl_ground);
   for (int i = i0; i < i1; i++) {
     for (int k = k0; k < k1; k++) {
       float x0 = (float)i * cell, x1 = x0 + cell;
@@ -149,6 +207,7 @@ static void ground(const SceneSpec *sp) {
       quad((Vector3){ x0, 0, z0 }, (Vector3){ x0, 0, z1 }, (Vector3){ x1, 0, z0 }, (Vector3){ x1, 0, z1 }, jit(base, 10));
     }
   }
+  refl_faces(0.0f);
 }
 
 static void building(float x, float z, float w, float d) {
@@ -170,15 +229,25 @@ static void building(float x, float z, float w, float d) {
   }
   if (rf() < 0.55f) {
     float wy = h1 * rr(0.15f, 0.70f), ww = w * rr(0.35f, 0.65f), wh = rr(0.30f, 0.55f);
-    Color wc = rf() < 0.5f ? PAPER : WARM;
+    int paper = rf() < 0.5f;
+    Color wc = paper ? PAPER : WARM;
     int face = ri(0, 3);
     float x0 = x - ww * 0.5f, x1 = x + ww * 0.5f;
     float z0 = z - ww * 0.5f, z1 = z + ww * 0.5f;
     float uw = w * 0.5f + 0.03f, ud = d * 0.5f + 0.03f;
-    if (face == 0) { float zz = z + ud; quad((Vector3){ x0, wy, zz }, (Vector3){ x1, wy, zz }, (Vector3){ x0, wy + wh, zz }, (Vector3){ x1, wy + wh, zz }, wc); }
-    if (face == 1) { float zz = z - ud; quad((Vector3){ x0, wy, zz }, (Vector3){ x0, wy + wh, zz }, (Vector3){ x1, wy, zz }, (Vector3){ x1, wy + wh, zz }, wc); }
-    if (face == 2) { float xx = x + uw; quad((Vector3){ xx, wy, z0 }, (Vector3){ xx, wy + wh, z0 }, (Vector3){ xx, wy, z1 }, (Vector3){ xx, wy + wh, z1 }, wc); }
-    if (face == 3) { float xx = x - uw; quad((Vector3){ xx, wy, z0 }, (Vector3){ xx, wy, z1 }, (Vector3){ xx, wy + wh, z0 }, (Vector3){ xx, wy + wh, z1 }, wc); }
+    float wyc = wy + wh * 0.5f, area = ww * wh;
+    emit_faces(200);
+    refl_faces(gen.light->refl_window);   // work list item 8: a pane is glass, so it mirrors the street
+    if (face == 0) { float zz = z + ud; quad((Vector3){ x0, wy, zz }, (Vector3){ x1, wy, zz }, (Vector3){ x0, wy + wh, zz }, (Vector3){ x1, wy + wh, zz }, wc);
+      window_light((Vector3){ x, wyc, zz }, (Vector3){ 0.0f, 0.0f, 1.0f }, area, wc); }
+    if (face == 1) { float zz = z - ud; quad((Vector3){ x0, wy, zz }, (Vector3){ x0, wy + wh, zz }, (Vector3){ x1, wy, zz }, (Vector3){ x1, wy + wh, zz }, wc);
+      window_light((Vector3){ x, wyc, zz }, (Vector3){ 0.0f, 0.0f, -1.0f }, area, wc); }
+    if (face == 2) { float xx = x + uw; quad((Vector3){ xx, wy, z0 }, (Vector3){ xx, wy + wh, z0 }, (Vector3){ xx, wy, z1 }, (Vector3){ xx, wy + wh, z1 }, wc);
+      window_light((Vector3){ xx, wyc, z }, (Vector3){ 1.0f, 0.0f, 0.0f }, area, wc); }
+    if (face == 3) { float xx = x - uw; quad((Vector3){ xx, wy, z0 }, (Vector3){ xx, wy, z1 }, (Vector3){ xx, wy + wh, z0 }, (Vector3){ xx, wy + wh, z1 }, wc);
+      window_light((Vector3){ xx, wyc, z }, (Vector3){ -1.0f, 0.0f, 0.0f }, area, wc); }
+    emit_faces(0);
+    refl_faces(0.0f);
   }
   add_collider(x, h * 0.5f, z, w, h, d, c1);
 }
@@ -252,7 +321,9 @@ static void fountain(void) {
   if (!fits(128)) return;
   float z = -14.0f;
   cylinder(8, (Vector3){ 0, 0, z }, 2.6f, 0.75f, jit(STONE, 6));
+  refl_faces(gen.light->refl_water);   // work list item 8: the basin's water is the plaza's near mirror
   cylinder(8, (Vector3){ 0, 0.62f, z }, 2.15f, 0.16f, (Color){ 38, 110, 128, 255 });
+  refl_faces(0.0f);
   cylinder(8, (Vector3){ 0, 0.78f, z }, 0.45f, 1.5f, jit(STONE, 4));
   cylinder(8, (Vector3){ 0, 2.13f, z }, 0.8f, 0.22f, jit(STONE, 4));
   add_collider(0, 0.38f, z, 5.2f, 0.75f, 5.2f, STONE);
@@ -299,7 +370,20 @@ static void lamp(float x, float z) {
   if (!fits(48)) return;
   cylinder(6, (Vector3){ x, 0, z }, 0.08f, 4.0f, jit(DARK, 6));
   box((Vector3){ x + 0.34f, 3.98f, z }, (Vector3){ 0.66f, 0.10f, 0.10f }, DARK);
-  box((Vector3){ x + 0.62f, 3.80f, z }, (Vector3){ 0.26f, 0.34f, 0.26f }, WARM);
+  // The head is the emitter: the face glows and the same point lights the street below it. The
+  // light sits just under the head, in the open, because a point inside the closed head box is
+  // behind its own bottom face and would never reach anything.
+  Vector3 head = { x + 0.62f, 3.80f, z };
+  emit_faces(255);
+  refl_faces(gen.light->refl_metal);   // work list item 8: the head is enamelled metal
+  box(head, (Vector3){ 0.26f, 0.34f, 0.26f }, WARM);
+  emit_faces(0);
+  refl_faces(0.0f);
+  Vector3 tint = light_tint(WARM);
+  light_add((Vector3){ head.x, head.y - 0.25f, head.z },
+            (Vector3){ tint.x * gen.light->lamp_intensity, tint.y * gen.light->lamp_intensity,
+                       tint.z * gen.light->lamp_intensity });
+  gen.lg->lamps++;
 }
 
 static void fence(float x, float z, int along_x) {
@@ -329,7 +413,9 @@ static void barrel(float x, float z) {
   if (!fits(32)) return;
   float r = 0.42f, h = rr(0.8f, 1.0f);
   Color c = pal();
+  refl_faces(gen.light->refl_metal);   // work list item 8: painted steel drum
   cylinder(8, (Vector3){ x, 0, z }, r, h, jit(c, 6));
+  refl_faces(0.0f);
   add_collider(x, h * 0.5f, z, 2.0f * r, h, 2.0f * r, c);
 }
 
@@ -349,8 +435,10 @@ static void car(float x, float z, int along_z) {
   if (!fits(72)) return;
   Color body = pal();
   float lx = along_z ? 1.9f : 4.2f, lz = along_z ? 4.2f : 1.9f;
+  refl_faces(gen.light->refl_metal);   // work list item 8: the body and the cabin are painted metal
   box((Vector3){ x, 0.55f, z }, (Vector3){ lx, 0.50f, lz }, body);
   box((Vector3){ x, 1.02f, z }, (Vector3){ lx * 0.82f, 0.50f, lz * 0.44f }, jit(body, 8));
+  refl_faces(0.0f);
   float ax = along_z ? 0.92f : 1.45f, az = along_z ? 1.45f : 0.92f;
   for (int sx = -1; sx <= 1; sx += 2) {
     for (int sz = -1; sz <= 1; sz += 2) {
@@ -407,21 +495,97 @@ static void block_props(int i, int j, const SceneSpec *sp, int pass) {
   }
 }
 
+// Work list item 10: the moving cars, as separate object-space meshes. Each instance gets its own
+// mesh slice (a few boxes, one colour), so its BVH and its triangles live in object space and the
+// top-level BVH only has to carry the instance box. Local +z is forward and the wheels' bottom is
+// y = 0, so a transform that only yaws and translates keeps the car on the street.
+static void car_mesh(Color body) {
+  refl_faces(gen.light->refl_metal);   // painted metal, like the parked cars (unused by the car programs)
+  box((Vector3){ 0, 0.55f, 0 }, (Vector3){ 1.9f, 0.50f, 4.2f }, body);
+  box((Vector3){ 0, 1.02f, -0.15f }, (Vector3){ 1.56f, 0.50f, 1.85f }, jit(body, 8));
+  refl_faces(0.0f);
+  for (int sx = -1; sx <= 1; sx += 2) {
+    for (int sz = -1; sz <= 1; sz += 2) {
+      box((Vector3){ (float)sx * 0.92f, 0.28f, (float)sz * 1.45f },
+          (Vector3){ 0.22f, 0.56f, 0.62f }, DARK);
+    }
+  }
+}
+
+// Streets at x, z = 0, +-26, +-52 m (block pitch 26, blocks 18 wide). Cars drive the side streets
+// beside the spawn so they cross the view instead of driving through the player; the two lanes of
+// the z = -26 street are 3 m apart, the street is 8 m wide.
+static void cars_generate(Scene *s) {
+  Cars *cs = &s->cars;
+  if (!cs->tris) cs->tris = malloc(sizeof(Tri) * MAX_CAR_TRIS);
+  if (!cs->tris) return;
+  gen.tris = cs->tris;
+  gen.cap = MAX_CAR_TRIS;
+  gen.n = 0;
+  gen.face_refl = s->world.face_refl;
+  gen.emit = 0;
+  gen.refl = 0.0f;
+  gen.faces = s->world.face_count;   // car face ids continue the town's, so the maps stay one texture
+  cs->count = 7;   // every route below
+  static const struct { int axis; float street, dir, phase; } route[MAX_CARS] = {
+    { 0, -27.3f,  1.0f, -58.0f },   // street z = -26, eastbound lane
+    { 0, -24.7f, -1.0f,  34.0f },   // the same street, westbound lane
+    { 0,  24.7f, -1.0f,  -8.0f },   // street z = +26, behind the spawn
+    { 1, -24.7f,  1.0f, -46.0f },   // street x = -26, northbound
+    { 1,  27.3f, -1.0f,  22.0f },   // street x = +26, southbound
+    // The central street crosses the spawn plaza, so these two pass close enough to be in the
+    // clear part of the view: one toward the camera, one away, 2.9 m either side of the player.
+    { 1, -2.9f,  1.0f, -20.0f },    // northbound, passes on the left
+    { 1,  2.9f, -1.0f,   6.0f },    // southbound, passes on the right
+  };
+  for (int i = 0; i < cs->count; i++) {
+    Car *c = &cs->items[i];
+    c->tri_first = gen.n;
+    c->face_base = gen.faces;
+    car_mesh(pal());
+    c->tri_count = gen.n - c->tri_first;
+    c->tris = cs->tris + c->tri_first;
+    c->axis = route[i].axis;
+    c->street = route[i].street;
+    c->dir = route[i].dir;
+    c->phase = route[i].phase;
+    c->speed = s->light.car_speed;   // one tunable, so the A/B has one number to change
+  }
+  cs->tri_total = gen.n;
+  // Give the generator back to the town's arrays; generate_world ends here, but the next scene
+  // load starts from gen.tris = world.tris again.
+  gen.tris = s->world.tris;
+  gen.cap = MAX_TRIANGLES;
+  gen.faces = s->world.face_count;
+  gen.face_refl = s->world.face_refl;
+}
+
 void generate_world(Scene *s) {
   const SceneSpec *sp = &s->spec;
   if (!s->world.tris) s->world.tris = malloc(sizeof(Tri) * MAX_TRIANGLES);
+  if (!s->world.face_refl) s->world.face_refl = malloc(sizeof(float) * MAX_TRIANGLES);
   gen.tris = s->world.tris;
+  gen.face_refl = s->world.face_refl;
+  gen.refl = 0.0f;
   gen.n = 0;
   gen.cap = sp->triangle_budget;
   if (gen.cap > MAX_TRIANGLES) gen.cap = MAX_TRIANGLES;
   if (gen.cap < 0) gen.cap = 0;
   gen.bs = &s->buildings;
+  gen.lg = &s->gpu.light_grid;
+  gen.light = &s->light;
+  gen.emit = 0;
+  gen.lg->count = 0;
+  gen.lg->lamps = 0;
+  gen.lg->windows = 0;
   gen.rng = (uint32_t)sp->seed * 2654435761u;
   if (gen.rng == 0) gen.rng = 1;
   gen.full = 0;
+  gen.faces = 0;
   s->world.tri_count = 0;
+  s->world.face_count = 0;
   s->buildings.count = 0;
-  if (!gen.tris) return;
+  if (!gen.tris || !gen.face_refl) return;
 
   ground(sp);
 
@@ -458,4 +622,6 @@ void generate_world(Scene *s) {
   }
 
   s->world.tri_count = gen.n;
+  s->world.face_count = gen.faces;
+  cars_generate(s);   // work list item 10: separate object-space meshes, after the town's counts
 }

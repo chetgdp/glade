@@ -3,17 +3,23 @@
 #include "game.h"
 
 extern void ensure_half_target(Scene *s);
+extern void ensure_half_face(Scene *s, int on);
 extern void blur_half_target(Scene *s);
 extern Texture2D denoise_half_target(Scene *s);
 
 void load_scene_preset(Scene *s, int preset) {
   svgf_reset(s);
+  taa_reset(s);
+  ris_reset(s);
   s->trace.preset = preset;
   s->spec = DEFAULT_SCENE_PRESETS[preset];
   generate_world(s);
   bvh_build(&s->bvh, s->world.tris, s->world.tri_count);
   bvh_upload(&s->bvh, s->world.tris, s->world.tri_count);
   init_world_meshes(s);
+  cars_build(s);    // work list item 10: the object BVHs, packed textures and car meshes
+  vgi_build(s);
+  light_build(s);   // work list item 3: the lights the generator just recorded, laid out in cells
   Player *p = &s->player;
   p->feet = (Vector3){ 0, 0, 0 };
   p->vel = (Vector3){ 0, 0, 0 };
@@ -23,6 +29,30 @@ void load_scene_preset(Scene *s, int preset) {
   s->move.grounded = 1;
   s->move.mode = MODE_WALK;
   if (s->trace.mode == TRACE_BRUTE && s->world.tri_count > BRUTE_FORCE_MAX_TRIS) s->trace.mode = TRACE_BVH;
+}
+
+// Sky box then the world, into whichever target is bound. Both passes take the same jittered
+// projection, so the composite samples the bounce target exactly where it was traced. Returns
+// the frame's view-projection (jittered while TAA is on), which the resolve reprojects through.
+static Matrix draw_scene(Scene *s, Camera3D cam, int half) {
+  Matrix vp;
+  BeginMode3D(cam);
+    taa_jitter_projection(s);
+    vp = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
+    rlDisableDepthMask(); rlDisableBackfaceCulling();
+    s->gpu.sky.materials[0].shader = s->light.lights ? s->gpu.sh_sky_night : s->gpu.sh_sky;
+    DrawModel(s->gpu.sky, cam.position, 1.0f, WHITE);
+    rlEnableBackfaceCulling(); rlEnableDepthMask();
+    // Work list item 8: the screen pass's vertex shader reads the per-corner reflection factor, and
+    // the draw path's #defines reach only the fragment source, so the fetch runs in every world
+    // program. The map is therefore bound every frame, not just while the toggle is on: a vertex
+    // fetch from an unbound unit is undefined, and the map is a bind here, not a pass.
+    rlActiveTextureSlot(REFL_MAP_UNIT);
+    if (s->gpu.refl_map.id) rlEnableTexture(s->gpu.refl_map.id); else rlDisableTexture();
+    rlActiveTextureSlot(0);
+    draw_world(s, cam, half ? LIT_COMPOSITE : LIT_INLINE);
+  EndMode3D();
+  return vp;
 }
 
 static void frame(void) {
@@ -42,12 +72,53 @@ static void frame(void) {
 
   if (IsKeyPressed(KEY_B)) { s->light.bounce = !s->light.bounce; reset = 1; }
   if (IsKeyPressed(KEY_H)) { s->light.bounce_div = s->light.bounce_div == 1 ? 2 : s->light.bounce_div == 2 ? 4 : 1; reset = 1; }
-  if (IsKeyPressed(KEY_N)) { s->light.blur_mode = (s->light.blur_mode + 1) % 4; reset = 1; }
+  if (IsKeyPressed(KEY_N)) { s->light.blur_mode = (s->light.blur_mode + 1) % 5; reset = 1; }
   if (IsKeyPressed(KEY_R)) { s->light.ray_step = (s->light.ray_step + 1) % BOUNCE_RAY_STEPS; reset = 1; }
   if (IsKeyPressed(KEY_K)) { s->light.bounce_shadow_stride = s->light.bounce_shadow_stride >= 32 ? 1 : s->light.bounce_shadow_stride * 2; reset = 1; }
   if (IsKeyPressed(KEY_G)) { s->light.noise_mode = (s->light.noise_mode + 1) % 3; reset = 1; }
   if (IsKeyPressed(KEY_P)) { s->light.path_trace = !s->light.path_trace; reset = 1; }
-  if (reset) svgf_reset(s);
+  if (IsKeyPressed(KEY_V)) { s->light.vgi = !s->light.vgi; vgi_reset(s); reset = 1; }
+  // Work list item 3: the dusk sun and the light grid. A per-vertex sweep bakes the sun it was
+  // traced against, so switching dawn/dusk has to restart it.
+  if (IsKeyPressed(KEY_L)) { s->light.lights = !s->light.lights; if (s->light.vgi) vgi_reset(s); reset = 1; }
+  // Work list item 9: the many-light sampling mode. The programs compile on the first press that
+  // leaves the grid, so a page that never samples keeps its exact startup. Any mode change drops
+  // the temporal reservoir, which belongs to the mode that filled it.
+  if (IsKeyPressed(KEY_Y)) {
+    s->light.light_sampling = (s->light.light_sampling + 1) % 4;
+    if (s->light.light_sampling > 0) init_ris_programs(s);
+    reset = 1;
+  }
+  // Work list item 4: the sun disk. The half pass's bounce NEE traces the same disk, so the bounce
+  // target changes and an SVGF history from the other setting is stale.
+  if (IsKeyPressed(KEY_O)) { s->light.soft_sun = !s->light.soft_sun; reset = 1; }
+  // Work list item 5: full-frame TAA. It also advances the noise seed, so the 1-sample soft
+  // shadow and the bounce grain average out instead of freezing in place.
+  if (IsKeyPressed(KEY_X)) { s->light.taa = !s->light.taa; reset = 1; }
+  // Work list item 7: the bounce ray length cap changes the bounce target, so a history from the
+  // other setting is stale.
+  if (IsKeyPressed(KEY_C)) { s->light.ray_cap = !s->light.ray_cap; reset = 1; }
+  // Work list item 8: reflections. The mirror programs are compiled on the first toggle, so a page
+  // that never presses M keeps its exact startup and its exact cost. The mirror ray itself is
+  // deterministic, but the image changes, so both temporal histories are dropped.
+  if (IsKeyPressed(KEY_M)) {
+    s->light.reflections = !s->light.reflections;
+    if (s->light.reflections) init_reflect_programs(s);
+    reset = 1;
+  }
+  // Work list item 10: moving cars. The object-aware world set and the motion-vector reprojection
+  // programs compile on the first press, so a page that never presses Q keeps its exact startup.
+  // The first frame after enabling takes the current transforms as the previous ones, so it has
+  // no motion and no history jump.
+  if (IsKeyPressed(KEY_Q)) {
+    s->light.cars = !s->light.cars;
+    if (s->light.cars) {
+      init_object_programs(s);
+      s->cars.prev_valid = 0;
+    }
+    reset = 1;
+  }
+  if (reset) { svgf_reset(s); taa_reset(s); ris_reset(s); }
 
   // Click captures the pointer (browsers require a gesture). After that, movement
   // alone looks around. Escape releases the lock. No button hold required.
@@ -96,27 +167,113 @@ static void frame(void) {
     SetShaderValue(s->gpu.lit[p].sh, s->gpu.lit[p].view_loc, vp, SHADER_UNIFORM_VEC3);
     SetShaderValue(s->gpu.lit_path[p].sh, s->gpu.lit_path[p].view_loc, vp, SHADER_UNIFORM_VEC3);
   }
+  SetShaderValue(s->gpu.lit_vgi.sh, s->gpu.lit_vgi.view_loc, vp, SHADER_UNIFORM_VEC3);
+  SetShaderValue(s->gpu.lit_face.sh, s->gpu.lit_face.view_loc, vp, SHADER_UNIFORM_VEC3);
+  SetShaderValue(s->gpu.lit_path_face.sh, s->gpu.lit_path_face.view_loc, vp, SHADER_UNIFORM_VEC3);
+  if (s->light.lights) {
+    SetShaderValue(s->gpu.sh_sky_night, s->gpu.view_loc_sky_night, vp, SHADER_UNIFORM_VEC3);
+    for (int p = 0; p < 4; p++) {
+      SetShaderValue(s->gpu.lit_night[p].sh, s->gpu.lit_night[p].view_loc, vp, SHADER_UNIFORM_VEC3);
+      SetShaderValue(s->gpu.lit_path_night[p].sh, s->gpu.lit_path_night[p].view_loc, vp, SHADER_UNIFORM_VEC3);
+    }
+    SetShaderValue(s->gpu.lit_vgi_night.sh, s->gpu.lit_vgi_night.view_loc, vp, SHADER_UNIFORM_VEC3);
+    SetShaderValue(s->gpu.lit_face_night.sh, s->gpu.lit_face_night.view_loc, vp, SHADER_UNIFORM_VEC3);
+    SetShaderValue(s->gpu.lit_path_face_night.sh, s->gpu.lit_path_face_night.view_loc, vp, SHADER_UNIFORM_VEC3);
+  }
+  // Work list item 10: the object-aware set is a second compile of every world program, so it
+  // needs the same per-frame camera the static set gets above; otherwise viewPos stays 0 and the
+  // view distance, the face orientation and the reflection direction are all measured from the
+  // world origin once the player walks away.
+  if (s->gpu.obj_ready) {
+    for (int p = 0; p < 4; p++) {
+      SetShaderValue(s->gpu.lit_obj[p].sh, s->gpu.lit_obj[p].view_loc, vp, SHADER_UNIFORM_VEC3);
+      SetShaderValue(s->gpu.lit_path_obj[p].sh, s->gpu.lit_path_obj[p].view_loc, vp, SHADER_UNIFORM_VEC3);
+      SetShaderValue(s->gpu.lit_night_obj[p].sh, s->gpu.lit_night_obj[p].view_loc, vp, SHADER_UNIFORM_VEC3);
+      SetShaderValue(s->gpu.lit_path_night_obj[p].sh, s->gpu.lit_path_night_obj[p].view_loc, vp, SHADER_UNIFORM_VEC3);
+    }
+    SetShaderValue(s->gpu.lit_face_obj.sh, s->gpu.lit_face_obj.view_loc, vp, SHADER_UNIFORM_VEC3);
+    SetShaderValue(s->gpu.lit_path_face_obj.sh, s->gpu.lit_path_face_obj.view_loc, vp, SHADER_UNIFORM_VEC3);
+    SetShaderValue(s->gpu.lit_face_night_obj.sh, s->gpu.lit_face_night_obj.view_loc, vp, SHADER_UNIFORM_VEC3);
+    SetShaderValue(s->gpu.lit_path_face_night_obj.sh, s->gpu.lit_path_face_night_obj.view_loc, vp, SHADER_UNIFORM_VEC3);
+    SetShaderValue(s->gpu.lit_vgi_obj.sh, s->gpu.lit_vgi_obj.view_loc, vp, SHADER_UNIFORM_VEC3);
+    SetShaderValue(s->gpu.lit_vgi_night_obj.sh, s->gpu.lit_vgi_night_obj.view_loc, vp, SHADER_UNIFORM_VEC3);
+  }
+  // Work list item 8: the mirror programs exist only after the first M toggle.
+  if (s->gpu.refl_ready) {
+    struct Lit *rp[12] = { &s->gpu.lit_refl, &s->gpu.lit_inline_refl, &s->gpu.lit_vgi_refl,
+                           &s->gpu.lit_refl_night, &s->gpu.lit_inline_refl_night,
+                           &s->gpu.lit_vgi_refl_night };
+    int n = 6;
+    // Work list item 10's follow-up: the object-aware mirror programs need the same camera, or a
+    // mirror ray away from the spawn is measured from the world origin (item 10's viewPos bug).
+    if (s->gpu.refl_obj_ready) {
+      rp[n++] = &s->gpu.lit_refl_obj;
+      rp[n++] = &s->gpu.lit_inline_refl_obj;
+      rp[n++] = &s->gpu.lit_vgi_refl_obj;
+      rp[n++] = &s->gpu.lit_refl_night_obj;
+      rp[n++] = &s->gpu.lit_inline_refl_night_obj;
+      rp[n++] = &s->gpu.lit_vgi_refl_night_obj;
+    }
+    for (int i = 0; i < n; i++) SetShaderValue(rp[i]->sh, rp[i]->view_loc, vp, SHADER_UNIFORM_VEC3);
+  }
+  // Work list item 9: the reservoir screen programs read the camera for the fog and the face
+  // orientation, and the mirror variant for its reflection direction. They were missing from every
+  // viewPos list, so both measured all of it from the world origin; fixed here, and the object
+  // variants (work list item 10) are added beside them.
+  if (s->gpu.ris.ready) {
+    struct Lit *rp[4] = { &s->gpu.lit_ris, &s->gpu.lit_refl_ris, NULL, NULL };
+    int n = 2;
+    if (s->gpu.ris_obj_ready) {
+      rp[2] = &s->gpu.lit_ris_obj;
+      rp[3] = &s->gpu.lit_refl_ris_obj;
+      n = 4;
+    }
+    for (int i = 0; i < n; i++) SetShaderValue(rp[i]->sh, rp[i]->view_loc, vp, SHADER_UNIFORM_VEC3);
+  }
+  // Work list item 10: one frame of driving before anything is drawn; the top-level tree and the
+  // instance records are rebuilt here. Off, this is a single branch.
+  cars_update(s, s->input.dt);
   bind_trace_data(s);
   int traced = s->light.bounce && s->trace.mode == TRACE_BVH;
-  int half = traced;   // every bounce_div (full included) goes through the bounce target and its filters
+  // Work list item 9 needs the bounce target's normal + distance plane, so its modes run the half
+  // pass even when the bounce itself has nothing to trace (bounce off, brute force). A per-vertex
+  // sweep owns the screen and draws no aux plane, so the reservoir modes fall back to the grid
+  // while V is on; the HUD's star marks that.
+  int ris_want = s->light.lights && s->light.light_sampling > 0 && !s->light.vgi && s->gpu.ris.ready &&
+                 s->trace.mode != TRACE_BRUTE;   // brute force has no room for one light, let alone 473
+  s->gpu.ris.ran = 0;
+  // Work list item 1 replaces the per-pixel bounce outright: no half target, no filter, one slice
+  // of the vertex sweep and a vertex shader that reads the finished light.
+  int per_vertex = traced && s->light.vgi;
+  int half = (traced && !s->light.vgi) || ris_want;   // every bounce_div (full included) goes through the bounce target and its filters
+  Matrix view_proj = { 0 };
 
   perf_begin_gpu();
+  if (per_vertex) vgi_frame(s);
+  // The world program samples the vertex light whenever the mode is selected, even while the
+  // sweep is paused by brute force, so the bind is not tied to the sweep running.
+  if (s->light.vgi) vgi_bind(s);
   if (half) {
+    // The reservoir chain reconstructs world positions from the normal + distance plane, so it
+    // needs that attachment whatever the filter mode. The filters themselves still follow N.
+    int aux = s->light.blur_mode >= 2 || ris_want;
+    int face = s->light.blur_mode == 4;      // the face-aware a-trous also needs the face id plane
     ensure_half_target(s);
-    int aux = s->light.blur_mode >= 2;       // a-trous and svgf also need the normal plane
+    ensure_half_face(s, face);
     // Unbound while rendering into it: WebGL rejects a draw whose program samples its own target.
     rlActiveTextureSlot(HALF_UNIT); rlDisableTexture();
     rlActiveTextureSlot(AUX_UNIT); rlDisableTexture();
+    rlActiveTextureSlot(FACE_UNIT); rlDisableTexture();
     rlActiveTextureSlot(0);
     BeginTextureMode(s->gpu.half);
-    rlActiveDrawBuffers(aux ? 2 : 1);        // attachment 1 is the normal plane
+    rlActiveDrawBuffers(face ? 3 : aux ? 2 : 1);   // attachment 1 normal plane, 2 face id plane
     ClearBackground((Color){ 0, 0, 0, 0 });   // a = 0 marks texels with no geometry
     // Blending off: alpha carries the view distance, not coverage.
     rlDisableColorBlend();
-    Matrix view_proj;
     BeginMode3D(cam);
+      taa_jitter_projection(s);
       view_proj = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
-      draw_world(s, cam, aux ? LIT_HALF_AUX : LIT_HALF);
+      draw_world(s, cam, face ? LIT_HALF_AUX_FACE : aux ? LIT_HALF_AUX : LIT_HALF);
     EndMode3D();
     EndTextureMode();
     // The accumulator reads the finished half target and the normal plane, and writes its own
@@ -124,20 +281,41 @@ static void frame(void) {
     if (s->light.blur_mode == 3) temporal_accumulate(s, view_proj, eye);
     Texture2D bounce = s->gpu.half.texture;
     if (s->light.blur_mode == 1) blur_half_target(s);
-    else if (aux) bounce = denoise_half_target(s);
+    else if (s->light.blur_mode >= 2) bounce = denoise_half_target(s);
     rlEnableColorBlend();
     rlActiveTextureSlot(HALF_UNIT); rlEnableTexture(bounce.id); rlActiveTextureSlot(0);
   }
-  BeginDrawing();
-  ClearBackground((Color){ 214, 227, 235, 255 });
-  BeginMode3D(cam);
-    rlDisableDepthMask(); rlDisableBackfaceCulling();
-    DrawModel(s->gpu.sky, cam.position, 1.0f, WHITE);
-    rlEnableBackfaceCulling(); rlEnableDepthMask();
-    draw_world(s, cam, half ? LIT_COMPOSITE : LIT_INLINE);
-  EndMode3D();
-  draw_hud(s);
-  EndDrawing();
+  // Work list item 9: build this frame's reservoir from the geometry plane the half pass wrote.
+  // It runs after the filters (they borrow the same units) and before light_bind, which hands the
+  // light records back to the screen program.
+  if (ris_want) ris_frame(s, view_proj, eye);
+  // Work list item 3: only the pass that reaches the screen reads the light grid, and the bounce
+  // filters borrow the same two texture units for their own planes, so it is bound here, after
+  // them, and nowhere else.
+  if (s->light.lights) light_bind(s);
+  // Work list item 5: with TAA on the jittered frame goes to its own target, is resolved into the
+  // history, and only then reaches the screen. The HUD is drawn after the blit, on the screen, so
+  // it is neither jittered nor accumulated.
+  if (s->light.taa) {
+    ensure_taa_targets(s);
+    BeginTextureMode(s->gpu.taa_cur);
+    rlActiveDrawBuffers(1);
+    ClearBackground((Color){ 214, 227, 235, 255 });
+    Matrix vp = draw_scene(s, cam, half);
+    EndTextureMode();
+    taa_resolve(s, vp, eye);
+    BeginDrawing();
+      ClearBackground(BLACK);
+      taa_blit(s);
+      draw_hud(s);
+    EndDrawing();
+  } else {
+    BeginDrawing();
+      ClearBackground((Color){ 214, 227, 235, 255 });
+      draw_scene(s, cam, half);
+      draw_hud(s);
+    EndDrawing();
+  }
   perf_end_gpu();
   // Without vsync nothing stops the CPU queuing frames ahead of the GPU; finishing here makes
   // frame time equal the frame's real cost instead of queue depth.
@@ -155,6 +333,7 @@ int main(void) {
 
   init_shaders(&g);
   load_scene_preset(&g, g.trace.preset);
+  if (g.light.cars) { init_object_programs(&g); g.cars.prev_valid = 0; }   // MEASUREMENT ONLY
   perf_init(&g.perf);
 
   g.gpu.sky = LoadModelFromMesh(GenMeshCube(900, 900, 900));

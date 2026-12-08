@@ -3,6 +3,9 @@
 // fog and the unlit sky match; lighting converts it to linear where needed.
 precision highp float;
 uniform vec3 viewPos;
+// Sun radiance and sky share, shared by the per-pixel bounce and the per-vertex tracer.
+uniform vec3 u_sun;
+uniform float u_sky_gain;
 const vec3 SUN = vec3(0.55, 0.16, -0.82);   // fixed, low and warm
 const float PI = 3.14159265;
 vec3 skyCol(vec3 d) {
@@ -24,5 +27,13 @@ float vnoise(vec2 p) {
 // Interleaved gradient noise: one per-pixel rotation for the bounce directions.
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 vec3 toLinear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
+// Cosine-weighted direction around n; u picks the elevation, phi the azimuth. Shared by the
+// per-pixel bounce and the per-vertex tracer so both estimators sample the same hemisphere.
+vec3 cosineDir(vec3 n, float u, float phi) {
+    float r = sqrt(u);
+    vec3 t = normalize(abs(n.y) < 0.9 ? cross(vec3(0.0, 1.0, 0.0), n) : cross(vec3(1.0, 0.0, 0.0), n));
+    vec3 b = cross(n, t);
+    return normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(max(0.0, 1.0 - u)));
+}
 // ACES fitted curve (Narkowicz); a filmic shoulder keeps the low sun from clipping flat.
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }

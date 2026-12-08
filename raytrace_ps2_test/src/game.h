@@ -37,7 +37,32 @@ void generate_world(Scene *s);
 void bvh_build(Bvh *b, const Tri *tris, int n);  // allocates on first call; sets nodes, order, depth, build_ms
 void bvh_upload(Bvh *b, const Tri *tris, int n); // (re)creates node_tex and tri_tex; unloads old ones
 
+// vgi.c
+void vgi_build(Scene *s);      // weld the corners, (re)create the vertex light and its maps
+void vgi_reset(Scene *s);      // drop the accumulated light, restarting the sweep
+void vgi_frame(Scene *s);      // trace one budget slice of vertices; nothing once every vertex is done
+void vgi_bind(Scene *s);       // bind the vertex light and the corner map for the world pass
+void vgi_draw_world(Scene *s); // world draw with the per-vertex light interpolated in the vertex shader
+void vgi_draw_depth(Scene *s); // depth prepass from the same vertex shader, so EQUAL depth matches
+
+// light.c: work list item 3, the many-lights grid the generator's emissive faces feed.
+void light_build(Scene *s);   // lay out the cell grid and upload the light textures
+void light_bind(Scene *s);    // publish the grid constants once, hand both textures to their units
+
+// ris.c: work list item 9, the many-light reservoir chain behind the L toggle's lights.
+int ris_init_programs(Scene *s);   // compile the three reservoir passes on first use
+int ris_init_object_program(Scene *s);  // the candidate stage with LIT_OBJECTS (work list item 10)
+void ris_reset(Scene *s);          // drop the temporal reservoir after a toggle, scene change or resize
+void ris_frame(Scene *s, Matrix vp, Vector3 eye);  // build this frame's reservoir, bind it for the screen
+void init_ris_programs(Scene *s);  // compile the two RIS screen programs on first use
+
+// objects.c: work list item 10, the moving cars' object BVHs, top-level BVH and motion vectors.
+void cars_build(Scene *s);          // object trees, packed static/dynamic textures, car meshes
+void cars_update(Scene *s, float dt);   // advance the cars, rebuild the top-level tree, upload it
+
 // draw.c
+void init_object_programs(Scene *s);   // the LIT_OBJECTS world set and the motion reprojection variants
+RenderTexture2D load_color_target(int w, int h, int fmt);  // colour-only FBO, no depth
 void draw_hud(const Scene *s);
 void init_shaders(Scene *s);
 void init_world_meshes(Scene *s);  // unloads any previous world models first
@@ -45,6 +70,13 @@ void bind_trace_data(Scene *s);    // per frame: node/tri textures to their unit
 void draw_world(Scene *s, Camera3D cam, enum LitPass pass);
 void svgf_reset(Scene *s);         // drop accumulated history after a setting or scene change
 void temporal_accumulate(Scene *s, Matrix vp, Vector3 eye);  // reproject + blend one SVGF frame
+void ensure_taa_targets(Scene *s); // full-res frame target + two history slots, following the window
+void taa_reset(Scene *s);          // drop the TAA history after a toggle, scene change or resize
+void taa_jitter_projection(Scene *s);  // offset this frame's projection by a Halton sample
+void taa_resolve(Scene *s, Matrix vp, Vector3 eye);  // reproject + clamp + blend one TAA frame
+void taa_blit(Scene *s);           // resolved frame to the screen, before the HUD
+void init_reflect_programs(Scene *s);  // work list item 8: compile the mirror screen passes on first use
+int reflections_on(const Scene *s);    // 1 while the M toggle can actually draw a mirror ray
 
 // noise.c
 void blue_noise_build(unsigned char *out8, unsigned char *out_rgba);  // legacy byte map + two packed 16-bit rank maps

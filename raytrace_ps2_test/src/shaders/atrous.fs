@@ -4,10 +4,16 @@
 // taps whose normal or view depth differs from the centre, so light stays on its own surface
 // and silhouettes stay sharp. With u_use_var on (SVGF mode) the luminance stop is scaled by the
 // temporal variance, so a converged region can be smoothed hard while a noisy one is left alone.
+// Compiled twice: without ATROUS_FACE it is the plain filter, byte for byte the program every
+// other mode had before the face stop existed; with it, a tap on a different flat face is
+// rejected outright, so the bounce never bleeds onto a coplanar neighbour.
 precision highp float;
 uniform sampler2D texture0;  // rgb bounce irradiance, a = view distance
 uniform sampler2D u_aux;     // rgb shading normal, a = view distance (0 = no geometry)
 uniform sampler2D u_var;     // svgf moments: b = accumulated luminance variance
+#ifdef ATROUS_FACE
+uniform sampler2D u_face;    // r = flat face id of the visible fragment (work list item 2)
+#endif
 uniform int u_step;          // tap spacing in half-resolution texels
 uniform float u_sigma_n;     // normal edge stop: exponent on dot(centre, tap)
 uniform float u_sigma_z;     // depth edge stop, in units of the depth gradient across one step
@@ -37,6 +43,12 @@ void main() {
     float lum0 = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
     float var0 = 0.0;
     if (u_use_var != 0) var0 = max(texelFetch(u_var, p, 0).b, 0.0);
+#ifdef ATROUS_FACE
+    // The face id is a hard stop, not a weight: a tap on another flat polygon contributes
+    // nothing at any distance, while the two triangles of one quad share the id so the
+    // diagonal stays interior.
+    float f0 = texelFetch(u_face, p, 0).r;
+#endif
 
     vec3 sum = c.rgb;
     float wsum = 1.0;
@@ -47,6 +59,9 @@ void main() {
             vec4 t = texelFetch(texture0, q, 0);
             vec4 an = texelFetch(u_aux, q, 0);
             if (t.a <= 0.0 || an.a <= 0.0) continue;
+#ifdef ATROUS_FACE
+            if (texelFetch(u_face, q, 0).r != f0) continue;
+#endif
             float wn = pow(max(dot(an.rgb, a0.rgb), 0.0), u_sigma_n);
             float wz = exp(-abs(an.a - a0.a) / (u_sigma_z * grad));
             float wl = 1.0;

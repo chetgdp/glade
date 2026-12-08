@@ -2,13 +2,25 @@
 // The face normal comes from the world position, because the mesh carries no normals.
 in vec3 v_wp;
 in vec4 v_col;
+#ifdef LIT_VERTEX_GI
+// Bounce light of the three face corners, interpolated by the rasteriser, and a 0/1 validity.
+in vec3 v_gi;
+in float v_gi_ok;
+#endif
 layout(location = 0) out vec4 fragColor;
 #ifdef LIT_AUX
 layout(location = 1) out vec4 fragAux;   // rgb shading normal, a view distance
 #endif
+#ifdef LIT_FACE
+layout(location = 2) out vec4 fragFace;  // r = flat face id, exact in R32F (work list item 2)
+flat in float v_face;
+#endif
+#ifdef LIT_REFLECT
+// Work list item 8: the flat face's mirror strength, fetched from the corner map by the vertex
+// shader. 0 means the face traces nothing, so the branch below costs only the faces that ask.
+flat in float v_refl;
+#endif
 
-uniform vec3 u_sun;          // linear radiance
-uniform float u_sky_gain;    // sky radiance reaching a surface; also the bounce-off ambient
 uniform float u_exposure;
 uniform int u_bounce;
 uniform int u_nrays;
@@ -22,6 +34,12 @@ uniform int u_noise_mode;    // 0 IGN, 1 legacy blue map, 2 shifted Hammersley
 // Nonzero only while SVGF is active: the temporal accumulator needs a fresh sample pattern
 // every frame. Every other mode passes 0, so its noise, and therefore its image, is unchanged.
 uniform int u_frame;
+// Work list item 4: tangent of the sun's angular radius. 0 means a point sun and the hard shadow.
+uniform float u_sun_tan;
+// Work list item 7: bounce ray length cap, metres. A bounce ray with no surface this close is a
+// miss and returns sky, and the walk stops at this distance. 0 means uncapped, which keeps the
+// off path's exact ray.
+uniform float u_ray_max;
 
 // Offset added to the blue-noise lookup. Adding zero is exact, so non-SVGF modes keep their
 // exact per-pixel seed.
@@ -47,13 +65,113 @@ vec2 pixelShift(void) {
     return vec2(a, b) * (1.0 / 4096.0);
 }
 
-// Cosine-weighted direction around n; u picks the elevation, phi the azimuth.
-vec3 cosineDir(vec3 n, float u, float phi) {
-    float r = sqrt(u);
-    vec3 t = normalize(abs(n.y) < 0.9 ? cross(vec3(0.0, 1.0, 0.0), n) : cross(vec3(1.0, 0.0, 0.0), n));
-    vec3 b = cross(n, t);
-    return normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(max(0.0, 1.0 - u)));
+#ifdef LIT_LIGHTS
+// Work list item 3: the light grid. A cell of the town grid holds the nearest few lights, and every
+// light is a point, so one shadow ray is exact for it. Without the BVH there is nothing cheap to
+// walk (brute force is the scene 1 shadow comparison and off is off), so the ray is skipped there
+// rather than paying a thousand triangle tests per light.
+uniform highp sampler2D u_light_grid;  // one texel per cell: 4 light indices, -1 = none
+uniform highp sampler2D u_light_data;  // two texels per light: (position, 0) (radiance, 0)
+uniform vec2 u_light_origin;           // world xz of cell (0, 0)
+uniform float u_light_cell;            // cell size, m
+uniform ivec2 u_light_dim;             // grid size in cells
+uniform float u_light_gain;            // linear multiplier on the grid's irradiance
+uniform float u_light_emit;            // an emissive face's albedo times this is its radiance
+
+vec3 lightOne(int i, vec3 p, vec3 n, float eps) {
+    if (i < 0) return vec3(0.0);
+    vec4 lp = texelFetch(u_light_data, ivec2((2 * i) & 4095, (2 * i) >> 12), 0);   // DATA_TEX_W
+    vec4 li = texelFetch(u_light_data, ivec2((2 * i + 1) & 4095, (2 * i + 1) >> 12), 0);
+    vec3 d = lp.xyz - p;
+    // The 1/r^2 law holds inside half a metre: a fragment on the emitter itself would otherwise
+    // divide by nearly nothing and clip to white for reasons no light had.
+    float d2 = max(dot(d, d), 0.25);
+    vec3 Ld = d * inversesqrt(d2);
+    float ndl = dot(n, Ld);
+    if (ndl <= 0.0) return vec3(0.0);
+    if (u_trace_mode == 0 && occluded(p + n * eps, Ld)) return vec3(0.0);
+    return li.rgb * (ndl / (PI * d2)) * u_light_gain;
 }
+
+vec3 lightGrid(vec3 p, vec3 n, float eps) {
+    ivec2 c = ivec2(floor((p.xz - u_light_origin) / u_light_cell));
+    vec4 idx = texelFetch(u_light_grid, clamp(c, ivec2(0), u_light_dim - 1), 0);
+    return lightOne(int(floor(idx.x + 0.5)), p, n, eps) + lightOne(int(floor(idx.y + 0.5)), p, n, eps) +
+           lightOne(int(floor(idx.z + 0.5)), p, n, eps) + lightOne(int(floor(idx.w + 0.5)), p, n, eps);
+}
+#ifdef LIT_RIS
+// Work list item 9: the reservoir the passes above the screen built at bounce resolution. Its
+// winning light stands for every candidate that lost the weighted draw, with W carrying the
+// weight sum over samples times the inverse target, so this one shadow ray estimates the sum over
+// all 473 lights where the grid's four rays estimate four of them. See ris_common.fs for the
+// estimator and why the target leaves out the cosine.
+uniform highp sampler2D u_ris;   // bounce texels: (light index, W, samples, view distance)
+
+vec3 risLight(vec3 p, vec3 n, float eps) {
+    ivec2 hs = textureSize(u_ris, 0);
+    ivec2 q = clamp(ivec2(gl_FragCoord.xy * vec2(hs) / u_full), ivec2(0), hs - 1);
+    vec4 r = texelFetch(u_ris, q, 0);
+    int i = int(floor(r.x + 0.5));
+    if (i < 0 || r.y <= 0.0) return vec3(0.0);
+    vec4 lp = texelFetch(u_light_data, ivec2((2 * i) & 4095, (2 * i) >> 12), 0);
+    vec4 li = texelFetch(u_light_data, ivec2((2 * i + 1) & 4095, (2 * i + 1) >> 12), 0);
+    vec3 d = lp.xyz - p;
+    float d2 = max(dot(d, d), 0.25);
+    vec3 Ld = d * inversesqrt(d2);
+    float ndl = dot(n, Ld);
+    if (ndl <= 0.0) return vec3(0.0);
+    if (u_trace_mode == 0 && occluded(p + n * eps, Ld)) return vec3(0.0);
+    // radiance * cos / (PI d^2) * W: the one light the reservoir kept, weighted for all of them.
+    return li.rgb * (ndl / (PI * d2)) * r.y * u_light_gain;
+}
+#endif
+#endif
+
+// Work list item 4: soft sun shadow. A shadow ray aimed at the sun's centre leaves a hard step at
+// every silhouette; aimed at a random point of the sun's disk it leaves a penumbra, as wide as the
+// disk seen from the occluder's edge. One sample a pixel, so the penumbra is dithered rather than
+// smooth; the a-trous chain filters the bounce and not the direct term, so work list item 5's TAA is
+// what averages it, and its seed has to advance with the frame for that to converge.
+// The shading cosine keeps the centre direction: the disk is small, so its own cosine barely moves
+// and the direct term stays flat across the penumbra instead of darkening at the edge.
+vec3 sunShadowDir() {
+    vec3 L = normalize(SUN);
+    if (u_sun_tan <= 0.0) return L;   // off: the centre ray, bit for bit what the hard shadow traced
+    vec3 t = normalize(cross(vec3(0.0, 1.0, 0.0), L));   // SUN is low, so this never degenerates
+    vec3 b = cross(L, t);
+    // u_frame advances only while a temporal accumulator is on (SVGF or TAA), so the disk sample
+    // moves from frame to frame and the history averages it; off, the offset is exactly 0 and the
+    // seed is the one the hard shadow has always used.
+    vec2 fs = vec2(float(u_frame)) * vec2(13.0, 7.0);
+    float r = sqrt(ign(gl_FragCoord.xy + vec2(23.0, 41.0) + fs)) * u_sun_tan;   // uniform over the disk
+    float ang = 2.0 * PI * ign(gl_FragCoord.xy + fs);
+    return normalize(L + r * (cos(ang) * t + sin(ang) * b));
+}
+
+#ifdef LIT_REFLECT
+// Work list item 8: one mirror ray per pixel, through the same closest_hit walk and the same hit
+// shading the bounce uses. The normal is flat per face, so the reflected image is exact instead of
+// a blurred gloss, and one ray is enough: no noise, so nothing has to be filtered or accumulated.
+vec3 reflectionRadiance(vec3 p, vec3 n, float eps) {
+    vec3 rd = reflect(normalize(p - viewPos), n);
+    vec3 ro = p + n * eps;
+    float t;
+    // Work list item 7's cap applies here too: a reflection that finds no surface this close is sky.
+    int j = closest_hit(ro, rd, t, u_ray_max);
+    if (j < 0) return toLinear(skyCol(rd)) * u_sky_gain;
+    vec3 hp = ro + rd * t;
+    vec3 hn = tri_normal(j);
+    if (dot(hn, -rd) < 0.0) hn = -hn;
+    vec3 L = normalize(SUN);
+    float ndl = max(dot(hn, L), 0.0);
+    float he = 1e-3 + 1e-4 * length(hp - viewPos);
+    // Sun with its own shadow ray (so work list item 4's disk reaches the reflection too) plus the
+    // same flat sky fill the primary surface gets, so a mirrored wall is not a hole in a lit scene.
+    float vis = (u_trace_mode != 2 && ndl > 0.0 && !occluded(hp + hn * he, sunShadowDir())) ? 1.0 : 0.0;
+    vec3 sky = toLinear(skyCol(normalize(vec3(0.0, 0.35, 0.4)))) * u_sky_gain;
+    return toLinear(tri_albedo(j)) * (u_sun * (ndl * vis / PI) + sky);
+}
+#endif
 
 // Mean radiance arriving from one hemisphere. A cosine-weighted estimator of the
 // irradiance divided by PI already cancels against the Lambertian albedo / PI.
@@ -91,7 +209,8 @@ vec3 indirectLight(vec3 p, vec3 n, float eps) {
         }
         vec3 d = cosineDir(n, u, phi);
         float t;
-        int j = closest_hit(ro, d, t);
+        // The bounce ray carries the cap (work list item 7): past it there is no surface, only sky.
+        int j = closest_hit(ro, d, t, u_ray_max);
         if (j < 0) { sum += toLinear(skyCol(d)) * u_sky_gain; continue; }
         vec3 hp = ro + d * t;
         vec3 hn = tri_normal(j);
@@ -99,7 +218,7 @@ vec3 indirectLight(vec3 p, vec3 n, float eps) {
         if ((i + off) % k != 0) continue;
         float ndl = max(dot(hn, L), 0.0);
         float he = 1e-3 + 1e-4 * length(hp - viewPos);
-        float vis = ndl > 0.0 && !occluded(hp + hn * he, L) ? float(k) : 0.0;
+        float vis = ndl > 0.0 && !occluded(hp + hn * he, sunShadowDir()) ? float(k) : 0.0;
         sum += toLinear(tri_albedo(j)) * u_sun * (ndl * vis / PI);
     }
     return sum / float(u_nrays);
@@ -157,7 +276,9 @@ vec3 pathIndirect(vec3 p, vec3 n, float eps) {
         vec3 rad = vec3(0.0);
         for (int depth = 1; depth <= u_path_bounces; depth++) {
             float t;
-            int j = closest_hit(ro, d, t);
+            // Every path segment carries the same cap as the one-bounce ray: a segment that cannot
+            // reach a surface within u_ray_max ends the path in sky.
+            int j = closest_hit(ro, d, t, u_ray_max);
             if (j < 0) { rad += T * toLinear(skyCol(d)) * u_sky_gain; break; }
             vec3 hp = ro + d * t;
             vec3 hn = tri_normal(j);
@@ -167,7 +288,7 @@ vec3 pathIndirect(vec3 p, vec3 n, float eps) {
             if ((i + off + depth - 1) % k == 0) {
                 float ndl = max(dot(hn, L), 0.0);
                 float he = 1e-3 + 1e-4 * length(hp - viewPos);
-                float vis = ndl > 0.0 && !occluded(hp + hn * he, L) ? float(k) : 0.0;
+                float vis = ndl > 0.0 && !occluded(hp + hn * he, sunShadowDir()) ? float(k) : 0.0;
                 rad += T * alb * u_sun * (ndl * vis / PI);
             }
             T *= alb;
@@ -186,6 +307,7 @@ vec3 pathIndirect(vec3 p, vec3 n, float eps) {
     return sum / float(u_nrays);
 }
 #endif
+
 
 // Bilinear upsample of the half-resolution bounce, with each tap down-weighted by how far its
 // stored view distance is from this pixel's: light does not leak across silhouettes.
@@ -222,25 +344,68 @@ void main() {
     float ndl = max(dot(n, normalize(SUN)), 0.0);
     // Offset grows with distance so far flat faces stay free of shadow acne.
     float eps = 1e-3 + 1e-4 * dist;
-    float vis = (ndl > 0.0 && u_trace_mode != 2 && LIT_MODE != 1 && occluded(v_wp + n * eps, normalize(SUN))) ? 0.0 : 1.0;
+
+    float vis = (ndl > 0.0 && u_trace_mode != 2 && LIT_MODE != 1 && occluded(v_wp + n * eps, sunShadowDir())) ? 0.0 : 1.0;
     vec3 direct = alb * u_sun * (ndl * vis / PI);
+    // A vertical face sees mostly the bright horizon, not the zenith: flat ambient for bounce off,
+    // and the stand-in for a vertex the per-vertex tracer has not reached yet.
+    vec3 ambient = toLinear(skyCol(normalize(vec3(0.0, 0.35, 0.4)))) * u_sky_gain;
     vec3 bounce;
-    // A vertical face sees mostly the bright horizon, not the zenith: flat ambient for bounce off.
-    if (u_bounce == 0 || u_trace_mode != 0) bounce = toLinear(skyCol(normalize(vec3(0.0, 0.35, 0.4)))) * u_sky_gain;
+    if (u_bounce == 0 || u_trace_mode != 0) bounce = ambient;
+#ifdef LIT_VERTEX_GI
+    // Work list item 1: no per-pixel ray at all. The rasteriser interpolated the traced light of
+    // the three face corners; v_gi_ok fades in the ambient along the sweep's moving edge.
+    else bounce = mix(ambient, v_gi, clamp(v_gi_ok, 0.0, 1.0));
+#else
     else if (LIT_MODE == 2) bounce = halfIndirect(dist);
 #ifdef LIT_PATH
     else bounce = pathIndirect(v_wp, n, eps);
 #else
     else bounce = indirectLight(v_wp, n, eps);
 #endif
+#endif
     if (LIT_MODE == 1) {
 #ifdef LIT_AUX
         fragAux = vec4(n, dist);
 #endif
+#ifdef LIT_FACE
+        // One value per flat polygon, so the filter can blur across a quad's diagonal and stop
+        // at the face boundary. Written for the visible fragment only, like the normal plane.
+        fragFace = vec4(v_face, 0.0, 0.0, 0.0);
+#endif
         fragColor = vec4(bounce, dist); return;
     }
+#ifdef LIT_LIGHTS
+    // The primary's own lights, only on the passes that reach the screen: the half pass returned
+    // above, so no bounce texel pays for them. Emission is the face's albedo times the vertex
+    // alpha the generator stamped on it, so a pane and a lamp head glow by themselves.
+    //
+    // The bounce does not sample the grid. Tracing the four lights again at every bounce hit cost
+    // 4.6 ms (1.45 -> 6.04 over the baseline) for a 0.005 RMSE change: the bounce hits are spread
+    // over the whole town, so their shadow rays miss the node and triangle texture caches that the
+    // primary's coherent rays hit. The lamps light the surfaces the camera sees; the indirect term
+    // keeps the moon and the dusk sky.
+#ifdef LIT_RIS
+    direct += risLight(v_wp, n, eps);
+#else
+    direct += lightGrid(v_wp, n, eps);
+#endif
+    direct += toLinear(v_col.rgb) * (v_col.a * u_light_emit);
+#endif
 
-    vec3 c = pow(aces((direct + alb * bounce) * u_exposure), vec3(1.0 / 2.2));
+    vec3 lit = direct + alb * bounce;
+#ifdef LIT_REFLECT
+    // Work list item 8: blend the mirror in by the face's own factor. The emissive term is taken out
+    // of the blend and added back, so a lit window still glows through its own reflection.
+    if (v_refl > 0.0) {
+        vec3 keep = vec3(0.0);
+#ifdef LIT_LIGHTS
+        keep = toLinear(v_col.rgb) * (v_col.a * u_light_emit);
+#endif
+        lit = mix(lit - keep, reflectionRadiance(v_wp, n, eps), clamp(v_refl, 0.0, 1.0)) + keep;
+    }
+#endif
+    vec3 c = pow(aces(lit * u_exposure), vec3(1.0 / 2.2));
     float fog = 0.82 * (1.0 - exp(-dist * 0.0085));
     vec3 hz = skyCol(normalize(vec3(v_wp.x - viewPos.x, 0.0, v_wp.z - viewPos.z)));
     fragColor = vec4(mix(c, hz, fog), 1.0);

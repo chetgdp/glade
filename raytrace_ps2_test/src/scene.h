@@ -180,7 +180,7 @@ typedef struct Lighting {
     int ray_step;           // index into DEFAULT_BOUNCE_RAYS; the R key cycles it
     int bounce;             // 1 traced bounce, 0 flat sky ambient; the B key flips it
     int bounce_div;         // bounce target is the framebuffer divided by this: 1 full, 2 half, 4 quarter; the H key cycles it
-    int blur_mode;          // bounce filter: 0 off, 1 distance blur, 2 a-trous denoise; the N key cycles it
+    int blur_mode;          // bounce filter: 0 off, 1 distance blur, 2 a-trous, 3 SVGF, 4 a-trous with the face stop; the N key cycles it
     int blur_radius_px;     // [chosen] distance blur: screen pixels each side, divided by bounce_div into bounce texels
     int atrous_passes;      // a-trous passes: step sizes 1, 2, 4, ... in bounce texels
     float atrous_sigma_n;   // a-trous normal edge stop, exponent on dot(centre, tap) normal
@@ -190,6 +190,67 @@ typedef struct Lighting {
     int bounce_shadow_stride; // [chosen] 1 in this many bounce hits traces its sun shadow ray; 1 = all
     int path_trace;         // 1 replaces the one-bounce estimate with a multi-bounce path trace; the P key flips it
     int path_max_bounces;   // path trace: cosine continuations after the first bounce, NEE at every hit
+    // Work list item 3: many small lights. The generator records every emissive face it already
+    // emits (lamp heads, windows) as one point light, a grid over the town stores the nearest few
+    // per cell, and the shading pass samples each with a shadow ray. The toggle also swaps in a
+    // dim, cool sun and a dark sky, because lamps and windows only read after dusk. All of it is
+    // read only while the toggle is on, so the day image keeps its exact shaders.
+    int lights;             // 1 = light grid + dusk sun; the L key flips it
+    float light_gain;       // [chosen] linear multiplier on the grid's irradiance
+    float light_emit;       // [chosen] an emissive face's albedo times this is its emitted radiance
+    float light_cell;       // [chosen] light grid cell size, m
+    float lamp_intensity;   // [chosen] a lamp head's emitted radiance * head area
+    float window_radiance;  // [chosen] linear radiance per m^2 of window, times the window area
+    Vector3 night_sun;      // [chosen] linear radiance of the dim cool light that replaces the day sun
+    float night_sky_gain;   // [chosen] share of the night sky that reaches a surface
+    // Work list item 4: soft sun shadow. The sun is a disk of finite angular size, so every shadow
+    // ray aims at its own random point on it and a silhouette's step becomes a penumbra. Only the
+    // shadow-ray direction changes, so it composes with every other mode; the O key flips it.
+    int soft_sun;           // 1 = shadow rays sample the sun's disk, 0 = the hard centre ray
+    float sun_radius_deg;   // angular radius of the sun's disk, degrees
+    // Work list item 5: full-frame TAA. The camera is jittered by a Halton sample each frame and
+    // the whole frame is reprojected through the previous view-projection, so edges are
+    // anti-aliased and the 1-sample soft shadow and the bounce noise average out. The history is
+    // clamped to the current 3x3 neighbourhood, so a moving camera cannot smear it. The X key flips it.
+    int taa;                // 1 = accumulate the jittered frame, 0 = the instant frame
+    int taa_history_max;    // cap on the accumulated frames; also the floor on the new sample's weight
+    float taa_depth_tol;    // reprojection is valid while the previous view distance agrees within this fraction
+    // Work list item 7: bounce ray length cap. A bounce ray that finds no surface within this
+    // distance is a miss, so it returns sky instead of the far town; the cap also bounds the
+    // nearest-hit walk, which is where the frame time is. Fog hides most of what it drops. The C
+    // key flips it and the value only lives in default.h.
+    int ray_cap;            // 1 = bounce rays stop at bounce_ray_max, 0 = uncapped
+    float bounce_ray_max;   // [chosen] metres a bounce ray or path segment may travel before it counts as a miss
+    // Work list item 8: reflections. One mirror ray per pixel on the materials generate.c marks as
+    // reflective, blended over the shaded surface by that face's own factor. The factor travels in a
+    // per-corner map the world vertex shader reads, so no other program gains a vertex stream, and
+    // the mirror programs are compiled on the first toggle, so the off path keeps its exact shaders.
+    int reflections;        // 1 = trace the mirror ray on reflective faces, 0 = the plain shading
+    float refl_ground;      // [chosen] the wet street: a sheen over every ground cell
+    float refl_window;      // [chosen] a glass pane, still lit by its own emission underneath
+    float refl_metal;       // [chosen] lamp heads, car bodies, barrels
+    float refl_water;       // [chosen] the fountain basin's water disc
+    // Work list item 9: importance sampling of the item-3 lights, then ReSTIR spatial and temporal
+    // reuse. Every light is a candidate instead of only the four nearest to the town cell, and the
+    // screen pass traces one shadow ray for the reservoir's winning light instead of four rays for
+    // the cell's four. Mode 0 keeps the grid untouched, so the L toggle's own image and cost do not
+    // move; the Y key cycles the modes.
+    int light_sampling;     // 0 grid 4, 1 RIS over the cell's 8, 2 + spatial reuse, 3 + temporal reuse
+    int light_ris_candidates; // [chosen] candidate lights a half-res reservoir draws each frame
+    float light_ris_history;  // [chosen] cap on the samples a temporal reservoir may accumulate
+    // Work list item 10: moving cars. Each is a separate object-space mesh with its own BVH; a
+    // per-frame top-level BVH over the instances lets every shadow and bounce ray meet them, and
+    // a rasterised motion-vector pass lets TAA and SVGF reproject a moving car through its own
+    // previous transform instead of leaving a trail. Off, no car is drawn, no ray walks them and
+    // the world programs are the byte-identical static ones.
+    int cars;               // 1 = the cars drive and are traced; the Q key flips it
+    float car_speed;        // [chosen] m/s along the street
+    // Per-vertex GI (work list item 1): one bounce estimate per welded mesh vertex in a texture,
+    // interpolated across the face by the world vertex shader. The V key flips it; it replaces the
+    // per-pixel bounce of every pass, so H (bounce res) and N (bounce filter) do nothing while on.
+    int vgi;                // 1 traced per-vertex light, 0 the per-pixel bounce
+    int vgi_samples;        // rays per mesh vertex, one per pass over the mesh
+    int vgi_budget;         // mesh vertices traced per frame, so one frame stays bounded
     // SVGF temporal accumulation: per-pixel exponential history weight and its rejection rules.
     float svgf_alpha_min;   // [chosen] floor on the new sample's weight, so the history forgets in ~1/alpha frames
     float svgf_history_max; // [chosen] cap on the accumulated sample count, in frames
@@ -236,47 +297,246 @@ enum TraceMode { TRACE_BVH, TRACE_BRUTE, TRACE_OFF };
 #define HIST_UNIT 8             // previous accumulated bounce colour, sampled by the temporal pass
 #define MOMENT_UNIT 9           // previous luminance moments, sampled by the temporal pass
 #define PRAUX_UNIT 10           // previous normal + view distance, for reprojection rejection
+#define VGI_UNIT 11             // per-vertex bounce light, sampled by the world vertex shader
+#define VGI_MAP_UNIT 12         // corner-to-vertex map, sampled by the same vertex shader
+#define VGI_RAW_UNIT 13         // vertex-to-corner map, sampled by the per-vertex tracer
+#define FACE_UNIT 14            // face id plane of the half-resolution bounce, sampled by the face-aware filter
+#define FACE_MAP_UNIT 15        // corner-to-face map, sampled by the face pass's vertex shader
+// Work list item 8: the per-corner reflection factor, read by the screen pass's vertex shader. That
+// pass runs after the half target's filters, and the face-aware filter is the only program that
+// samples FACE_UNIT, so the map borrows that slot and is bound just before the screen pass draws.
+#define REFL_MAP_UNIT FACE_UNIT
+// Work list item 3 reuses the two units the other passes leave alone: WebGL2 guarantees only 16
+// texture units, and no single program samples a light grid, an a-trous aux plane and a variance
+// texture at once. main.c rebinds the lights after the filter chain for the same reason.
+#define LIGHT_GRID_UNIT 8       // light indices, one texel per grid cell
+#define LIGHT_DATA_UNIT 9       // light records, two texels per light
+// Work list item 9: the reservoir chain runs between the bounce filters and the screen pass, on
+// targets it owns, and the screen pass reads its result afterwards. The chain's units are free at
+// that point (no filter pass is in flight) and the result borrows the per-vertex vertex-light slot,
+// which only a V sweep uses and a V sweep and the reservoir chain never run in the same mode. It
+// must NOT borrow OBJ_GEO_UNIT (the per-vertex tracer's other slot): work list item 10 binds the
+// cars' packed tree there for every object-aware pass, and that bind used to land between the
+// chain and the screen and turn the reservoir fetch into object-node fetches (a black frame with
+// Q and Y both on).
+#define RIS_AUX_UNIT AUX_UNIT   // this frame's half-res normal + view distance plane
+#define RIS_SRC_UNIT VAR_UNIT   // the previous stage of the chain, sampled read-only
+#define RIS_HIST_UNIT PRAUX_UNIT // last frame's reservoir, for the temporal merge
+#define RIS_RES_UNIT VGI_UNIT   // the reservoir the screen pass reads
+// Work list item 10's follow-up: the object-aware candidate stage needs the top-level tree on a
+// unit of its own, because it already reads the aux plane on RIS_AUX_UNIT and the world tree holds
+// NODE_UNIT/TRI_UNIT. This slot's other user is the filter chain, which has finished by then, and
+// the world pass rebinds it (the reflection map) before anything draws against it.
+#define RIS_OBJ_DYN_UNIT FACE_UNIT
+// Work list item 5: the TAA resolve runs after every world pass in the frame and each of these
+// units is rebound by the pass that samples it before that pass draws, so it borrows existing
+// slots instead of asking WebGL2 for a 17th unit. Unit 0 is left alone: the resolve's own draw
+// binds its colour target there through raylib.
+#define TAA_CUR_UNIT HALF_UNIT  // this frame's composite
+#define TAA_DEPTH_UNIT AUX_UNIT // this frame's depth texture
+#define TAA_HIST_UNIT PRAUX_UNIT // previous accumulated colour, a = view distance
+#define TAA_LEN_UNIT NOISE_UNIT  // previous accumulated frame count
+// Halton camera jitter positions. Eight steps of the (2,3) sequence cover the pixel with a
+// low-discrepancy pattern; the history keeps averaging past it with the per-frame noise seeds.
+#define TAA_JITTER_STEPS 8
 
 // Lit program per pass, the value of LIT_MODE inside lit.fs.
 // LIT_HALF_AUX is LIT_HALF plus a second fragment output: the a-trous filter's normal plane.
-enum LitPass { LIT_INLINE, LIT_HALF, LIT_HALF_AUX, LIT_COMPOSITE };
+// LIT_HALF_AUX_FACE also writes the face id plane (work list item 2) through lit_face.vs.
+enum LitPass { LIT_INLINE, LIT_HALF, LIT_HALF_AUX, LIT_COMPOSITE, LIT_HALF_AUX_FACE };
+
+// Uniform locations of one lit program. Out of Gpu so the per-vertex GI state can hold one.
+struct Lit {
+    Shader sh;
+    int view_loc, trace_mode_loc, tri_count_loc, bounce_loc, nrays_loc, stride_loc, full_loc, blue_loc;
+    int frame_loc;          // u_frame, nonzero only while SVGF is accumulating
+    int path_bounces_loc;   // -1 in the one-bounce programs, which compile the uniform out
+    int vgi_loc, vgi_map_loc, vgi_base_loc;   // per-vertex GI light, corner map, chunk base
+    int face_base_loc;                        // u_face_base: this chunk's first corner, for the face map
+    int vgi_ready_loc;                        // 0 while the light texture is missing
+    int light_grid_loc, light_data_loc;       // light grid cell indices and the light records
+    int light_origin_loc, light_cell_loc, light_dim_loc;   // the grid's cell space
+    int sun_tan_loc;                          // u_sun_tan: tan of the sun's angular radius, 0 = point sun
+    int ray_max_loc;                          // u_ray_max: bounce ray distance cap, 0 = uncapped
+    // Work list item 10: -1 in every program compiled without LIT_OBJECTS.
+    int obj_geo_loc, obj_dyn_loc, obj_count_loc, obj_tri_base_loc;
+};
+
+// Per-vertex bounce light (work list item 1). The scene is static and the bounce is view
+// independent, so the tracer runs once per scene: every frame traces one budget slice of welded
+// mesh vertices until each vertex holds vgi_samples samples, then the sweep stops for good.
+typedef struct VgiAccum {
+    RenderTexture2D accum;  // RGBA16F, DATA_TEX_W wide: rgb radiance sum, a = samples taken
+    Texture2D map;          // R32F, one texel per mesh corner: the welded vertex slot it joins
+    Texture2D raw;          // R32F, one texel per welded slot: a mesh corner that owns it
+    int slots;              // welded vertex count
+    int rows;               // accum height, in DATA_TEX_W texels per row
+    int pass;               // samples taken so far, also the elevation stratum of the next one
+    int row;                // next row of the current pass
+    int ready;              // 1 once every vertex holds every sample
+    Shader trace;           // one bounce per slot, additively accumulated (vgi_accum.fs)
+    Shader trace_night;     // same source against the dusk sky (work list item 3)
+    int pass_loc, row0_loc, rows_loc, count_loc, samples_loc, raw_loc, tri_count_loc, trace_mode_loc;
+    int sun_loc, sky_loc;
+} VgiAccum;
+
+// Work list item 3: many small lights. One light per emissive face the generator emits, sampled by
+// the shading pass as a point: lamp heads and windows are small, and one visibility ray is exact
+// for a point, so no light is noisier than the others.
+#define LIGHT_GRID_K 4          // lights per grid cell, unrolled in lit.fs
+#define LIGHT_PROP_K 8          // work list item 9: lights per cell in the reservoir's proposal grid
+#define LIGHT_TEX_W 4096        // texels per row of the light data texture (DATA_TEX_W)
+
+typedef struct Light {
+    Vector3 pos;
+    Vector3 rgb;        // linear radiance * emitter area * the emitter's colour, so a big window reads brighter
+} Light;
+
+typedef struct LightGrid {
+    Light *items;       // heap: grown by generate.c as it records emissive faces
+    int count;          // lights recorded for this scene
+    int cap;
+    int lamps;          // lamp heads, for the HUD
+    int windows;        // window panes, for the HUD
+    Texture2D index;    // RGBA32F: one texel per cell, LIGHT_GRID_K indices into data, -1 = none
+    Texture2D data;     // RGBA32F: two texels per light, (pos, 0) (intensity rgb, 0)
+    // Work list item 9: the reservoir's proposal grid. The same town cells as the shading grid,
+    // but the eight nearest lights to a cell instead of four, so a light past the fourth still has
+    // a way into the estimate. Two RGBA32F texels a cell, four lanes each; the shading grid above
+    // stays at four and is not touched.
+    Texture2D prop;
+    int w, h;           // index texture size, one texel per grid cell
+    float origin_x;     // world xz of cell (0, 0)
+    float origin_z;
+    float cell;         // cell size, m
+    int uniforms_dirty; // set by light_build so light_bind publishes the grid constants once
+} LightGrid;
+
+// An a-trous program and the uniform locations of its variant. face_loc is -1 in the plain one.
+typedef struct AtrousFilter {
+    Shader sh;
+    int aux_loc, var_loc, face_loc, step_loc, sigma_n_loc, sigma_z_loc, sigma_l_loc, use_var_loc, sigma_v_loc;
+} AtrousFilter;
+
+// Work list item 9: reservoir-based sampling of the item-3 lights. One RGBA32F texel per bounce
+// texel carries (light index, W, samples, view distance): the light the last stage chose, the
+// weight that turns its shading into the full sum over the lights, how many candidates it stands
+// for, and the surface distance the temporal test compares. Three passes build it at the bounce
+// target's resolution: candidates, 3x3 spatial reuse, then temporal reuse through the previous
+// frame's view-projection. The screen pass adds the winning light's contribution at full res with
+// one shadow ray. Mode 0 draws the grid program, so this whole chain is dead while it is off.
+typedef struct Ris {
+    Shader gen;         // draw candidate lights per bounce texel (ris_gen.fs)
+    Shader spatial;     // merge the 3x3 reservoirs (ris_spatial.fs)
+    Shader temporal;    // merge last frame's reprojected reservoir (ris_temporal.fs)
+    Shader gen_obj;     // the candidate stage with LIT_OBJECTS (work list item 10's follow-up)
+    struct RisLoc {
+        int aux, src, hist, data, prop, count, inv_vp, eye, prev_vp, prev_eye, has_hist, frame, m_max;
+        int origin, cell, dim;               // the town cell space of the proposal grid
+        int nodes, tris, trace_mode, tri_count;   // the candidate stage's shadow rays
+        int obj_geo, obj_dyn, obj_count, obj_tri_base;  // its object walk (LIT_OBJECTS only, else -1)
+    } loc[3];                   // one per stage: uniform locations are per-program
+    struct RisLoc loc_obj;      // the object-aware candidate stage's locations
+    RenderTexture2D gen_tex;
+    RenderTexture2D spatial_tex;
+    RenderTexture2D hist[2];    // previous frames, ping-pong: the pass never samples its own target
+    Texture2D result;           // the stage this frame's screen pass samples
+    int hist_index;
+    int hist_valid;             // clear after a reset, so temporal reuse starts from this frame
+    int frame;                  // per-frame seed; advances only while temporal reuse is on
+    int ready;                  // 1 once the RIS screen programs exist
+    int ran;                    // 1 while the screen programs must be the RIS variants
+    Matrix prev_vp;             // previous frame's jittered view-projection, for the reprojection
+    Vector3 prev_eye;
+} Ris;
 
 typedef struct Gpu {
     Model sky;              // cube, 900
     Shader sh_sky;
     int view_loc_sky;
     Shader sh_depth;        // world depth prepass: lit.vs with an empty fragment body
+    Shader sh_depth_face;   // same prepass with lit_face.vs, so the face pass's EQUAL depth matches exactly
+    int depth_face_base_loc;
+    // Work list item 8: the per-vertex GI pass needed its own prepass too. Its vertex shader gained a
+    // fetch, and one extra fetch is enough to move gl_Position by an ulp on Metal, which fails the
+    // EQUAL depth test in horizontal stripes (work list item 2 found the same trap for the face pass).
+    Shader sh_depth_vgi_refl;
+    int depth_vgi_refl_base_loc;
     // The world: traced sun shadow, traced bounce, sky. One program per pass (LIT_INLINE,
     // LIT_HALF, LIT_HALF_AUX, LIT_COMPOSITE), each compiled with only its own path so the
     // half-res bounce does not carry the composite's registers and the composite does not
     // carry the trace loop's. LIT_HALF_AUX only exists for the a-trous denoiser's normal plane.
-    struct Lit {
-        Shader sh;
-        int view_loc, trace_mode_loc, tri_count_loc, bounce_loc, nrays_loc, stride_loc, full_loc, blue_loc;
-        int frame_loc;          // u_frame, nonzero only while SVGF is accumulating
-        int path_bounces_loc;   // -1 in the one-bounce programs, which compile the uniform out
-    } lit[4];
+    struct Lit lit[4];
     // One-bounce programs above, multi-bounce path programs below. Keeping both compiled means the
     // P-off shaders are the exact ones from before, so their cost and image do not move.
     struct Lit lit_path[4];
+    // Work list item 1: the inline pass with the per-vertex bounce instead of the per-pixel one.
+    struct Lit lit_vgi;
+    VgiAccum vgi;
+    // Work list item 2: the half-res pass that also writes the face id plane, in one-bounce and
+    // path forms. Only the face-aware filter selects them, so the other programs never see the
+    // extra attribute or the third attachment.
+    struct Lit lit_face;
+    struct Lit lit_path_face;
+    // Work list item 3: every world program above compiled a second time against the dusk sky and
+    // the light grid (shaders/night.fs swaps skyCol at compile time, and u_sun is a constant per
+    // program). A second compile keeps every day program byte for byte the one it was.
+    struct Lit lit_night[4];
+    struct Lit lit_path_night[4];
+    struct Lit lit_vgi_night;
+    struct Lit lit_face_night;
+    struct Lit lit_path_face_night;
+    // Work list item 8: the screen passes with the mirror ray, one per pass the screen can be drawn
+    // with (composite, inline, per-vertex inline) in day and dusk form. They are compiled on the
+    // first M toggle, so a page that never asks for reflections never pays for them, and the
+    // programs the off path draws are byte for byte the ones it drew before.
+    struct Lit lit_refl;
+    struct Lit lit_inline_refl;
+    struct Lit lit_vgi_refl;
+    struct Lit lit_refl_night;
+    struct Lit lit_inline_refl_night;
+    struct Lit lit_vgi_refl_night;
+    // Work list item 10's follow-up: the same six programs with LIT_OBJECTS, so a mirror ray finds
+    // the cars while Q is on. Compiled only while both toggles ask for them, on top of the six
+    // above, which stay the byte-for-byte programs the M-only path draws.
+    struct Lit lit_refl_obj;
+    struct Lit lit_inline_refl_obj;
+    struct Lit lit_vgi_refl_obj;
+    struct Lit lit_refl_night_obj;
+    struct Lit lit_inline_refl_night_obj;
+    struct Lit lit_vgi_refl_night_obj;
+    int refl_obj_ready;     // 1 once the six object-aware mirror programs exist
+    Texture2D refl_map;     // R32F, one texel per mesh corner: its flat face's reflection factor
+    int refl_ready;         // 1 once the six programs above exist
+    Shader sh_sky_night;
+    int view_loc_sky_night;
+    LightGrid light_grid;
+    // Work list item 9: the RIS reservoir chain and the two dusk screen programs it feeds. The
+    // programs compile on the first Y press that asks for a sampling mode, so a page that never
+    // does keeps its exact startup compile and its exact grid image.
+    Ris ris;
+    struct Lit lit_ris;         // composite pass reading the reservoir
+    struct Lit lit_refl_ris;    // the same with the work list item 8 mirror ray
+    // Work list item 10's follow-up: both screen programs with LIT_OBJECTS, so the winning light's
+    // shadow ray and the mirror ray meet the cars. The chain's candidate stage gets its own
+    // LIT_OBJECTS program too (Ris.gen_obj), so the reservoir weighs car visibility consistently.
+    struct Lit lit_ris_obj;
+    struct Lit lit_refl_ris_obj;
+    int ris_obj_ready;          // 1 once the three object-aware programs exist
+    Texture2D face_map;     // R32F, one texel per mesh corner: its flat face id (work list item 2)
     Texture2D blue;         // R8 BLUE_NOISE_SIZE square, built by noise.c
     Texture2D blue2;        // RGBA8: two 16-bit rank maps packed low byte / high byte, for the 2D jitter
     RenderTexture2D half;   // RGBA16F: rgb bounce light, a = view distance for the edge-aware upsample
     Texture2D half_aux;     // RGBA16F second attachment of half: rgb normal, a view distance (0 = no geometry)
+    Texture2D half_face;    // R32F third attachment of half: the flat face id, exact below 2^24
+    int half_face_attached; // 1 while the face plane is attached to the half framebuffer
     RenderTexture2D half_tmp; // a-trous / blur scratch, never the filter destination back into half
     RenderTexture2D half_alt; // second a-trous scratch, so no pass samples its own target
     Shader sh_blur;
     int blur_dir_loc;
     int blur_radius_loc;
-    Shader sh_atrous;
-    int atrous_aux_loc;
-    int atrous_var_loc;
-    int atrous_step_loc;
-    int atrous_sigma_n_loc;
-    int atrous_sigma_z_loc;
-    int atrous_sigma_l_loc;
-    int atrous_use_var_loc;
-    int atrous_sigma_v_loc;
+    AtrousFilter atrous;      // plain a-trous: the exact program of the other filter modes
+    AtrousFilter atrous_face; // same source with ATROUS_FACE: rejects taps on another flat face
     // SVGF: temporal pass plus the variance-guided a-trous variant. The history and its
     // luminance moments ping-pong, so the pass that writes a frame never samples it.
     Shader sh_temporal;
@@ -284,6 +544,7 @@ typedef struct Gpu {
         int cur_loc, aux_loc, prev_aux_loc, hist_loc, moments_loc;
         int inv_vp_loc, prev_vp_loc, eye_loc, prev_eye_loc;
         int has_history_loc, alpha_loc, hist_max_loc, reject_loc, reset_loc, moment_loc, var_floor_loc, depth_loc, normal_loc;
+        int cars_loc, car_count_loc;   // work list item 10: the instance records the resolve reads
     } temporal;
     RenderTexture2D hist[2];   // rgb accumulated bounce, a = view distance; attachment 1 = moments
     Texture2D moments[2];      // RGBA32F: mean luma, mean square, variance, history length
@@ -294,6 +555,35 @@ typedef struct Gpu {
     Matrix prev_vp;            // previous frame view-projection, for reprojection
     Vector3 prev_eye;
     Shader sh_copy;
+    // Work list item 5: full-frame TAA. taa_cur is the frame the world pass renders into while the
+    // toggle is on; its depth is a texture, so the resolve can unproject each pixel instead of
+    // carrying a distance plane through every world program. Two history slots ping-pong: colour
+    // with the view distance in alpha, and the accumulated frame count in a second attachment.
+    RenderTexture2D taa_cur;   // RGBA16F colour + sampleable depth texture, full res
+    RenderTexture2D taa_hist[2];
+    Texture2D taa_len[2];      // R32F attachment 1 of each history slot: accumulated frame count
+    int taa_index;             // history slot holding the latest resolved frame
+    int taa_valid;             // clear after a reset, so the next resolve starts from the current sample
+    int taa_frame;             // steps the Halton jitter and, through u_frame, every per-pixel noise seed
+    Matrix taa_prev_vp;        // previous frame's jittered view-projection
+    Vector3 taa_prev_eye;
+    Shader sh_taa;             // resolve: reproject, clamp to the current 3x3, blend
+    Shader sh_taa_blit;        // resolved frame to the screen, alpha forced opaque
+    // Work list item 10: the whole world set compiled with LIT_OBJECTS, so its shadow and bounce
+    // rays also walk the cars. Compiled on the first Q press; the static programs stay untouched.
+    int obj_ready;
+    struct Lit lit_obj[4];
+    struct Lit lit_path_obj[4];
+    struct Lit lit_night_obj[4];
+    struct Lit lit_path_night_obj[4];
+    struct Lit lit_face_obj, lit_path_face_obj;
+    struct Lit lit_face_night_obj, lit_path_face_night_obj;
+    struct Lit lit_vgi_obj, lit_vgi_night_obj;
+    struct TaaLoc {
+        int cur_loc, depth_loc, hist_loc, len_loc, inv_vp_loc, prev_vp_loc;
+        int eye_loc, prev_eye_loc, has_history_loc, history_max_loc, depth_tol_loc;
+        int cars_loc, car_count_loc;   // work list item 10: the instance records the resolve reads
+    } taa;
 } Gpu;
 
 // Axis-aligned box standing on the ground: center.y == size.y / 2.
@@ -314,10 +604,12 @@ typedef struct Buildings {
     float player_radius;    // sphere around the eye; keeps the 0.1 near plane out of walls
 } Buildings;
 
-// One render triangle; the colour is the flat albedo of the face.
+// One render triangle; the colour is the flat albedo of the face. face is the id of the flat
+// polygon it belongs to: both triangles of a quad carry the same id, and a crease gets two.
 typedef struct Tri {
     Vector3 a, b, c;
     Color col;
+    int face;
 } Tri;
 
 #define MAX_TRIANGLES 200000
@@ -328,6 +620,8 @@ typedef struct Tri {
 typedef struct World {
     Tri *tris;              // heap, MAX_TRIANGLES entries, filled once by generate.c
     int tri_count;
+    int face_count;         // flat faces: a quad counts once here, its two triangles in tri_count
+    float *face_refl;       // heap, one per flat face: the share of its shading that is the mirror ray
     Model models[(MAX_TRIANGLES + MESH_CHUNK_TRIS - 1) / MESH_CHUNK_TRIS];
     int model_count;
 } World;
@@ -366,6 +660,64 @@ typedef struct Bvh {
     Texture2D node_tex;     // RGBA32F, 4 texels per inner node: both child boxes (bvh_upload)
     Texture2D tri_tex;      // RGBA32F, 3 texels per triangle in leaf order: v0, v1 - v0, v2 - v0
 } Bvh;
+
+// Work list item 10: moving cars. Each car is its own object-space mesh with its own small BVH;
+// a top-level BVH over the instance boxes is rebuilt every frame, so the tracer walks two levels:
+// the instance tree in world space, then the car's tree with the ray taken into object space.
+// Traced hits carry the instance, so the router can shade the hit with its own albedo and normal.
+// Motion vectors come from a second raster of the cars with their previous transform; TAA and SVGF
+// reproject moving pixels through them. Toggle off draws none of it and leaves every program the
+// static scene selects untouched.
+#define MAX_CARS 7   // the packed dynamic texture holds 7 nine-texel records plus the top-level tree
+#define MAX_CAR_TRIS 1024
+// The dynamic object texture: instance records from texel 0, the top-level nodes from
+// CAR_TLAS_BASE. It is small and rewritten every frame, so it has its own 64-texel row stride
+// instead of the 4096 of the static data textures.
+#define CAR_DYN_W 64
+#define CAR_TLAS_BASE 64
+#define CAR_INST_TEXELS 9   // box lo/root, box hi, inverse rows, previous model rows
+// Static object data (nodes then triangles, one 4096-texel row layout so trace.fs's fetch works)
+// goes on the slot the per-vertex tracer and the reservoir result otherwise use; neither runs in
+// the same pass as an object-aware program.
+#define OBJ_GEO_UNIT VGI_RAW_UNIT   // packed object nodes + object triangles
+#define OBJ_DYN_UNIT AUX_UNIT       // instance records + top-level nodes, rewritten every frame
+// The motion vectors are read by the TAA resolve and the SVGF temporal pass, both of which run
+// after every world pass and bind their own units then.
+#define MV_UNIT VGI_MAP_UNIT
+
+typedef struct Car {
+    Tri *tris;              // object-space mesh, a slice of Cars.tris
+    int tri_first;          // first triangle of the slice
+    int tri_count;
+    int face_base;          // first flat face id of this car, continuing the world's ids
+    Bvh bvh;                // object-space tree; order indices are local to the slice
+    Model mesh;             // raylib mesh, object space, one draw per pass
+    Matrix xf, prev_xf, inv_xf;   // current, previous and world-to-object transforms
+    int root_entry;         // this car's root entry in the packed object-node texture
+    Vector3 local_lo, local_hi;   // object-space bounds, from its triangles
+    Vector3 lo, hi;         // world AABB this frame
+    int axis;               // 0 drives along x at fixed z, 1 along z at fixed x
+    float dir;              // +1 or -1 along the axis
+    float street;           // the fixed coordinate
+    float phase;            // metres along the street at clock 0
+    float speed;            // m/s
+} Car;
+
+typedef struct Cars {
+    Car items[MAX_CARS];
+    int count;
+    Tri *tris;              // heap, MAX_CAR_TRIS: every car's object-space triangles, packed
+    int tri_total;
+    int tri_base;           // texel offset of the triangle data inside the geo texture
+    Texture2D geo;          // RGBA32F: object nodes then object triangles
+    Texture2D dyn;          // RGBA32F: instance records then top-level nodes
+    BvhNode tlas[2 * MAX_CARS];   // the per-frame top-level tree over the instances
+    int tlas_nodes;
+    float clock;            // seconds of driving while the toggle is on
+    int prev_valid;         // 1 once prev_xf holds the previous frame's transform
+    int geo_ready;          // 1 once the static object texture and the BVHs exist
+} Cars;
+
 
 typedef struct Trace {
     enum TraceMode mode;    // T cycles BVH, brute force, off
@@ -421,6 +773,7 @@ typedef struct Scene {
     Lighting light;
     Perf perf;
     Gpu gpu;
+    Cars cars;              // work list item 10: the moving object state and its GPU data
 } Scene;
 
 #endif // SCENE_H

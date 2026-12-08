@@ -47,6 +47,16 @@ EM_JS(float, gpu_timer_poll, (void), {
 EM_JS(int, page_flag_novsync, (void), {
   return new URLSearchParams(location.search).has("novsync") ? 1 : 0;
 });
+// Measurement only (temporary): one entry per frame so a WebDriver script can average GPU time
+// over an exact wall-clock window instead of reading the HUD at one instant.
+EM_JS(void, perf_log_frame, (float g, float ft), {
+  var L = globalThis["__frameLog"] || (globalThis["__frameLog"] = []);
+  L.push([performance.now(), g, ft]);
+  if (L.length > 6000) L.splice(0, L.length - 6000);
+});
+EM_JS(void, perf_publish, (float g, float a, float f, float w), {
+  globalThis["__perf"] = { gpu: g, avg: a, fps: f, worst: w };
+});
 
 void perf_init(Perf *p) {
   p->gpu_ok = gpu_timer_init();
@@ -87,6 +97,7 @@ static void perf_summarize(Perf *p) {
     if (g >= 0.0f) { gsum += g; gn++; }
   }
   p->gpu_avg_ms = gn ? gsum / gn : -1.0f;
+  perf_publish(p->gpu_avg_ms, p->avg_ms, p->fps, p->worst_ms);
 }
 
 // GetFrameTime on the web is the interval between animation frames, so it includes the
@@ -95,6 +106,7 @@ void perf_frame(Perf *p) {
   float g = gpu_timer_poll();
   p->ms[p->next] = GetFrameTime() * 1000.0f;
   p->gpu[p->next] = g;
+  perf_log_frame(g, p->ms[p->next]);
   p->next = (p->next + 1) % PERF_FRAMES;
   if (p->count < PERF_FRAMES) p->count++;
   double now = GetTime();

@@ -59,7 +59,7 @@ static const Lighting DEFAULT_LIGHTING = {
     .ray_step = 0,              // [chosen] 1 ray per pixel
     .bounce = 1,
     .bounce_div = 1,            // [chosen] full res: the bounce target matches the framebuffer
-    .blur_mode = 2,             // [chosen] 0 off, 1 distance blur, 2 a-trous, 3 SVGF; the N key cycles it
+    .blur_mode = 2,             // [chosen] 0 off, 1 distance blur, 2 a-trous, 3 SVGF, 4 a-trous + face stop; the N key cycles it
     .blur_radius_px = 8,        // [chosen] hid the grain at 64 rays in raylib_3D_test (4 half-res texels)
     .atrous_passes = 5,         // [chosen] step sizes 1, 2, 4, 8, 16 half-res texels
     .atrous_sigma_n = 64.0f,    // [chosen] dots below ~0.9 reject; a crease keeps its edge
@@ -78,6 +78,59 @@ static const Lighting DEFAULT_LIGHTING = {
     .bounce_shadow_stride = 1,  // [chosen] 1 = every bounce hit traces its shadow ray (exact); K key cycles 1/2/4/8/16/32
     .path_trace = 0,            // [chosen] one-bounce estimate; the P key switches to the path trace
     .path_max_bounces = 3,      // [chosen] cosine continuations after the first bounce; 3 reads past a corner
+    // Work list item 7: bounce ray length cap. A bounce ray that finds nothing this close returns
+    // sky, and the nearest-hit walk stops here. 40 m is the smallest cap that leaves the spawn
+    // view's ground bounce bit-identical (only the fogged horizon band moves, 5.8 RMSE) while
+    // still cutting the half-res 16-ray walk by 0.9 ms; Wolfenstein's 20 m is faster but brightens
+    // the ground bounce (see the ledger). The C key flips it and the value lives only here.
+    .ray_cap = 0,               // [chosen] the uncapped bounce stays the default
+    .bounce_ray_max = 40.0f,    // [chosen] m
+    // Work list item 1: per-vertex GI. One sample per vertex per pass, so the noise falls as the
+    // sweep advances; the budget caps what a single frame pays.
+    .vgi = 0,                   // [chosen] per-pixel bounce stays the default; the V key switches to per-vertex
+    .vgi_samples = 16,          // [chosen] 16 rays per vertex reads smooth at the target view; the whole sweep costs ~0.7 s of frames once
+    .vgi_budget = 32768,        // [chosen] 8 rows a frame: one pass takes 7 frames at scene 4, and a frame grows by ~0.6 ms instead of a hitch
+    // Work list item 3: many small lights, recorded from the emissive faces the generator already
+    // emits. The toggle is the L key; its dusk sun only exists while it is on.
+    .lights = 0,                // [chosen] the day sun stays the default
+    .light_gain = 1.0f,         // [chosen] keeps the recorded intensities readable through ACES at the target exposure
+    .light_emit = 2.5f,         // [chosen] a full-strength emissive face saturates to white, as a bare bulb should
+    .light_cell = 6.0f,         // [chosen] a street lamp reaches ~8 m, so 6 m cells keep 4 lights covering the ground under them
+    .lamp_intensity = 24.0f,    // [chosen] a lamp head lights the ground below to ~0.7 linear, near the old sun's 0.45
+    .window_radiance = 1.2f,    // [chosen] per m^2, so a 4x3 m pane reads brighter than a lamp head and lights the street
+    .night_sun = { 0.30f, 0.38f, 0.62f },  // [chosen] a dim, cool moon: 4% of the day sun, blue so shadows read as night
+    .night_sky_gain = 1.0f,     // [chosen] the dusk sky is ~1/8 of the day's linear, and that much fill keeps shadowed faces readable
+    // Work list item 4: soft sun shadow. Each shadow ray aims at its own random point on the sun's
+    // disk instead of its centre, so an occluder's step spreads into a penumbra. The O key flips it.
+    .soft_sun = 0,              // [chosen] the hard shadow stays the default
+    .sun_radius_deg = 1.5f,     // [chosen] the real sun is 0.266 deg [doc] = ~10 cm of penumbra 10 m from the occluder; 1.5 deg gives ~0.5 m, which reads on screen
+    // Work list item 5: full-frame TAA. The camera is jittered by a Halton sample each frame, so
+    // every pixel becomes a multi-sample estimate, and the reprojected history averages the
+    // 1-sample soft shadow and the bounce noise as well. The X key flips it.
+    .taa = 0,                   // [chosen] the instant frame stays the default
+    .taa_history_max = 64,      // [chosen] 64 frames: 8 jitter positions and 64 noise seeds, then the 1/64 blend floor holds the image converged
+    .taa_depth_tol = 0.02f,     // [chosen] 2% of view distance, the band SVGF's reprojection test already uses
+    // Work list item 8: reflections. generate.c stamps one factor per flat face (a wet street cell,
+    // a glass pane, a metal prop) and the screen pass traces one mirror ray per pixel there, blending
+    // it over the shaded surface. A face at 0 traces nothing, so only the authored materials pay. The
+    // M key flips the whole thing and these factors live only here.
+    .reflections = 0,           // [chosen] the diffuse-only image stays the default
+    .refl_ground = 0.22f,       // [chosen] a wet street sheen: strong enough to read as water on the flagstones, weak enough to keep the ground's own colour
+    .refl_window = 0.35f,       // [chosen] glass reflects a third of what it shows and keeps its emission on top (night windows stay the brightest thing in frame)
+    .refl_metal = 0.65f,       // [chosen] painted metal: a lamp head and a car roof read as polished without becoming a perfect mirror
+    .refl_water = 0.75f,       // [chosen] the fountain basin is the one near-mirror in the plaza, and the demo of the item
+    // Work list item 9: importance sampling of those lights, then ReSTIR's spatial and temporal
+    // reuse. Mode 0 draws the item-3 grid's four shadow rays, so the L image and its cost stay
+    // exactly what they were; the Y key cycles the modes while L is on.
+    .light_sampling = 0,       // [chosen] the four nearest lights stay the default
+    .light_ris_candidates = 4, // [chosen] four draws, about one shadow ray a pixel at the half-res chain; 2 is 1.0-1.5 ms cheaper in a same-session A/B and visibly grainier
+    .light_ris_history = 20,   // [chosen] a temporal reservoir stops accumulating at 20 samples, so a stale history cannot pin the estimate
+    // Work list item 10: moving cars. Five object-space car meshes drive the town streets, each
+    // with its own BVH under a per-frame top-level BVH, so shadows and bounce meet them. TAA and
+    // SVGF reproject them through rasterised motion vectors. The Q key flips the whole thing; off,
+    // the static programs and the static image are exactly what they were.
+    .cars = 0,                 // [chosen] the empty street stays the default
+    .car_speed = 6.0f,         // [chosen] m/s: a car crosses the ~8 m street frontage in a second or so, and a capture a few seconds after the toggle shows it mid-block
 };
 
 // Bounce rays per pixel the R key steps through: the counts step 4 of the spec measures.
