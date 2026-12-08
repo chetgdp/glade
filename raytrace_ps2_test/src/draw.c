@@ -56,15 +56,17 @@ void draw_hud(const Scene *s) {
   }
 }
 
-// Largest fragment source: common + trace + the bigger body; each array carries one NUL.
+// Largest fragment source: common + defines + trace + the bigger body; each array carries one NUL.
 #define MAX_BODY (sizeof(lit_fs) > sizeof(sky_fs) ? sizeof(lit_fs) : sizeof(sky_fs))
-static char src_buf[sizeof(common_fs) + sizeof(trace_fs) + MAX_BODY];
+#define MAX_DEFS 32
+static char src_buf[sizeof(common_fs) + MAX_DEFS + sizeof(trace_fs) + MAX_BODY];
 
-// prefix (may be NULL) goes between common.fs and the body.
-static void mk(const char *prefix, const char *body, Shader *out) {
+// defs and prefix (either may be NULL) go, in that order, between common.fs and the body.
+static void mk(const char *defs, const char *prefix, const char *body, Shader *out) {
   char *buf = src_buf;
   size_t n = 0;
   for (const char *p = common_fs; *p; p++) buf[n++] = *p;
+  if (defs) for (const char *p = defs; *p; p++) buf[n++] = *p;
   if (prefix) for (const char *p = prefix; *p; p++) buf[n++] = *p;
   for (const char *p = body; *p; p++) buf[n++] = *p;
   buf[n] = 0;
@@ -147,45 +149,69 @@ void init_world_meshes(Scene *s) {
     }
     UploadMesh(&m, false);
     Model model = LoadModelFromMesh(m);
-    model.materials[0].shader = s->gpu.sh_lit;
+    model.materials[0].shader = s->gpu.lit[LIT_INLINE].sh;
     s->world.models[s->world.model_count++] = model;
   }
 }
 
-void draw_world(Scene *s, [[maybe_unused]] Camera3D cam) {
-  for (int i = 0; i < s->world.model_count; i++)
+static void draw_world_with(Scene *s, Shader sh) {
+  for (int i = 0; i < s->world.model_count; i++) {
+    s->world.models[i].materials[0].shader = sh;
     DrawModel(s->world.models[i], (Vector3){ 0, 0, 0 }, 1.0f, WHITE);
+  }
+}
+
+EM_JS(void, depth_equal, (int on), {
+  const gl = GLctx;
+  gl.depthFunc(on ? gl.EQUAL : gl.LEQUAL);
+  gl.depthMask(!on);
+});
+
+// Depth only first, then shading with EQUAL: each pixel runs the tracing shader once, for its
+// visible fragment, instead of once per overlapping fragment in draw order. Both passes share
+// lit.vs, so the depths match exactly and the visible fragment is the one LEQUAL would have kept.
+void draw_world(Scene *s, [[maybe_unused]] Camera3D cam, enum LitPass pass) {
+  rlColorMask(false, false, false, false);
+  draw_world_with(s, s->gpu.sh_depth);
+  rlColorMask(true, true, true, true);
+  depth_equal(1);
+  draw_world_with(s, s->gpu.lit[pass].sh);
+  depth_equal(0);
 }
 
 void init_shaders(Scene *s) {
-  mk(NULL, sky_fs, &s->gpu.sh_sky);
-  mk(trace_fs, lit_fs, &s->gpu.sh_lit);
+  mk(NULL, NULL, sky_fs, &s->gpu.sh_sky);
+  mk(NULL, NULL, "out vec4 fragColor;\nvoid main() { fragColor = vec4(0.0); }\n", &s->gpu.sh_depth);
   s->gpu.view_loc_sky = GetShaderLocation(s->gpu.sh_sky, "viewPos");
-  s->gpu.lit_view_loc = GetShaderLocation(s->gpu.sh_lit, "viewPos");
-  s->gpu.lit_trace_mode_loc = GetShaderLocation(s->gpu.sh_lit, "u_trace_mode");
-  s->gpu.lit_tri_count_loc = GetShaderLocation(s->gpu.sh_lit, "u_tri_count");
-  int nu = NODE_UNIT, tu = TRI_UNIT;
-  SetShaderValue(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_nodes"), &nu, SHADER_UNIFORM_SAMPLER2D);
-  SetShaderValue(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_tris"), &tu, SHADER_UNIFORM_SAMPLER2D);
-  SetShaderValue(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_sun"), &s->light.sun.x, SHADER_UNIFORM_VEC3);
-  SetShaderValue(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_sky_gain"), &s->light.sky_gain, SHADER_UNIFORM_FLOAT);
-  SetShaderValue(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_exposure"), &s->light.exposure, SHADER_UNIFORM_FLOAT);
-  s->gpu.lit_stride_loc = GetShaderLocation(s->gpu.sh_lit, "u_bounce_shadow_stride");
-  s->gpu.lit_bounce_loc = GetShaderLocation(s->gpu.sh_lit, "u_bounce");
-  s->gpu.lit_nrays_loc = GetShaderLocation(s->gpu.sh_lit, "u_nrays");
-  s->gpu.lit_mode_loc = GetShaderLocation(s->gpu.sh_lit, "u_mode");
-  s->gpu.lit_full_loc = GetShaderLocation(s->gpu.sh_lit, "u_full");
-  s->gpu.lit_blue_loc = GetShaderLocation(s->gpu.sh_lit, "u_blue_on");
-  int bu = BLUE_UNIT;
-  SetShaderValue(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_blue"), &bu, SHADER_UNIFORM_SAMPLER2D);
+  static const char *const defs[3] = { "#define LIT_MODE 0\n", "#define LIT_MODE 1\n", "#define LIT_MODE 2\n" };
+  int nu = NODE_UNIT, tu = TRI_UNIT, bu = BLUE_UNIT, hu = HALF_UNIT;
+  for (int p = 0; p < 3; p++) {
+    struct Lit *l = &s->gpu.lit[p];
+    mk(defs[p], trace_fs, lit_fs, &l->sh);
+    Shader sh = l->sh;
+    // A uniform a variant compiles out reads as -1, and setting -1 is a no-op.
+    l->view_loc = GetShaderLocation(sh, "viewPos");
+    l->trace_mode_loc = GetShaderLocation(sh, "u_trace_mode");
+    l->tri_count_loc = GetShaderLocation(sh, "u_tri_count");
+    l->stride_loc = GetShaderLocation(sh, "u_bounce_shadow_stride");
+    l->bounce_loc = GetShaderLocation(sh, "u_bounce");
+    l->nrays_loc = GetShaderLocation(sh, "u_nrays");
+    l->full_loc = GetShaderLocation(sh, "u_full");
+    l->blue_loc = GetShaderLocation(sh, "u_blue_on");
+    SetShaderValue(sh, GetShaderLocation(sh, "u_nodes"), &nu, SHADER_UNIFORM_SAMPLER2D);
+    SetShaderValue(sh, GetShaderLocation(sh, "u_tris"), &tu, SHADER_UNIFORM_SAMPLER2D);
+    SetShaderValue(sh, GetShaderLocation(sh, "u_sun"), &s->light.sun.x, SHADER_UNIFORM_VEC3);
+    SetShaderValue(sh, GetShaderLocation(sh, "u_sky_gain"), &s->light.sky_gain, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(sh, GetShaderLocation(sh, "u_exposure"), &s->light.exposure, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(sh, GetShaderLocation(sh, "u_blue"), &bu, SHADER_UNIFORM_SAMPLER2D);
+    SetShaderValue(sh, GetShaderLocation(sh, "u_half"), &hu, SHADER_UNIFORM_SAMPLER2D);
+  }
   static unsigned char blue[BLUE_NOISE_SIZE * BLUE_NOISE_SIZE];
   blue_noise_build(blue);
   s->gpu.blue = (Texture2D){ rlLoadTexture(blue, BLUE_NOISE_SIZE, BLUE_NOISE_SIZE, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, 1),
                              BLUE_NOISE_SIZE, BLUE_NOISE_SIZE, 1, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE };
   rlTextureParameters(s->gpu.blue.id, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_NEAREST);
   rlTextureParameters(s->gpu.blue.id, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_NEAREST);
-  int hu = HALF_UNIT;
-  SetShaderValue(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_half"), &hu, SHADER_UNIFORM_SAMPLER2D);
   s->gpu.sh_blur = LoadShaderFromMemory(lit_vs, blur_fs);
   s->gpu.blur_dir_loc = GetShaderLocation(s->gpu.sh_blur, "u_dir");
   s->gpu.blur_radius_loc = GetShaderLocation(s->gpu.sh_blur, "u_radius");
@@ -201,13 +227,16 @@ void bind_trace_data(Scene *s) {
   rlActiveTextureSlot(BLUE_UNIT);
   rlEnableTexture(s->gpu.blue.id);
   rlActiveTextureSlot(0);
-  SetShaderValue(s->gpu.sh_lit, s->gpu.lit_blue_loc, &s->light.blue_noise, SHADER_UNIFORM_INT);
   int mode = (int)s->trace.mode;
-  SetShaderValue(s->gpu.sh_lit, s->gpu.lit_trace_mode_loc, &mode, SHADER_UNIFORM_INT);
-  SetShaderValue(s->gpu.sh_lit, s->gpu.lit_tri_count_loc, &s->world.tri_count, SHADER_UNIFORM_INT);
-  SetShaderValue(s->gpu.sh_lit, s->gpu.lit_bounce_loc, &s->light.bounce, SHADER_UNIFORM_INT);
-  SetShaderValue(s->gpu.sh_lit, s->gpu.lit_nrays_loc, &DEFAULT_BOUNCE_RAYS[s->light.ray_step], SHADER_UNIFORM_INT);
-  SetShaderValue(s->gpu.sh_lit, s->gpu.lit_stride_loc, &s->light.bounce_shadow_stride, SHADER_UNIFORM_INT);
   float full[2] = { (float)GetRenderWidth(), (float)GetRenderHeight() };
-  SetShaderValue(s->gpu.sh_lit, s->gpu.lit_full_loc, full, SHADER_UNIFORM_VEC2);
+  for (int p = 0; p < 3; p++) {
+    const struct Lit *l = &s->gpu.lit[p];
+    SetShaderValue(l->sh, l->blue_loc, &s->light.blue_noise, SHADER_UNIFORM_INT);
+    SetShaderValue(l->sh, l->trace_mode_loc, &mode, SHADER_UNIFORM_INT);
+    SetShaderValue(l->sh, l->tri_count_loc, &s->world.tri_count, SHADER_UNIFORM_INT);
+    SetShaderValue(l->sh, l->bounce_loc, &s->light.bounce, SHADER_UNIFORM_INT);
+    SetShaderValue(l->sh, l->nrays_loc, &DEFAULT_BOUNCE_RAYS[s->light.ray_step], SHADER_UNIFORM_INT);
+    SetShaderValue(l->sh, l->stride_loc, &s->light.bounce_shadow_stride, SHADER_UNIFORM_INT);
+    SetShaderValue(l->sh, l->full_loc, full, SHADER_UNIFORM_VEC2);
+  }
 }

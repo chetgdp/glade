@@ -42,7 +42,7 @@ void draw_hud(const Scene *s);
 void init_shaders(Scene *s);
 void init_world_meshes(Scene *s);  // unloads any previous world models first
 void bind_trace_data(Scene *s);    // per frame: node/tri textures to their units, mode and count uniforms
-void draw_world(Scene *s, Camera3D cam);
+void draw_world(Scene *s, Camera3D cam, enum LitPass pass);
 
 // noise.c
 void blue_noise_build(unsigned char *out);  // BLUE_NOISE_SIZE^2 bytes, ranks scaled to 0-255

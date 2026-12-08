@@ -10,7 +10,7 @@ uniform float u_exposure;
 uniform int u_bounce;
 uniform int u_nrays;
 uniform int u_bounce_shadow_stride; // 1 in this many bounce hits traces its sun shadow ray
-uniform int u_mode;          // 0 bounce inline, 1 write bounce + distance to the half target, 2 read it back
+// LIT_MODE (defined by draw.c per program): 0 bounce inline, 1 write bounce + distance to the half target, 2 read it back
 uniform sampler2D u_half;    // the half-resolution bounce target, for mode 2
 uniform vec2 u_full;         // full framebuffer size in pixels
 uniform sampler2D u_blue;    // blue noise ranks, BLUE_NOISE_SIZE (64) square
@@ -98,14 +98,14 @@ void main() {
     float ndl = max(dot(n, normalize(SUN)), 0.0);
     // Offset grows with distance so far flat faces stay free of shadow acne.
     float eps = 1e-3 + 1e-4 * dist;
-    float vis = (ndl > 0.0 && u_trace_mode != 2 && occluded(v_wp + n * eps, normalize(SUN))) ? 0.0 : 1.0;
+    float vis = (ndl > 0.0 && u_trace_mode != 2 && LIT_MODE != 1 && occluded(v_wp + n * eps, normalize(SUN))) ? 0.0 : 1.0;
     vec3 direct = alb * u_sun * (ndl * vis / PI);
     vec3 bounce;
     // A vertical face sees mostly the bright horizon, not the zenith: flat ambient for bounce off.
     if (u_bounce == 0 || u_trace_mode != 0) bounce = toLinear(skyCol(normalize(vec3(0.0, 0.35, 0.4)))) * u_sky_gain;
-    else if (u_mode == 2) bounce = halfIndirect(dist);
+    else if (LIT_MODE == 2) bounce = halfIndirect(dist);
     else bounce = indirectLight(v_wp, n, eps);
-    if (u_mode == 1) { fragColor = vec4(bounce, dist); return; }
+    if (LIT_MODE == 1) { fragColor = vec4(bounce, dist); return; }
 
     vec3 c = pow(aces((direct + alb * bounce) * u_exposure), vec3(1.0 / 2.2));
     float fog = 0.82 * (1.0 - exp(-dist * 0.0085));

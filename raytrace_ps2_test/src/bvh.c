@@ -38,40 +38,43 @@ static void build(Bvh *b, int ni, int first, int count, int depth) {
   if (count <= BVH_LEAF_TRIS || depth == BVH_MAX_DEPTH - 1) return;
 
   Vector3 ext = { chi.x - clo.x, chi.y - clo.y, chi.z - clo.z };
-  int ax = ext.x >= ext.y && ext.x >= ext.z ? 0 : ext.y >= ext.z ? 1 : 2;
-  float emin = vax(clo, ax), e = vax(ext, ax);
-  if (e <= 1e-6f * fmaxf(1.0f, fabsf(emin))) return;
-
-  Bin bins[BVH_BINS];
-  for (int k = 0; k < BVH_BINS; k++) bins[k] = (Bin){ { FLT_MAX, FLT_MAX, FLT_MAX }, { -FLT_MAX, -FLT_MAX, -FLT_MAX }, 0 };
-  float scale = BVH_BINS / e;
-  for (int i = first; i < first + count; i++) {
-    Prim *p = &prims[b->order[i]];
-    int k = (int)((vax(p->c, ax) - emin) * scale);
-    if (k > BVH_BINS - 1) k = BVH_BINS - 1;
-    bins[k].lo = vmin(bins[k].lo, p->lo); bins[k].hi = vmax(bins[k].hi, p->hi); bins[k].n++;
-  }
-  float right_cost[BVH_BINS];
-  Vector3 rlo = bins[BVH_BINS - 1].lo, rhi = bins[BVH_BINS - 1].hi;
-  int rn = bins[BVH_BINS - 1].n;
-  for (int k = BVH_BINS - 2; k >= 0; k--) {
-    right_cost[k] = area(rlo, rhi) * rn; // plane after bin k
-    rlo = vmin(rlo, bins[k].lo); rhi = vmax(rhi, bins[k].hi); rn += bins[k].n;
-  }
+  // Sweep every axis: the longest centroid axis alone often misses the cheapest SAH split.
   float best = FLT_MAX;
-  int split = -1, ln = 0;
-  Vector3 llo = { FLT_MAX, FLT_MAX, FLT_MAX }, lhi = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
-  for (int k = 0; k < BVH_BINS - 1; k++) {
-    llo = vmin(llo, bins[k].lo); lhi = vmax(lhi, bins[k].hi); ln += bins[k].n;
-    if (ln == 0 || ln == count) continue;
-    float c = area(llo, lhi) * ln + right_cost[k];
-    if (c < best) { best = c; split = k; }
+  int split = -1, ax = -1;
+  float bemin = 0, bscale = 0;
+  for (int a = 0; a < 3; a++) {
+    float emin = vax(clo, a), e = vax(ext, a);
+    if (e <= 1e-6f * fmaxf(1.0f, fabsf(emin))) continue;
+    Bin bins[BVH_BINS];
+    for (int k = 0; k < BVH_BINS; k++) bins[k] = (Bin){ { FLT_MAX, FLT_MAX, FLT_MAX }, { -FLT_MAX, -FLT_MAX, -FLT_MAX }, 0 };
+    float scale = BVH_BINS / e;
+    for (int i = first; i < first + count; i++) {
+      Prim *p = &prims[b->order[i]];
+      int k = (int)((vax(p->c, a) - emin) * scale);
+      if (k > BVH_BINS - 1) k = BVH_BINS - 1;
+      bins[k].lo = vmin(bins[k].lo, p->lo); bins[k].hi = vmax(bins[k].hi, p->hi); bins[k].n++;
+    }
+    float right_cost[BVH_BINS];
+    Vector3 rlo = bins[BVH_BINS - 1].lo, rhi = bins[BVH_BINS - 1].hi;
+    int rn = bins[BVH_BINS - 1].n;
+    for (int k = BVH_BINS - 2; k >= 0; k--) {
+      right_cost[k] = area(rlo, rhi) * rn; // plane after bin k
+      rlo = vmin(rlo, bins[k].lo); rhi = vmax(rhi, bins[k].hi); rn += bins[k].n;
+    }
+    int ln = 0;
+    Vector3 llo = { FLT_MAX, FLT_MAX, FLT_MAX }, lhi = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+    for (int k = 0; k < BVH_BINS - 1; k++) {
+      llo = vmin(llo, bins[k].lo); lhi = vmax(lhi, bins[k].hi); ln += bins[k].n;
+      if (ln == 0 || ln == count) continue;
+      float c = area(llo, lhi) * ln + right_cost[k];
+      if (c < best) { best = c; split = k; ax = a; bemin = emin; bscale = scale; }
+    }
   }
-  if (split < 0 || best >= area(lo, hi) * count) return;
+  if (split < 0 || best + BVH_SAH_TRAVERSE * area(lo, hi) >= area(lo, hi) * count) return;
 
   int i = first, j = first + count - 1;
   while (i <= j) {
-    int k = (int)((vax(prims[b->order[i]].c, ax) - emin) * scale);
+    int k = (int)((vax(prims[b->order[i]].c, ax) - bemin) * bscale);
     if (k > BVH_BINS - 1) k = BVH_BINS - 1;
     if (k <= split) i++;
     else { int t = b->order[i]; b->order[i] = b->order[j]; b->order[j--] = t; }

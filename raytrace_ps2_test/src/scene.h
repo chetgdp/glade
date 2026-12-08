@@ -215,20 +215,21 @@ enum TraceMode { TRACE_BVH, TRACE_BRUTE, TRACE_OFF };
 #define HALF_UNIT 3
 #define BLUE_UNIT 4
 
+// Lit program per pass, the value of LIT_MODE inside lit.fs.
+enum LitPass { LIT_INLINE, LIT_HALF, LIT_COMPOSITE };
+
 typedef struct Gpu {
     Model sky;              // cube, 900
     Shader sh_sky;
-    Shader sh_lit;          // the world: traced sun shadow, traced bounce, sky
     int view_loc_sky;
-    int lit_view_loc;
-    int lit_trace_mode_loc;
-    int lit_tri_count_loc;
-    int lit_bounce_loc;
-    int lit_nrays_loc;
-    int lit_stride_loc;
-    int lit_mode_loc;
-    int lit_full_loc;
-    int lit_blue_loc;
+    Shader sh_depth;        // world depth prepass: lit.vs with an empty fragment body
+    // The world: traced sun shadow, traced bounce, sky. One program per pass (LIT_INLINE,
+    // LIT_HALF, LIT_COMPOSITE), each compiled with only its own path so the half-res bounce does
+    // not carry the composite's registers and the composite does not carry the trace loop's.
+    struct Lit {
+        Shader sh;
+        int view_loc, trace_mode_loc, tri_count_loc, bounce_loc, nrays_loc, stride_loc, full_loc, blue_loc;
+    } lit[3];
     Texture2D blue;         // R8 BLUE_NOISE_SIZE square, built by noise.c
     RenderTexture2D half;   // RGBA16F: rgb bounce light, a = view distance for the edge-aware upsample
     RenderTexture2D half_tmp; // ping-pong partner of half for the separable blur
@@ -284,9 +285,14 @@ typedef struct BvhNode {
 } BvhNode;
 
 // Traversal stack depth in trace.fs; the builder makes a leaf at this depth whatever its size.
-#define BVH_MAX_DEPTH 32
-#define BVH_LEAF_TRIS 4
-#define BVH_BINS 12
+// [chosen] The per-thread stack size sets GPU occupancy: 26 holds scene 4's depth-25 tree and beat 32 by 1.2 ms; 20 gave nothing more.
+#define BVH_MAX_DEPTH 26
+// [chosen] A/B on scene 4: 2-tri leaves beat 4 by 3.3 ms; 1 gained under 1 ms and pushed the build to 128 ms.
+#define BVH_LEAF_TRIS 2
+// [chosen] 32 bins beat 12 by 1.6 ms; 64 was slower and cost 40 ms more build.
+#define BVH_BINS 32
+// [chosen] SAH cost of one node visit in units of one triangle test; 1.0 measured as noise, 0 splits whenever area-weighted counts drop.
+#define BVH_SAH_TRAVERSE 0.0f
 // Texels per row of the node and triangle textures; WebGL2 guarantees at least 2048, Apple GPUs 16384.
 #define DATA_TEX_W 4096
 // Texture units; raylib's model draw binds only unit 0.

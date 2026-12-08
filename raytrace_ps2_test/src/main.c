@@ -86,7 +86,7 @@ static void frame(void) {
 
   float vp[3] = { eye.x, eye.y, eye.z };
   SetShaderValue(s->gpu.sh_sky, s->gpu.view_loc_sky, vp, SHADER_UNIFORM_VEC3);
-  SetShaderValue(s->gpu.sh_lit, s->gpu.lit_view_loc, vp, SHADER_UNIFORM_VEC3);
+  for (int p = 0; p < 3; p++) SetShaderValue(s->gpu.lit[p].sh, s->gpu.lit[p].view_loc, vp, SHADER_UNIFORM_VEC3);
   bind_trace_data(s);
   int traced = s->light.bounce && s->trace.mode == TRACE_BVH;
   int half = traced && s->light.bounce_div > 1;
@@ -101,24 +101,20 @@ static void frame(void) {
     // Blending off: alpha carries the view distance, not coverage.
     rlDisableColorBlend();
     BeginMode3D(cam);
-      int m1 = 1;
-      SetShaderValue(s->gpu.sh_lit, s->gpu.lit_mode_loc, &m1, SHADER_UNIFORM_INT);
-      draw_world(s, cam);
+      draw_world(s, cam, LIT_HALF);
     EndMode3D();
     EndTextureMode();
     if (s->light.blur) blur_half_target(s);
     rlEnableColorBlend();
     rlActiveTextureSlot(HALF_UNIT); rlEnableTexture(s->gpu.half.texture.id); rlActiveTextureSlot(0);
   }
-  int main_mode = half ? 2 : 0;
-  SetShaderValue(s->gpu.sh_lit, s->gpu.lit_mode_loc, &main_mode, SHADER_UNIFORM_INT);
   BeginDrawing();
   ClearBackground((Color){ 214, 227, 235, 255 });
   BeginMode3D(cam);
     rlDisableDepthMask(); rlDisableBackfaceCulling();
     DrawModel(s->gpu.sky, cam.position, 1.0f, WHITE);
     rlEnableBackfaceCulling(); rlEnableDepthMask();
-    draw_world(s, cam);
+    draw_world(s, cam, half ? LIT_COMPOSITE : LIT_INLINE);
   EndMode3D();
   draw_hud(s);
   EndDrawing();

@@ -4,7 +4,7 @@ uniform highp sampler2D u_tris;
 uniform int u_trace_mode;
 uniform int u_tri_count;
 
-const int BVH_STACK = 32;   // BVH_MAX_DEPTH
+const int BVH_STACK = 26;   // BVH_MAX_DEPTH
 
 vec4 fetch(highp sampler2D s, int t) { return texelFetch(s, ivec2(t & 4095, t >> 12), 0); }
 
@@ -93,8 +93,9 @@ int closest_hit(vec3 ro, vec3 rd, out float t_hit) {
     t_hit = 1e30;
     int best = -1;
     vec3 inv = safe_inv(rd);
+    // No entry distances on the stack: a second per-thread array cost ~5 ms of occupancy, more than
+    // the pop cull saved; a popped node's children still meet the slab test against t_hit.
     int stack[BVH_STACK];
-    float tstack[BVH_STACK];  // entry distance of each pushed node, for the cull on pop
     int sp = 0;
     int e = 0;
     for (;;) {
@@ -122,18 +123,14 @@ int closest_hit(vec3 ro, vec3 rd, out float t_hit) {
         if (tr >= t_hit) tr = -1.0;
         if (tl >= 0.0 && tr >= 0.0) {
             bool lnear = tl <= tr;
-            if (sp < BVH_STACK) { stack[sp] = lnear ? int(ra.w) : int(la.w); tstack[sp] = lnear ? tr : tl; sp++; }
+            if (sp < BVH_STACK) stack[sp++] = lnear ? int(ra.w) : int(la.w);
             e = lnear ? int(la.w) : int(ra.w);
             continue;
         }
         if (tl >= 0.0) { e = int(la.w); continue; }
         if (tr >= 0.0) { e = int(ra.w); continue; }
-        bool found = false;
-        while (sp > 0) {
-            --sp;
-            if (tstack[sp] < t_hit) { e = stack[sp]; found = true; break; }
-        }
-        if (!found) return best;
+        if (sp == 0) return best;
+        e = stack[--sp];
     }
     return best;
 }
