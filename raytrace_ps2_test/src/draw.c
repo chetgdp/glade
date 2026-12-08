@@ -3,6 +3,10 @@
 #include "game.h"
 #include <stdlib.h>
 #include <string.h>
+// Work list item 12: rlgl only declares the OpenGL entry points inside its own implementation
+// (RLGL_IMPLEMENTATION), and it has no multisample attachment at all, so mode 3's 4x MSAA target
+// is the raw WebGL2 call set. This is the same GLES3 header rlgl compiles against.
+#include <GLES3/gl3.h>
 
 // GLSL ES 3.00 sources, compiled in with #embed (build.sh: --embed-dir=src/shaders).
 static const char lit_vs[] = {
@@ -53,6 +57,12 @@ static const char taa_fs[] = {
 static const char taa_blit_fs[] = {
 #embed "taa_blit.fs"
 , 0 };
+static const char taa2_fs[] = {
+#embed "taa2.fs"
+, 0 };
+static const char taa_msaa_fs[] = {
+#embed "taa_msaa.fs"
+, 0 };
 
 // Profiler readout, crosshair and stamina bars. Blue while the dash-jump window is open; red after a missed dash-jump.
 void draw_hud(const Scene *s) {
@@ -85,9 +95,12 @@ void draw_hud(const Scene *s) {
            10, 238, 20, tc);
   // Left of the crosshair: the sun's angular radius only matters while the disk is sampled, and
   // TAA shares the line so the HUD keeps its five rows (the scene RMSE crop starts below it).
-  DrawText(TextFormat("[O] sun shadow %s %.1f deg  [X] taa %s  [C] ray cap %s %.0f m  [M] refl %s",
+  // Work list item 12: a star after the mode means mode 3 could not get its 4x MSAA frame target,
+  // so it is drawing from a single-sample frame (no geometry AA).
+  DrawText(TextFormat("[O] sun shadow %s %.1f deg  [X] taa %d%s  [C] ray cap %s %.0f m  [M] refl %s",
                       s->light.soft_sun ? "soft" : "hard", s->light.sun_radius_deg,
-                      s->light.taa ? "on" : "off", s->light.ray_cap ? "on" : "off",
+                      s->light.taa_mode, (s->light.taa_mode == 3 && !s->gpu.msaa_fbo) ? "*" : "",
+                      s->light.ray_cap ? "on" : "off",
                       s->light.bounce_ray_max, s->light.reflections ? "on" : "off"),
            10, 262, 20, tc);
   DrawRectangle(w / 2 - 2, h / 2 - 2, 4, 4, (Color){ 255, 255, 255, 200 });
@@ -278,6 +291,55 @@ void taa_reset(Scene *s) {
   s->gpu.taa_frame = 0;
 }
 
+// Work list item 12: X mode 3's frame target. rlgl has no multisample attachment, so this is the
+// raw WebGL2 object: a 4x colour renderbuffer (RGBA16F, the format EXT_color_buffer_float makes
+// renderable and the one every other target here uses) and a 4x DEPTH_COMPONENT24 renderbuffer.
+// The depth format matches taa_cur's depth texture, so one blit resolves colour and depth together
+// and the mode 3 resolve can reproject from the same texture mode 1 does.
+#define TAA_MSAA_SAMPLES 4
+
+static void release_msaa_target(Scene *s) {
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  if (s->gpu.msaa_depth) glDeleteRenderbuffers(1, &s->gpu.msaa_depth);
+  if (s->gpu.msaa_color) glDeleteRenderbuffers(1, &s->gpu.msaa_color);
+  if (s->gpu.msaa_fbo) glDeleteFramebuffers(1, &s->gpu.msaa_fbo);
+  s->gpu.msaa_fbo = 0;
+  s->gpu.msaa_color = 0;
+  s->gpu.msaa_depth = 0;
+  s->gpu.msaa_w = 0;
+  s->gpu.msaa_h = 0;
+}
+
+// 0 means the driver refused the multisampled float target; the frame path then draws mode 3 from
+// a single-sample taa_cur (sharp geometry only where the depth edges are, no MSAA).
+int ensure_msaa_target(Scene *s) {
+  int w = GetRenderWidth(), h = GetRenderHeight();
+  if (w < 1) w = 1;
+  if (h < 1) h = 1;
+  if (s->gpu.msaa_fbo && s->gpu.msaa_w == w && s->gpu.msaa_h == h) return 1;
+  release_msaa_target(s);
+  glGenFramebuffers(1, &s->gpu.msaa_fbo);
+  glBindFramebuffer(GL_FRAMEBUFFER, s->gpu.msaa_fbo);
+  glGenRenderbuffers(1, &s->gpu.msaa_color);
+  glBindRenderbuffer(GL_RENDERBUFFER, s->gpu.msaa_color);
+  glRenderbufferStorageMultisample(GL_RENDERBUFFER, TAA_MSAA_SAMPLES, GL_RGBA16F, w, h);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, s->gpu.msaa_color);
+  glGenRenderbuffers(1, &s->gpu.msaa_depth);
+  glBindRenderbuffer(GL_RENDERBUFFER, s->gpu.msaa_depth);
+  glRenderbufferStorageMultisample(GL_RENDERBUFFER, TAA_MSAA_SAMPLES, GL_DEPTH_COMPONENT24, w, h);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s->gpu.msaa_depth);
+  int ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+  glBindRenderbuffer(GL_RENDERBUFFER, 0);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  s->gpu.msaa_w = w;
+  s->gpu.msaa_h = h;
+  if (!ok) {
+    release_msaa_target(s);
+    return 0;
+  }
+  return 1;
+}
+
 // The frame target carries a depth texture, not the renderbuffer the other targets use, because
 // the resolve unprojects every pixel through it.
 static RenderTexture2D load_taa_frame(int w, int h) {
@@ -295,6 +357,7 @@ static RenderTexture2D load_taa_frame(int w, int h) {
 }
 
 static void unload_taa_targets(Scene *s) {
+  release_msaa_target(s);
   if (s->gpu.taa_cur.id) {
     // UnloadRenderTexture frees the framebuffer's attachments but not a depth *texture*.
     if (s->gpu.taa_cur.depth.id) rlUnloadTexture(s->gpu.taa_cur.depth.id);
@@ -344,7 +407,9 @@ static float halton(int index, int base) {
 // included) shifts by the same amount and the composite still samples the bounce where it was
 // traced. The window size sets the pixel scale even while the half target is bound.
 void taa_jitter_projection(Scene *s) {
-  if (!s->light.taa) return;
+  // Mode 3 keeps the camera where the player put it: its geometry comes from the MSAA frame, and
+  // its lighting comes from the temporal pass, so a jitter would only blur the raster.
+  if (s->light.taa_mode != 1 && s->light.taa_mode != 2) return;
   int i = s->gpu.taa_frame % TAA_JITTER_STEPS + 1;
   float jx = halton(i, 2) - 0.5f, jy = halton(i, 3) - 0.5f;
   Matrix proj = rlGetMatrixProjection();
@@ -353,11 +418,11 @@ void taa_jitter_projection(Scene *s) {
   rlSetMatrixProjection(proj);
 }
 
-// Reproject, clamp and blend one jittered frame into the history. Caller has rendered the frame
-// into taa_cur and left no target bound, so the resolve can sample it and its depth.
-void taa_resolve(Scene *s, Matrix vp, Vector3 eye) {
-  Shader sh = s->gpu.sh_taa;
-  struct TaaLoc *l = &s->gpu.taa;
+// Reproject and blend one frame into the history, whichever of the three resolves owns it. Caller
+// has rendered the frame into taa_cur and left no target bound, so the resolve can sample it and
+// its depth. Mode 2 declares u_alpha, u_gamma and u_edge_tol; mode 3 declares u_alpha and
+// u_edge_ratio; mode 1 declares none of them, so its locations are -1 and the sets are skipped.
+static void taa_resolve_with(Scene *s, Shader sh, TaaLoc *l, Matrix vp, Vector3 eye, int light_blend) {
   int prev = s->gpu.taa_index;
   int cur = s->gpu.taa_valid ? 1 - prev : 1;   // never write the slot the shader samples
   Matrix inv = MatrixInvert(vp);
@@ -370,6 +435,13 @@ void taa_resolve(Scene *s, Matrix vp, Vector3 eye) {
   float hmax = (float)s->light.taa_history_max;
   SetShaderValue(sh, l->history_max_loc, &hmax, SHADER_UNIFORM_FLOAT);
   SetShaderValue(sh, l->depth_tol_loc, &s->light.taa_depth_tol, SHADER_UNIFORM_FLOAT);
+  if (l->alpha_loc >= 0) {
+    float alpha = light_blend ? s->light.taa_light_blend : s->light.taa_blend;
+    SetShaderValue(sh, l->alpha_loc, &alpha, SHADER_UNIFORM_FLOAT);
+  }
+  if (l->gamma_loc >= 0) SetShaderValue(sh, l->gamma_loc, &s->light.taa_var_gamma, SHADER_UNIFORM_FLOAT);
+  if (l->edge_loc >= 0) SetShaderValue(sh, l->edge_loc, &s->light.taa_edge_tol, SHADER_UNIFORM_FLOAT);
+  if (l->ratio_loc >= 0) SetShaderValue(sh, l->ratio_loc, &s->light.taa_edge_ratio, SHADER_UNIFORM_FLOAT);
   rlActiveTextureSlot(TAA_CUR_UNIT); rlEnableTexture(s->gpu.taa_cur.texture.id);
   rlActiveTextureSlot(TAA_DEPTH_UNIT); rlEnableTexture(s->gpu.taa_cur.depth.id);
   rlActiveTextureSlot(TAA_HIST_UNIT); rlEnableTexture(s->gpu.taa_hist[prev].texture.id);
@@ -399,6 +471,33 @@ void taa_resolve(Scene *s, Matrix vp, Vector3 eye) {
   s->gpu.taa_index = cur;
   s->gpu.taa_valid = 1;
   s->gpu.taa_frame++;
+}
+
+// X mode 1: work list item 5's resolve, byte for byte the program and the uniforms it always had.
+void taa_resolve(Scene *s, Matrix vp, Vector3 eye) {
+  taa_resolve_with(s, s->gpu.sh_taa, &s->gpu.taa, vp, eye, 0);
+}
+
+// X mode 2: variance clipping in YCoCg plus a 5-tap Catmull-Rom history.
+void taa_resolve2(Scene *s, Matrix vp, Vector3 eye) {
+  taa_resolve_with(s, s->gpu.sh_taa2, &s->gpu.taa2, vp, eye, 0);
+}
+
+// X mode 3: the MSAA frame has no jitter, so only the shading is accumulated and the depth-edge
+// test keeps every silhouette on the current frame.
+void taa_resolve_msaa(Scene *s, Matrix vp, Vector3 eye) {
+  taa_resolve_with(s, s->gpu.sh_taa_msaa, &s->gpu.taa_msaa, vp, eye, 1);
+}
+
+// Resolve the 4x MSAA target into taa_cur (colour and depth in one blit), leaving no framebuffer
+// bound. Format match is what makes the depth half legal: both sides are DEPTH_COMPONENT24.
+void taa_msaa_resolve(Scene *s) {
+  if (!s->gpu.msaa_fbo || !s->gpu.taa_cur.id) return;
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, s->gpu.msaa_fbo);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s->gpu.taa_cur.id);
+  glBlitFramebuffer(0, 0, s->gpu.msaa_w, s->gpu.msaa_h, 0, 0, s->gpu.msaa_w, s->gpu.msaa_h,
+                    GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+  rlDisableFramebuffer();
 }
 
 // The resolved frame to the screen. The target and the window share the GL row order, so the
@@ -840,12 +939,32 @@ static void init_taa_locs(Shader sh, struct TaaLoc *tl) {
   tl->depth_tol_loc = GetShaderLocation(sh, "u_depth_tol");
   tl->cars_loc = GetShaderLocation(sh, "u_cars");
   tl->car_count_loc = GetShaderLocation(sh, "u_car_count");
+  // Work list item 12: mode 1 does not declare these, so the locations come back -1 and the
+  // resolve skips them. The new resolves still carry the u_hist_len declaration the FBO shape
+  // grew for mode 1; they do not read it and the compiler may or may not give it a location.
+  tl->alpha_loc = GetShaderLocation(sh, "u_alpha");
+  tl->gamma_loc = GetShaderLocation(sh, "u_gamma");
+  tl->edge_loc = GetShaderLocation(sh, "u_edge_tol");
+  tl->ratio_loc = GetShaderLocation(sh, "u_edge_ratio");
   int tcu = TAA_CUR_UNIT, tdu = TAA_DEPTH_UNIT, thu = TAA_HIST_UNIT, tlu = TAA_LEN_UNIT, tmu = MV_UNIT;
   SetShaderValue(sh, tl->cur_loc, &tcu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, tl->depth_loc, &tdu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, tl->hist_loc, &thu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, tl->len_loc, &tlu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, tl->cars_loc, &tmu, SHADER_UNIFORM_SAMPLER2D);
+}
+
+// Work list item 12: compile a new resolve the first time its mode is selected. Kept off the
+// startup path, so a page that stays on mode 0 or 1 compiles exactly the programs it always did.
+void init_taa_mode_programs(Scene *s, int mode) {
+  if (mode == 2 && !s->gpu.sh_taa2.id) {
+    s->gpu.sh_taa2 = LoadShaderFromMemory(lit_vs, taa2_fs);
+    init_taa_locs(s->gpu.sh_taa2, &s->gpu.taa2);
+  }
+  if (mode == 3 && !s->gpu.sh_taa_msaa.id) {
+    s->gpu.sh_taa_msaa = LoadShaderFromMemory(lit_vs, taa_msaa_fs);
+    init_taa_locs(s->gpu.sh_taa_msaa, &s->gpu.taa_msaa);
+  }
 }
 
 static void init_temporal_locs(Shader sh, struct TemporalLoc *t) {
@@ -1234,7 +1353,7 @@ static void bind_lit(const Scene *s, struct Lit *l, int mode, const float *full)
   // the TAA history. Off, it stays 0, so every other mode keeps its exact per-pixel noise.
   int frame = 0;
   if (svgf_active(s)) frame = s->gpu.svgf_frame;
-  else if (s->light.taa) frame = s->gpu.taa_frame;
+  else if (s->light.taa_mode != 0) frame = s->gpu.taa_frame;
   SetShaderValue(sh, l->blue_loc, &s->light.noise_mode, SHADER_UNIFORM_INT);
   SetShaderValue(sh, l->frame_loc, &frame, SHADER_UNIFORM_INT);
   SetShaderValue(sh, l->trace_mode_loc, &mode, SHADER_UNIFORM_INT);

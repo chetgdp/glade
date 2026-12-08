@@ -75,6 +75,12 @@ void taa_reset(Scene *s);          // drop the TAA history after a toggle, scene
 void taa_jitter_projection(Scene *s);  // offset this frame's projection by a Halton sample
 void taa_resolve(Scene *s, Matrix vp, Vector3 eye);  // reproject + clamp + blend one TAA frame
 void taa_blit(Scene *s);           // resolved frame to the screen, before the HUD
+// work list item 12: X modes 2 and 3
+void init_taa_mode_programs(Scene *s, int mode);  // compile a new resolve on the first press that selects it
+void taa_resolve2(Scene *s, Matrix vp, Vector3 eye);     // variance clip in YCoCg + Catmull-Rom history
+void taa_resolve_msaa(Scene *s, Matrix vp, Vector3 eye); // MSAA frame, geometry edges stay current
+int ensure_msaa_target(Scene *s);  // 4x MSAA colour + depth renderbuffers; 0 = the driver refused
+void taa_msaa_resolve(Scene *s);   // blit colour and depth from the MSAA target into taa_cur
 void init_reflect_programs(Scene *s);  // work list item 8: compile the mirror screen passes on first use
 int reflections_on(const Scene *s);    // 1 while the M toggle can actually draw a mirror ray
 

@@ -92,9 +92,15 @@ static void frame(void) {
   // Work list item 4: the sun disk. The half pass's bounce NEE traces the same disk, so the bounce
   // target changes and an SVGF history from the other setting is stale.
   if (IsKeyPressed(KEY_O)) { s->light.soft_sun = !s->light.soft_sun; reset = 1; }
-  // Work list item 5: full-frame TAA. It also advances the noise seed, so the 1-sample soft
-  // shadow and the bounce grain average out instead of freezing in place.
-  if (IsKeyPressed(KEY_X)) { s->light.taa = !s->light.taa; reset = 1; }
+  // Work list items 5 and 12: full-frame TAA. X cycles off, mode 1 (item 5), mode 2 (variance
+  // clipping + Catmull-Rom) and mode 3 (MSAA frame + lighting-only accumulation). Every mode also
+  // advances the noise seed, so the 1-sample soft shadow and the bounce grain average out instead
+  // of freezing in place.
+  if (IsKeyPressed(KEY_X)) {
+    s->light.taa_mode = (s->light.taa_mode + 1) % 4;
+    init_taa_mode_programs(s, s->light.taa_mode);
+    reset = 1;
+  }
   // Work list item 7: the bounce ray length cap changes the bounce target, so a history from the
   // other setting is stale.
   if (IsKeyPressed(KEY_C)) { s->light.ray_cap = !s->light.ray_cap; reset = 1; }
@@ -293,17 +299,48 @@ static void frame(void) {
   // filters borrow the same two texture units for their own planes, so it is bound here, after
   // them, and nowhere else.
   if (s->light.lights) light_bind(s);
-  // Work list item 5: with TAA on the jittered frame goes to its own target, is resolved into the
-  // history, and only then reaches the screen. The HUD is drawn after the blit, on the screen, so
-  // it is neither jittered nor accumulated.
-  if (s->light.taa) {
+  // Work list item 5: one jittered frame into its own target, resolved into the history; work list
+  // item 12 adds mode 2 (same frame, better resolve) and mode 3 (a 4x MSAA frame, no jitter, only
+  // the shading accumulated). A resolve that failed to compile falls back to mode 1 rather than
+  // drawing with no shader. The HUD is drawn after the blit, on the screen, so it is never
+  // jittered or accumulated.
+  int taa = s->light.taa_mode;
+  if (taa == 2 && !s->gpu.sh_taa2.id) taa = 1;
+  if (taa == 3 && !s->gpu.sh_taa_msaa.id) taa = 1;
+  if (taa != 0) {
     ensure_taa_targets(s);
-    BeginTextureMode(s->gpu.taa_cur);
-    rlActiveDrawBuffers(1);
-    ClearBackground((Color){ 214, 227, 235, 255 });
-    Matrix vp = draw_scene(s, cam, half);
-    EndTextureMode();
-    taa_resolve(s, vp, eye);
+    Matrix vp = { 0 };
+    if (taa == 3) {
+      // The geometry gets the 4x MSAA the window had before X. Colour and depth resolve into
+      // taa_cur in one blit, so the temporal pass reads the same depth texture mode 1 uses.
+      if (ensure_msaa_target(s)) {
+        RenderTexture2D t = { 0 };
+        t.id = s->gpu.msaa_fbo;
+        t.texture.width = s->gpu.msaa_w;
+        t.texture.height = s->gpu.msaa_h;
+        BeginTextureMode(t);
+        rlActiveDrawBuffers(1);
+        ClearBackground((Color){ 214, 227, 235, 255 });
+        vp = draw_scene(s, cam, half);
+        EndTextureMode();
+        taa_msaa_resolve(s);
+      } else {
+        BeginTextureMode(s->gpu.taa_cur);
+        rlActiveDrawBuffers(1);
+        ClearBackground((Color){ 214, 227, 235, 255 });
+        vp = draw_scene(s, cam, half);
+        EndTextureMode();
+      }
+      taa_resolve_msaa(s, vp, eye);
+    } else {
+      BeginTextureMode(s->gpu.taa_cur);
+      rlActiveDrawBuffers(1);
+      ClearBackground((Color){ 214, 227, 235, 255 });
+      vp = draw_scene(s, cam, half);
+      EndTextureMode();
+      if (taa == 2) taa_resolve2(s, vp, eye);
+      else taa_resolve(s, vp, eye);
+    }
     BeginDrawing();
       ClearBackground(BLACK);
       taa_blit(s);

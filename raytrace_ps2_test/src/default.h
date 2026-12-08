@@ -104,12 +104,19 @@ static const Lighting DEFAULT_LIGHTING = {
     // disk instead of its centre, so an occluder's step spreads into a penumbra. The O key flips it.
     .soft_sun = 0,              // [chosen] the hard shadow stays the default
     .sun_radius_deg = 1.5f,     // [chosen] the real sun is 0.266 deg [doc] = ~10 cm of penumbra 10 m from the occluder; 1.5 deg gives ~0.5 m, which reads on screen
-    // Work list item 5: full-frame TAA. The camera is jittered by a Halton sample each frame, so
-    // every pixel becomes a multi-sample estimate, and the reprojected history averages the
-    // 1-sample soft shadow and the bounce noise as well. The X key flips it.
-    .taa = 0,                   // [chosen] the instant frame stays the default
-    .taa_history_max = 64,      // [chosen] 64 frames: 8 jitter positions and 64 noise seeds, then the 1/64 blend floor holds the image converged
+    // Work list items 5 and 12: full-frame TAA. The camera is jittered by a Halton sample each
+    // frame, so every pixel becomes a multi-sample estimate, and the reprojected history averages
+    // the 1-sample soft shadow and the bounce noise as well. The X key cycles off, mode 1 (the
+    // item 5 resolve), mode 2 (variance clipping in YCoCg, exponential blend, Catmull-Rom history)
+    // and mode 3 (4x MSAA frame, no jitter, only the shading accumulated).
+    .taa_mode = 0,              // [chosen] the instant frame stays the default
+    .taa_history_max = 64,      // [chosen] mode 1: 64 frames, then the 1/64 blend floor holds the image converged
     .taa_depth_tol = 0.02f,     // [chosen] 2% of view distance, the band SVGF's reprojection test already uses
+    .taa_blend = 0.1f,          // [chosen] mode 2: new-frame weight, ~10-frame exponential history (the item's starting value; measured in the ledger)
+    .taa_light_blend = 0.05f,   // [chosen] mode 3: deeper, because geometry edges stay on the current frame, so only the shading can lag
+    .taa_var_gamma = 1.0f,      // [chosen] mode 2: one standard deviation either side of the 3x3 YCoCg mean (2.5 measured worse: the Catmull-Rom loop feeds noise back)
+    .taa_edge_tol = 0.02f,      // [chosen] mode 2: a 2% view-distance step in the 3x3 switches the history fetch to one texel
+    .taa_edge_ratio = 0.3f,     // [chosen] mode 3: second depth difference over the first marks a silhouette (a grazing plane measures ~0.02-0.2, a step ~1)
     // Work list item 8: reflections. generate.c stamps one factor per flat face (a wet street cell,
     // a glass pane, a metal prop) and the screen pass traces one mirror ray per pixel there, blending
     // it over the shaded surface. A face at 0 traces nothing, so only the authored materials pay. The

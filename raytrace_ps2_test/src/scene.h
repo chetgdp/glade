@@ -211,10 +211,18 @@ typedef struct Lighting {
     // Work list item 5: full-frame TAA. The camera is jittered by a Halton sample each frame and
     // the whole frame is reprojected through the previous view-projection, so edges are
     // anti-aliased and the 1-sample soft shadow and the bounce noise average out. The history is
-    // clamped to the current 3x3 neighbourhood, so a moving camera cannot smear it. The X key flips it.
-    int taa;                // 1 = accumulate the jittered frame, 0 = the instant frame
-    int taa_history_max;    // cap on the accumulated frames; also the floor on the new sample's weight
+    // clamped to the current 3x3 neighbourhood, so a moving camera cannot smear it.
+    // Work list item 12: the X key cycles four TAA modes. 0 is the instant frame, 1 is work list
+    // item 5's resolve, 2 replaces its min/max clamp with variance clipping, 3 drops the camera
+    // jitter for a 4x MSAA frame and accumulates only the shading.
+    int taa_mode;           // 0 off, 1 full-frame TAA, 2 variance-clip TAA, 3 MSAA + lighting accumulation
+    int taa_history_max;    // mode 1: cap on the accumulated frames; also the floor on the new sample's weight
     float taa_depth_tol;    // reprojection is valid while the previous view distance agrees within this fraction
+    float taa_blend;        // mode 2: weight of the current frame in the exponential history
+    float taa_light_blend;  // mode 3: same, but only the shading is temporal so it can be deeper
+    float taa_var_gamma;    // mode 2: variance clip half-width in standard deviations, in YCoCg
+    float taa_edge_tol;     // mode 2: relative view-distance step that switches the history fetch to one texel
+    float taa_edge_ratio;   // mode 3: second depth difference over the first; a plane ramps, a silhouette steps
     // Work list item 7: bounce ray length cap. A bounce ray that finds no surface within this
     // distance is a miss, so it returns sky instead of the far town; the cap also bounds the
     // nearest-hit walk, which is where the frame time is. Fog hides most of what it drops. The C
@@ -450,6 +458,16 @@ typedef struct Ris {
     Vector3 prev_eye;
 } Ris;
 
+// Uniform locations of the temporal resolves (work list item 5 and its two successors on X).
+// alpha/gamma/edge are only present in modes 2 and 3; GetShaderLocation returns -1 for a name a
+// program does not declare, and SetShaderValue ignores -1.
+typedef struct TaaLoc {
+    int cur_loc, depth_loc, hist_loc, len_loc, inv_vp_loc, prev_vp_loc;
+    int eye_loc, prev_eye_loc, has_history_loc, history_max_loc, depth_tol_loc;
+    int cars_loc, car_count_loc;   // work list item 10: the instance records the resolve reads
+    int alpha_loc, gamma_loc, edge_loc, ratio_loc;   // work list item 12: mode 2/3 tunables
+} TaaLoc;
+
 typedef struct Gpu {
     Model sky;              // cube, 900
     Shader sh_sky;
@@ -569,6 +587,17 @@ typedef struct Gpu {
     Vector3 taa_prev_eye;
     Shader sh_taa;             // resolve: reproject, clamp to the current 3x3, blend
     Shader sh_taa_blit;        // resolved frame to the screen, alpha forced opaque
+    // Work list item 12: X mode 2's resolve (variance clip + Catmull-Rom history) and mode 3's
+    // (MSAA frame, geometry edges taken from the current frame). Compiled on the first press that
+    // selects the mode, so a page that never leaves mode 0 or 1 keeps work list item 5's startup.
+    Shader sh_taa2;
+    Shader sh_taa_msaa;
+    TaaLoc taa2;
+    TaaLoc taa_msaa;
+    unsigned int msaa_fbo;     // X mode 3: 4x MSAA colour + depth renderbuffers, resolved into taa_cur
+    unsigned int msaa_color;
+    unsigned int msaa_depth;
+    int msaa_w, msaa_h;
     // Work list item 10: the whole world set compiled with LIT_OBJECTS, so its shadow and bounce
     // rays also walk the cars. Compiled on the first Q press; the static programs stay untouched.
     int obj_ready;
@@ -579,11 +608,7 @@ typedef struct Gpu {
     struct Lit lit_face_obj, lit_path_face_obj;
     struct Lit lit_face_night_obj, lit_path_face_night_obj;
     struct Lit lit_vgi_obj, lit_vgi_night_obj;
-    struct TaaLoc {
-        int cur_loc, depth_loc, hist_loc, len_loc, inv_vp_loc, prev_vp_loc;
-        int eye_loc, prev_eye_loc, has_history_loc, history_max_loc, depth_tol_loc;
-        int cars_loc, car_count_loc;   // work list item 10: the instance records the resolve reads
-    } taa;
+    TaaLoc taa;
 } Gpu;
 
 // Axis-aligned box standing on the ground: center.y == size.y / 2.
