@@ -1,11 +1,11 @@
-name: Copy raylib_3D_test HTML to GitHub Pages
+name: Copy raytrace_ps2_test HTML to GitHub Pages
 
 on:
   push:
     branches: [main]
     paths:
-      - "raylib_3D_test/raylib_3D_test.html"
-      - ".github/workflows/publish-pages.yml"
+      - "raytrace_ps2_test/raytrace_ps2_test.html"
+      - ".github/workflows/publish-pages-raytrace_ps2_test.yml"
   workflow_dispatch:
 
 permissions:
@@ -19,8 +19,8 @@ jobs:
 
       - name: Check committed HTML
         run: |
-          test -s raylib_3D_test/raylib_3D_test.html
-          grep -q '<!DOCTYPE html>' raylib_3D_test/raylib_3D_test.html
+          test -s raytrace_ps2_test/raytrace_ps2_test.html
+          grep -q '<!DOCTYPE html>' raytrace_ps2_test/raytrace_ps2_test.html
 
       - name: Copy into the Pages repo
         env:
@@ -33,17 +33,17 @@ jobs:
           fi
           dir="$(mktemp -d)"
           git clone --depth 1 "https://x-access-token:${PAGES_TOKEN}@github.com/chetgdp/chetgdp.github.io.git" "$dir"
-          cp raylib_3D_test/raylib_3D_test.html "$dir/raylib_3D_test.html"
+          cp raytrace_ps2_test/raytrace_ps2_test.html "$dir/raytrace_ps2_test.html"
           cd "$dir"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add raylib_3D_test.html
+          git add raytrace_ps2_test.html
           if git diff --cached --quiet; then
-            echo "raylib_3D_test.html is already up to date"
+            echo "raytrace_ps2_test.html is already up to date"
             exit 0
           fi
-          git commit -m "Copy raylib_3D_test.html from grokbot_play ${GITHUB_SHA}"
-          # The three copy workflows can run at once and each pushes to the same branch.
+          git commit -m "Copy raytrace_ps2_test.html from grokbot_play ${GITHUB_SHA}"
+          # The copy workflows can run at once and each pushes to the same branch.
           # They touch different files, so rebasing onto the other's commit never conflicts.
           for attempt in 1 2 3 4 5; do
             git push origin main && exit 0
