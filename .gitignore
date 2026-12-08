@@ -7,3 +7,4 @@ result
 result-*
 node_modules/
 three_test.bundle.js
+measurement/

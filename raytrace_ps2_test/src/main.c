@@ -4,8 +4,10 @@
 
 extern void ensure_half_target(Scene *s);
 extern void blur_half_target(Scene *s);
+extern Texture2D denoise_half_target(Scene *s);
 
 void load_scene_preset(Scene *s, int preset) {
+  svgf_reset(s);
   s->trace.preset = preset;
   s->spec = DEFAULT_SCENE_PRESETS[preset];
   generate_world(s);
@@ -31,17 +33,21 @@ static void frame(void) {
 
   for (int k = 0; k < SCENE_PRESETS; k++)
     if (IsKeyPressed(KEY_ONE + k) && k != s->trace.preset) load_scene_preset(s, k);
+  int reset = 0;
   if (IsKeyPressed(KEY_T)) {
     s->trace.mode = (s->trace.mode + 1) % 3;
     if (s->trace.mode == TRACE_BRUTE && s->world.tri_count > BRUTE_FORCE_MAX_TRIS) s->trace.mode = TRACE_OFF;
+    reset = 1;
   }
 
-  if (IsKeyPressed(KEY_B)) s->light.bounce = !s->light.bounce;
-  if (IsKeyPressed(KEY_H)) s->light.bounce_div = s->light.bounce_div == 1 ? 2 : s->light.bounce_div == 2 ? 4 : 1;
-  if (IsKeyPressed(KEY_N)) s->light.blur = !s->light.blur;
-  if (IsKeyPressed(KEY_R)) s->light.ray_step = (s->light.ray_step + 1) % BOUNCE_RAY_STEPS;
-  if (IsKeyPressed(KEY_K)) s->light.bounce_shadow_stride = s->light.bounce_shadow_stride >= 32 ? 1 : s->light.bounce_shadow_stride * 2;
-  if (IsKeyPressed(KEY_G)) s->light.blue_noise = !s->light.blue_noise;
+  if (IsKeyPressed(KEY_B)) { s->light.bounce = !s->light.bounce; reset = 1; }
+  if (IsKeyPressed(KEY_H)) { s->light.bounce_div = s->light.bounce_div == 1 ? 2 : s->light.bounce_div == 2 ? 4 : 1; reset = 1; }
+  if (IsKeyPressed(KEY_N)) { s->light.blur_mode = (s->light.blur_mode + 1) % 4; reset = 1; }
+  if (IsKeyPressed(KEY_R)) { s->light.ray_step = (s->light.ray_step + 1) % BOUNCE_RAY_STEPS; reset = 1; }
+  if (IsKeyPressed(KEY_K)) { s->light.bounce_shadow_stride = s->light.bounce_shadow_stride >= 32 ? 1 : s->light.bounce_shadow_stride * 2; reset = 1; }
+  if (IsKeyPressed(KEY_G)) { s->light.noise_mode = (s->light.noise_mode + 1) % 3; reset = 1; }
+  if (IsKeyPressed(KEY_P)) { s->light.path_trace = !s->light.path_trace; reset = 1; }
+  if (reset) svgf_reset(s);
 
   // Click captures the pointer (browsers require a gesture). After that, movement
   // alone looks around. Escape releases the lock. No button hold required.
@@ -86,27 +92,41 @@ static void frame(void) {
 
   float vp[3] = { eye.x, eye.y, eye.z };
   SetShaderValue(s->gpu.sh_sky, s->gpu.view_loc_sky, vp, SHADER_UNIFORM_VEC3);
-  for (int p = 0; p < 3; p++) SetShaderValue(s->gpu.lit[p].sh, s->gpu.lit[p].view_loc, vp, SHADER_UNIFORM_VEC3);
+  for (int p = 0; p < 4; p++) {
+    SetShaderValue(s->gpu.lit[p].sh, s->gpu.lit[p].view_loc, vp, SHADER_UNIFORM_VEC3);
+    SetShaderValue(s->gpu.lit_path[p].sh, s->gpu.lit_path[p].view_loc, vp, SHADER_UNIFORM_VEC3);
+  }
   bind_trace_data(s);
   int traced = s->light.bounce && s->trace.mode == TRACE_BVH;
-  int half = traced && s->light.bounce_div > 1;
+  int half = traced;   // every bounce_div (full included) goes through the bounce target and its filters
 
   perf_begin_gpu();
   if (half) {
     ensure_half_target(s);
+    int aux = s->light.blur_mode >= 2;       // a-trous and svgf also need the normal plane
     // Unbound while rendering into it: WebGL rejects a draw whose program samples its own target.
-    rlActiveTextureSlot(HALF_UNIT); rlDisableTexture(); rlActiveTextureSlot(0);
+    rlActiveTextureSlot(HALF_UNIT); rlDisableTexture();
+    rlActiveTextureSlot(AUX_UNIT); rlDisableTexture();
+    rlActiveTextureSlot(0);
     BeginTextureMode(s->gpu.half);
+    rlActiveDrawBuffers(aux ? 2 : 1);        // attachment 1 is the normal plane
     ClearBackground((Color){ 0, 0, 0, 0 });   // a = 0 marks texels with no geometry
     // Blending off: alpha carries the view distance, not coverage.
     rlDisableColorBlend();
+    Matrix view_proj;
     BeginMode3D(cam);
-      draw_world(s, cam, LIT_HALF);
+      view_proj = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
+      draw_world(s, cam, aux ? LIT_HALF_AUX : LIT_HALF);
     EndMode3D();
     EndTextureMode();
-    if (s->light.blur) blur_half_target(s);
+    // The accumulator reads the finished half target and the normal plane, and writes its own
+    // history, so it runs after the half FBO is released.
+    if (s->light.blur_mode == 3) temporal_accumulate(s, view_proj, eye);
+    Texture2D bounce = s->gpu.half.texture;
+    if (s->light.blur_mode == 1) blur_half_target(s);
+    else if (aux) bounce = denoise_half_target(s);
     rlEnableColorBlend();
-    rlActiveTextureSlot(HALF_UNIT); rlEnableTexture(s->gpu.half.texture.id); rlActiveTextureSlot(0);
+    rlActiveTextureSlot(HALF_UNIT); rlEnableTexture(bounce.id); rlActiveTextureSlot(0);
   }
   BeginDrawing();
   ClearBackground((Color){ 214, 227, 235, 255 });

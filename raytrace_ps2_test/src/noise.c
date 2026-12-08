@@ -1,5 +1,5 @@
 // noise.c
-// blue noise threshold map by void-and-cluster (Ulichney 1993), built at startup: no asset file.
+// blue noise rank maps by void-and-cluster (Ulichney 1993), built at startup: no asset file.
 #include "game.h"
 #include <stdint.h>
 #include <string.h>
@@ -35,7 +35,9 @@ static void rebuild_energy(void) {
   for (int i = 0; i < NN; i++) if (on[i]) splat(i, 1.0f);
 }
 
-void blue_noise_build(unsigned char *out) {
+// One void-and-cluster map. seed picks the initial pattern, so two calls with different seeds
+// give two independent maps with the same spectrum.
+static void vac_ranks(uint32_t seed) {
   const float sigma = 1.5f;   // Ulichney's value; smaller gives white-looking noise, larger gives a grid
   for (int y = 0; y < N; y++)
     for (int x = 0; x < N; x++) {
@@ -45,7 +47,7 @@ void blue_noise_build(unsigned char *out) {
 
   // Initial pattern: a tenth of the cells, from a fixed xorshift seed, then relaxed until the
   // tightest cluster is also the largest void.
-  uint32_t r = 0x9E3779B9u;
+  uint32_t r = seed;
   int ones = NN / 10;
   memset(on, 0, sizeof(on));
   for (int placed = 0; placed < ones;) {
@@ -78,5 +80,24 @@ void blue_noise_build(unsigned char *out) {
     on[v] = 1; splat(v, 1.0f);
     rank_of[v] = k;
   }
-  for (int i = 0; i < NN; i++) out[i] = (unsigned char)(rank_of[i] * 256 / NN);
+}
+
+// out8: the legacy BLUE_NOISE_SIZE^2 byte map, ranks scaled 0-255 (mode 1 must not move).
+// out_rgba: two 16-bit rank maps packed low byte / high byte, for the 2D jitter of the new mode.
+void blue_noise_build(unsigned char *out8, unsigned char *out_rgba) {
+  vac_ranks(0x9E3779B9u);
+  for (int i = 0; i < NN; i++) {
+    out8[i] = (unsigned char)(rank_of[i] * 256 / NN);
+    if (!out_rgba) continue;
+    out_rgba[4 * i + 0] = (unsigned char)(rank_of[i] & 255);
+    out_rgba[4 * i + 1] = (unsigned char)(rank_of[i] >> 8);
+  }
+  if (!out_rgba) return;
+  // A different initial pattern makes the second map independent of the first, so the two
+  // per-pixel jitter axes are not a single shifted pattern.
+  vac_ranks(0x2545F491u);
+  for (int i = 0; i < NN; i++) {
+    out_rgba[4 * i + 2] = (unsigned char)(rank_of[i] & 255);
+    out_rgba[4 * i + 3] = (unsigned char)(rank_of[i] >> 8);
+  }
 }

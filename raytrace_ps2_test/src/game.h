@@ -43,9 +43,11 @@ void init_shaders(Scene *s);
 void init_world_meshes(Scene *s);  // unloads any previous world models first
 void bind_trace_data(Scene *s);    // per frame: node/tri textures to their units, mode and count uniforms
 void draw_world(Scene *s, Camera3D cam, enum LitPass pass);
+void svgf_reset(Scene *s);         // drop accumulated history after a setting or scene change
+void temporal_accumulate(Scene *s, Matrix vp, Vector3 eye);  // reproject + blend one SVGF frame
 
 // noise.c
-void blue_noise_build(unsigned char *out);  // BLUE_NOISE_SIZE^2 bytes, ranks scaled to 0-255
+void blue_noise_build(unsigned char *out8, unsigned char *out_rgba);  // legacy byte map + two packed 16-bit rank maps
 
 // main.c
 void load_scene_preset(Scene *s, int preset);  // generate, build, upload, mesh, respawn

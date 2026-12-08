@@ -180,10 +180,26 @@ typedef struct Lighting {
     int ray_step;           // index into DEFAULT_BOUNCE_RAYS; the R key cycles it
     int bounce;             // 1 traced bounce, 0 flat sky ambient; the B key flips it
     int bounce_div;         // bounce target is the framebuffer divided by this: 1 full, 2 half, 4 quarter; the H key cycles it
-    int blur;               // 1 runs the edge-aware blur on the half-resolution bounce; the N key flips it
-    int blur_radius_px;     // [chosen] screen pixels each side; divided by bounce_div into bounce texels
-    int blue_noise;         // 1 rotates the bounce rays by a blue noise map instead of IGN; the G key flips it
+    int blur_mode;          // bounce filter: 0 off, 1 distance blur, 2 a-trous denoise; the N key cycles it
+    int blur_radius_px;     // [chosen] distance blur: screen pixels each side, divided by bounce_div into bounce texels
+    int atrous_passes;      // a-trous passes: step sizes 1, 2, 4, ... in bounce texels
+    float atrous_sigma_n;   // a-trous normal edge stop, exponent on dot(centre, tap) normal
+    float atrous_sigma_z;   // a-trous depth edge stop, in units of the per-step depth gradient
+    float atrous_sigma_l;   // a-trous luminance edge stop; 0 disables the weight
+    int noise_mode;         // bounce ray noise: 0 IGN, 1 legacy blue map, 2 shifted Hammersley; the G key cycles it
     int bounce_shadow_stride; // [chosen] 1 in this many bounce hits traces its sun shadow ray; 1 = all
+    int path_trace;         // 1 replaces the one-bounce estimate with a multi-bounce path trace; the P key flips it
+    int path_max_bounces;   // path trace: cosine continuations after the first bounce, NEE at every hit
+    // SVGF temporal accumulation: per-pixel exponential history weight and its rejection rules.
+    float svgf_alpha_min;   // [chosen] floor on the new sample's weight, so the history forgets in ~1/alpha frames
+    float svgf_history_max; // [chosen] cap on the accumulated sample count, in frames
+    float svgf_reject_k;    // [chosen] history is dropped when the new luma leaves this many standard deviations
+    float svgf_reset_k;     // [chosen] a sample this many standard deviations out is a lighting change, not a firefly
+    float svgf_moment_alpha; // [chosen] fixed blend rate of the variance estimate, independent of the colour history
+    float svgf_var_floor;   // [chosen] variance floor, keeps the rejection test meaningful on a flat region
+    float svgf_depth_tol;   // [chosen] previous view-distance tolerance, relative to distance, for valid reprojection
+    float svgf_normal_tol;  // [chosen] minimum dot between current and previous normal for valid reprojection
+    float svgf_sigma_l;     // [chosen] a-trous luminance edge stop, in accumulated-luma standard deviations
 } Lighting;
 
 // Side of the blue noise map; the pattern repeats every this many pixels.
@@ -214,9 +230,16 @@ enum TraceMode { TRACE_BVH, TRACE_BRUTE, TRACE_OFF };
 // Texture units for the half-resolution bounce and the blue noise map, after NODE_UNIT and TRI_UNIT.
 #define HALF_UNIT 3
 #define BLUE_UNIT 4
+#define AUX_UNIT 5              // normal + distance plane of the half-resolution bounce
+#define NOISE_UNIT 6            // second blue noise map for the 2D per-pixel jitter
+#define VAR_UNIT 7              // SVGF variance, sampled by the a-trous variant
+#define HIST_UNIT 8             // previous accumulated bounce colour, sampled by the temporal pass
+#define MOMENT_UNIT 9           // previous luminance moments, sampled by the temporal pass
+#define PRAUX_UNIT 10           // previous normal + view distance, for reprojection rejection
 
 // Lit program per pass, the value of LIT_MODE inside lit.fs.
-enum LitPass { LIT_INLINE, LIT_HALF, LIT_COMPOSITE };
+// LIT_HALF_AUX is LIT_HALF plus a second fragment output: the a-trous filter's normal plane.
+enum LitPass { LIT_INLINE, LIT_HALF, LIT_HALF_AUX, LIT_COMPOSITE };
 
 typedef struct Gpu {
     Model sky;              // cube, 900
@@ -224,18 +247,53 @@ typedef struct Gpu {
     int view_loc_sky;
     Shader sh_depth;        // world depth prepass: lit.vs with an empty fragment body
     // The world: traced sun shadow, traced bounce, sky. One program per pass (LIT_INLINE,
-    // LIT_HALF, LIT_COMPOSITE), each compiled with only its own path so the half-res bounce does
-    // not carry the composite's registers and the composite does not carry the trace loop's.
+    // LIT_HALF, LIT_HALF_AUX, LIT_COMPOSITE), each compiled with only its own path so the
+    // half-res bounce does not carry the composite's registers and the composite does not
+    // carry the trace loop's. LIT_HALF_AUX only exists for the a-trous denoiser's normal plane.
     struct Lit {
         Shader sh;
         int view_loc, trace_mode_loc, tri_count_loc, bounce_loc, nrays_loc, stride_loc, full_loc, blue_loc;
-    } lit[3];
+        int frame_loc;          // u_frame, nonzero only while SVGF is accumulating
+        int path_bounces_loc;   // -1 in the one-bounce programs, which compile the uniform out
+    } lit[4];
+    // One-bounce programs above, multi-bounce path programs below. Keeping both compiled means the
+    // P-off shaders are the exact ones from before, so their cost and image do not move.
+    struct Lit lit_path[4];
     Texture2D blue;         // R8 BLUE_NOISE_SIZE square, built by noise.c
+    Texture2D blue2;        // RGBA8: two 16-bit rank maps packed low byte / high byte, for the 2D jitter
     RenderTexture2D half;   // RGBA16F: rgb bounce light, a = view distance for the edge-aware upsample
-    RenderTexture2D half_tmp; // ping-pong partner of half for the separable blur
+    Texture2D half_aux;     // RGBA16F second attachment of half: rgb normal, a view distance (0 = no geometry)
+    RenderTexture2D half_tmp; // a-trous / blur scratch, never the filter destination back into half
+    RenderTexture2D half_alt; // second a-trous scratch, so no pass samples its own target
     Shader sh_blur;
     int blur_dir_loc;
     int blur_radius_loc;
+    Shader sh_atrous;
+    int atrous_aux_loc;
+    int atrous_var_loc;
+    int atrous_step_loc;
+    int atrous_sigma_n_loc;
+    int atrous_sigma_z_loc;
+    int atrous_sigma_l_loc;
+    int atrous_use_var_loc;
+    int atrous_sigma_v_loc;
+    // SVGF: temporal pass plus the variance-guided a-trous variant. The history and its
+    // luminance moments ping-pong, so the pass that writes a frame never samples it.
+    Shader sh_temporal;
+    struct TemporalLoc {
+        int cur_loc, aux_loc, prev_aux_loc, hist_loc, moments_loc;
+        int inv_vp_loc, prev_vp_loc, eye_loc, prev_eye_loc;
+        int has_history_loc, alpha_loc, hist_max_loc, reject_loc, reset_loc, moment_loc, var_floor_loc, depth_loc, normal_loc;
+    } temporal;
+    RenderTexture2D hist[2];   // rgb accumulated bounce, a = view distance; attachment 1 = moments
+    Texture2D moments[2];      // RGBA32F: mean luma, mean square, variance, history length
+    RenderTexture2D aux_prev;  // previous frame normal plane, copied after each temporal pass
+    int hist_index;            // slot holding the latest accumulated frame
+    int hist_valid;            // clear after a reset, so the next pass starts from the current sample
+    int svgf_frame;            // frame counter added to the sample seed only while svgf is active
+    Matrix prev_vp;            // previous frame view-projection, for reprojection
+    Vector3 prev_eye;
+    Shader sh_copy;
 } Gpu;
 
 // Axis-aligned box standing on the ground: center.y == size.y / 2.
