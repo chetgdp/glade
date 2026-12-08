@@ -9,6 +9,7 @@ uniform float u_sky_gain;    // sky radiance reaching a surface; also the bounce
 uniform float u_exposure;
 uniform int u_bounce;
 uniform int u_nrays;
+uniform int u_bounce_shadow_stride; // 1 in this many bounce hits traces its sun shadow ray
 uniform int u_mode;          // 0 bounce inline, 1 write bounce + distance to the half target, 2 read it back
 uniform sampler2D u_half;    // the half-resolution bounce target, for mode 2
 uniform vec2 u_full;         // full framebuffer size in pixels
@@ -39,6 +40,11 @@ vec3 indirectLight(vec3 p, vec3 n, float eps) {
     } else {
         rot = 2.0 * PI * ign(gl_FragCoord.xy);
     }
+    // Russian roulette on the bounce-hit shadow ray: 1 in K hits traces it and carries K times the
+    // sun term, so the mean is unchanged and only grain grows. The per-pixel offset spreads the
+    // tested rays over every elevation stratum; a fixed offset would bias the strata it skips.
+    int k = u_bounce_shadow_stride;
+    int off = int(ign(gl_FragCoord.xy + vec2(17.0, 31.0)) * float(k));
     for (int i = 0; i < u_nrays; i++) {
         float u = (float(i) + jit) / float(u_nrays);
         vec3 d = cosineDir(n, u, rot + 2.3999632 * float(i));
@@ -48,9 +54,10 @@ vec3 indirectLight(vec3 p, vec3 n, float eps) {
         vec3 hp = ro + d * t;
         vec3 hn = tri_normal(j);
         if (dot(hn, -d) < 0.0) hn = -hn;
+        if ((i + off) % k != 0) continue;
         float ndl = max(dot(hn, L), 0.0);
         float he = 1e-3 + 1e-4 * length(hp - viewPos);
-        float vis = ndl > 0.0 && !occluded(hp + hn * he, L) ? 1.0 : 0.0;
+        float vis = ndl > 0.0 && !occluded(hp + hn * he, L) ? float(k) : 0.0;
         sum += toLinear(tri_albedo(j)) * u_sun * (ndl * vis / PI);
     }
     return sum / float(u_nrays);

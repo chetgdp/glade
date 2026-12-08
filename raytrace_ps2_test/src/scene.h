@@ -183,6 +183,7 @@ typedef struct Lighting {
     int blur;               // 1 runs the edge-aware blur on the half-resolution bounce; the N key flips it
     int blur_radius_px;     // [chosen] screen pixels each side; divided by bounce_div into bounce texels
     int blue_noise;         // 1 rotates the bounce rays by a blue noise map instead of IGN; the G key flips it
+    int bounce_shadow_stride; // [chosen] 1 in this many bounce hits traces its sun shadow ray; 1 = all
 } Lighting;
 
 // Side of the blue noise map; the pattern repeats every this many pixels.
@@ -224,6 +225,7 @@ typedef struct Gpu {
     int lit_tri_count_loc;
     int lit_bounce_loc;
     int lit_nrays_loc;
+    int lit_stride_loc;
     int lit_mode_loc;
     int lit_full_loc;
     int lit_blue_loc;
@@ -330,6 +332,7 @@ typedef struct Perf {
     int next;               // slot the next frame writes
     int count;              // filled slots
     int gpu_ok;             // timer query extension present
+    int vsync_off;          // page opened with ?novsync: main loop on setTimeout(0), frame time ~ cost
     double shown_at;        // s, last readout update
     float fps, avg_ms, worst_ms, low1_fps, gpu_avg_ms;   // readout, over the last second
 } Perf;

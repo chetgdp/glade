@@ -40,6 +40,7 @@ static void frame(void) {
   if (IsKeyPressed(KEY_H)) s->light.bounce_div = s->light.bounce_div == 1 ? 2 : s->light.bounce_div == 2 ? 4 : 1;
   if (IsKeyPressed(KEY_N)) s->light.blur = !s->light.blur;
   if (IsKeyPressed(KEY_R)) s->light.ray_step = (s->light.ray_step + 1) % BOUNCE_RAY_STEPS;
+  if (IsKeyPressed(KEY_K)) s->light.bounce_shadow_stride = s->light.bounce_shadow_stride >= 32 ? 1 : s->light.bounce_shadow_stride * 2;
   if (IsKeyPressed(KEY_G)) s->light.blue_noise = !s->light.blue_noise;
 
   // Click captures the pointer (browsers require a gesture). After that, movement
@@ -122,6 +123,9 @@ static void frame(void) {
   draw_hud(s);
   EndDrawing();
   perf_end_gpu();
+  // Without vsync nothing stops the CPU queuing frames ahead of the GPU; finishing here makes
+  // frame time equal the frame's real cost instead of queue depth.
+  if (s->perf.vsync_off) EM_ASM(GLctx.finish());
 }
 
 int main(void) {
@@ -141,6 +145,8 @@ int main(void) {
   g.gpu.sky.materials[0].shader = g.gpu.sh_sky;
 
   DisableCursor(); // deferred until the next user click (browser requirement)
-  emscripten_set_main_loop(frame, 0, 1);
+  // simulate_infinite_loop = 0 so main returns and the timing call below runs. g is global.
+  emscripten_set_main_loop(frame, 0, 0);
+  if (g.perf.vsync_off) emscripten_set_main_loop_timing(EM_TIMING_SETTIMEOUT, 0);
   return 0;
 }

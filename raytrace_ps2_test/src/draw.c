@@ -39,6 +39,7 @@ void draw_hud(const Scene *s) {
                       s->light.bounce_div == 1 ? "full" : s->light.bounce_div == 2 ? "half" : "quarter", s->light.blur ? "on" : "off",
                       s->light.blue_noise ? "on" : "off"),
            10, 214, 20, tc);
+  DrawText(TextFormat("[K] bounce shadow 1 in %d hits", s->light.bounce_shadow_stride), 10, 238, 20, tc);
   DrawRectangle(w / 2 - 2, h / 2 - 2, 4, 4, (Color){ 255, 255, 255, 200 });
   const Dash *d = &s->dash;
   int window = d->active && d->ground && !d->jump_locked &&
@@ -169,6 +170,7 @@ void init_shaders(Scene *s) {
   SetShaderValue(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_sun"), &s->light.sun.x, SHADER_UNIFORM_VEC3);
   SetShaderValue(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_sky_gain"), &s->light.sky_gain, SHADER_UNIFORM_FLOAT);
   SetShaderValue(s->gpu.sh_lit, GetShaderLocation(s->gpu.sh_lit, "u_exposure"), &s->light.exposure, SHADER_UNIFORM_FLOAT);
+  s->gpu.lit_stride_loc = GetShaderLocation(s->gpu.sh_lit, "u_bounce_shadow_stride");
   s->gpu.lit_bounce_loc = GetShaderLocation(s->gpu.sh_lit, "u_bounce");
   s->gpu.lit_nrays_loc = GetShaderLocation(s->gpu.sh_lit, "u_nrays");
   s->gpu.lit_mode_loc = GetShaderLocation(s->gpu.sh_lit, "u_mode");
@@ -205,6 +207,7 @@ void bind_trace_data(Scene *s) {
   SetShaderValue(s->gpu.sh_lit, s->gpu.lit_tri_count_loc, &s->world.tri_count, SHADER_UNIFORM_INT);
   SetShaderValue(s->gpu.sh_lit, s->gpu.lit_bounce_loc, &s->light.bounce, SHADER_UNIFORM_INT);
   SetShaderValue(s->gpu.sh_lit, s->gpu.lit_nrays_loc, &DEFAULT_BOUNCE_RAYS[s->light.ray_step], SHADER_UNIFORM_INT);
+  SetShaderValue(s->gpu.sh_lit, s->gpu.lit_stride_loc, &s->light.bounce_shadow_stride, SHADER_UNIFORM_INT);
   float full[2] = { (float)GetRenderWidth(), (float)GetRenderHeight() };
   SetShaderValue(s->gpu.sh_lit, s->gpu.lit_full_loc, full, SHADER_UNIFORM_VEC2);
 }

@@ -62,6 +62,7 @@ static const Lighting DEFAULT_LIGHTING = {
     .blur = 1,
     .blur_radius_px = 8,        // [chosen] hid the grain at 64 rays in raylib_3D_test (4 half-res texels)
     .blue_noise = 0,
+    .bounce_shadow_stride = 1,  // [chosen] 1 = every bounce hit traces its shadow ray (exact); K key cycles 1/2/4/8/16/32
 };
 
 // Bounce rays per pixel the R key steps through: the counts step 4 of the spec measures.

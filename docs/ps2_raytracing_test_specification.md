@@ -16,7 +16,7 @@ The project is `raytrace_ps2_test/`. Steps 1-4 of the original plan are built. T
 - Target hardware: this machine only (Apple M5 Pro, 240 Hz display).
 
 ## Current state
-Nothing in `raytrace_ps2_test/` is committed yet. The files are marked to git with `git add -N` so the flake can see them.
+The project is committed in `c762da1`. The timer fallback and `?novsync` measurement mode (below) are uncommitted.
 
 The transformation as built:
 ```text
@@ -50,6 +50,7 @@ Keys:
 | H | Bounce resolution: full, half, quarter |
 | N | Blur on/off |
 | G | Blue noise on/off (also jitters elevation strata) |
+| K | Bounce-hit shadow ray on 1 in 1, 2, 4, 8, 16, 32 hits (weighted, so only grain changes) |
 
 Defaults: scene 4, BVH, 16 rays, half res, blur on, blue noise off.
 
@@ -65,7 +66,7 @@ All numbers: headless Brave, Metal, 960x540, spawn view, scene 4 (119,996 triang
 
 - BVH at scene 4: 72,765 nodes, depth 26, CPU build 57-59 ms in the browser.
 - So of 58 ms, ~10 ms is the shadow ray from each bounce hit and ~46 ms is the bounce `closest_hit` walk.
-- The wide-node traversal rewrite (current code) is NOT measured. It should cut texture reads per visit from 6-8 to 4 and halve stack traffic. Expected faster, unverified.
+- The wide-node traversal (current code) measures 45.2 ms in Firefox (ledger below). Not comparable with the Brave 58.1 ms: browser and timing method both changed.
 
 Visual comparison, user's judgement (scene 1, equal total rays):
 
@@ -90,6 +91,7 @@ P=4444; D=$(mktemp -d)
 cat > "$D/user.js" <<'PREFS'
 user_pref("privacy.resistFingerprinting", false);
 user_pref("webgl.sanitize-unmasked-renderer", false);
+user_pref("webgl.enable-privileged-extensions", true);
 PREFS
 geckodriver --port $P --binary /Applications/Firefox.app/Contents/MacOS/firefox >/tmp/gd.log 2>&1 & GD=$!
 trap 'kill $GD 2>/dev/null' EXIT
@@ -107,9 +109,10 @@ Notes:
 - Before trusting any number, confirm the renderer with `WEBGL_debug_renderer_info` through `/session/$SID/execute/sync`. If it ever says SwiftShader or llvmpipe, stop.
 - `macOS screencapture` fails from this terminal (no Screen Recording permission).
 
-Open problem, the first thing to solve: Firefox shows "GPU n/a". It exposes only `EXT_disjoint_timer_query` (the WebGL1 name) on WebGL2 contexts; `perf.c` asks only for `EXT_disjoint_timer_query_webgl2`. Firefox also caps rAF near 120 Hz here, so frame time is not cost. Candidate fixes, propose to the user one at a time:
-1. `perf.c` falls back to `EXT_disjoint_timer_query` and uses the same query enums (`0x88BF` TIME_ELAPSED, `0x8FBB` GPU_DISJOINT). Unknown whether Firefox times WebGL2 queries through it.
-2. A page flag that disables vsync (`emscripten_set_main_loop_timing(EM_TIMING_SETTIMEOUT, 0)`) and reports average frame time. Works without a timer, includes CPU time.
+GPU timing in Firefox, solved:
+- Firefox hides timer queries unless `webgl.enable-privileged-extensions` is true (set in the capture profile above only). It then exposes `EXT_disjoint_timer_query` (the WebGL1 name) on WebGL2; `perf.c` falls back to it with the same enums.
+- Open the page with `?novsync` for measurement. The main loop then runs on `setTimeout(0)` and calls `glFinish` after each frame. Without the finish, the CPU queues frames ahead of the GPU and timer queries include queue wait (seen: 736 ms GPU vs 119 ms frame). Without `?novsync`, Firefox under vsync also read GPU above frame time (98-110 ms vs 53-56 ms); do not use those numbers.
+- Under `?novsync`, frame time sits 4-5 ms above GPU time. Cause unverified (CPU and compositor time is the hypothesis).
 
 To vary a configuration for a capture without touching keys: copy `src/default.h` aside, edit `DEFAULT_SCENE_PRESET`, `.ray_step`, `.bounce_div`, `.blue_noise`, build, copy the HTML to `/tmp/<tag>.html`, restore `default.h`, rebuild. Always restore.
 
@@ -121,9 +124,22 @@ To vary a configuration for a capture without touching keys: copy `src/default.h
 - Check correctness after each traversal change: scene 1 with T = BVH vs brute force must show identical shadows.
 - One change per approval. Explain the technique before applying it.
 
+### Ledger
+Firefox headless, `?novsync`, spawn view, scene 4, 960x540, HUD GPU ms read from a screenshot 8 s after load.
+
+| Change | Configuration | GPU ms before | GPU ms after | Result |
+|---|---|---|---|---|
+| Noise floor: 3 runs, wide-node traversal | half res, 16 rays, blur on | n/a | 46.33, 45.68, 43.55 (mean 45.2, range 2.8) | Baseline |
+| Pass 2: bounce-hit shadow ray length cap (uncapped / 80 / 40 / 20 m), 3 runs each | half res, 16 rays, blur on | 45.0 uncapped (46.91, 44.49, 43.62) | 80 m 45.1, 40 m 44.5, 20 m 42.7 | Reverted: 80/40 m inside noise; 20 m -2.3 ms but visibly shifts the ground bounce (RMSE 0.066 vs 0 run-to-run) |
+| Cost split (temporary builds, reverted): bounce-hit shadow ray removed | half res, 16 rays, blur on | 45.2 | 23.49, 23.47, 23.08 (mean 23.3) | Measurement only: the bounce-hit shadow ray costs ~22 ms |
+| Cost split (temporary build, reverted): bounce off | as above, `.bounce = 0` | 45.2 | 2.06, 2.15, 2.10 (mean 2.1) | Measurement only: bounce `closest_hit` walk ~21 ms, raster + sun shadow ~2 ms |
+| Pass 2b: bounce-hit shadow ray on 1 in K hits, weight K (Russian roulette), K = 1 / 2 / 4, 3 runs each | half res, 16 rays, blur on | K=1: 40.50, 40.63, 40.49 (mean 40.5) | K=2: 35.6; K=4: 31.3 | Pending user judgement: K=4 -9.2 ms, visible speckle grain on the ground (RMSE 0.028 vs K=1; K=2 0.015). K=1 image identical to the 45.2 ms baseline yet 4.7 ms faster: drift between sessions exceeds the in-session noise, so compare only within one session |
+
+Changes smaller than ~3 ms at this configuration are inside the noise.
+
 ### Passes, in expected payoff order (all unmeasured)
-1. Measure the current wide-node traversal against the 58.1 ms baseline (same view, same configuration). Establish the noise floor.
-2. Bounce-hit shadow ray (~10 ms). Options: trace it only for a subset of rays; cap its length; skip it when the hit is far (fog hides it).
+1. Done: noise floor measured (ledger). The comparison against the 58.1 ms Brave baseline was not possible; to show the wide-node gain, measure the pre-rewrite traversal with the Firefox method.
+2. Done, reverted (ledger). A length cap saves at most ~2 ms; the bounce-hit shadow ray is not where most of the cost is. Untried: trace it for a subset of rays.
 3. Bounce ray length cap (e.g. 40 m, a `[chosen]` tunable). Far hits contribute little after fog; a cap lets `closest_hit` cull distant boxes. Misses beyond the cap return sky.
 4. BVH build tuning: bins 12 -> 16/32, leaf size 2/4/8, SAH traversal/intersection cost ratio. Depth 26 suggests imbalance. Re-measure GPU ms and build ms.
 5. Node boxes in half floats (RGBA16F, rounded outward) to halve node bandwidth.

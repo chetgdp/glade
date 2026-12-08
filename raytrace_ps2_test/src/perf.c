@@ -4,12 +4,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-// GPU time per frame via EXT_disjoint_timer_query_webgl2. Queries resolve a few frames late,
-// so a small FIFO of them is kept in flight. Numeric GL enums instead of extension fields,
-// because --closure 1 may rename property names it has no externs for.
+// GPU time per frame via EXT_disjoint_timer_query_webgl2, or EXT_disjoint_timer_query where
+// Firefox exposes only the WebGL1 name on WebGL2 contexts. Both use the WebGL2 query API with
+// the same enums. Queries resolve a few frames late, so a small FIFO of them is kept in flight.
+// Numeric GL enums instead of extension fields, because --closure 1 may rename property names
+// it has no externs for.
 //   0x88BF TIME_ELAPSED_EXT, 0x8FBB GPU_DISJOINT_EXT, 0x8867 QUERY_RESULT_AVAILABLE, 0x8866 QUERY_RESULT
 EM_JS(int, gpu_timer_init, (void), {
-  var ext = GLctx.getExtension("EXT_disjoint_timer_query_webgl2");
+  var ext = GLctx.getExtension("EXT_disjoint_timer_query_webgl2")
+         || GLctx.getExtension("EXT_disjoint_timer_query");
   globalThis["__gpuTimer"] = ext ? { pending: [], spare: [] } : null;
   return ext ? 1 : 0;
 });
@@ -40,9 +43,14 @@ EM_JS(float, gpu_timer_poll, (void), {
   }
   return ms;
 });
+// Measurement only: frame time under vsync is the display interval, not the frame's cost.
+EM_JS(int, page_flag_novsync, (void), {
+  return new URLSearchParams(location.search).has("novsync") ? 1 : 0;
+});
 
 void perf_init(Perf *p) {
   p->gpu_ok = gpu_timer_init();
+  p->vsync_off = page_flag_novsync();
 }
 
 static int cmp_float(const void *a, const void *b) {
@@ -99,9 +107,10 @@ void perf_end_gpu(void) { gpu_timer_end(); }
 // Graph full height is 16.7 ms (60 fps); lines at 8.3 ms (120 fps) and 4.2 ms (240 fps).
 void perf_draw(const Perf *p) {
   const Color txt = { 255, 255, 255, 235 };
-  DrawText(TextFormat("%.1f FPS   avg %.2f ms   worst %.2f ms   1%% low %.0f FPS",
-                      p->fps, p->avg_ms, p->worst_ms, p->low1_fps), 10, 10, 20, txt);
-  if (!p->gpu_ok) DrawText("GPU n/a (no EXT_disjoint_timer_query_webgl2)", 10, 34, 20, txt);
+  DrawText(TextFormat("%.1f FPS   avg %.2f ms   worst %.2f ms   1%% low %.0f FPS%s",
+                      p->fps, p->avg_ms, p->worst_ms, p->low1_fps,
+                      p->vsync_off ? "   vsync off" : ""), 10, 10, 20, txt);
+  if (!p->gpu_ok) DrawText("GPU n/a (no EXT_disjoint_timer_query)", 10, 34, 20, txt);
   else if (p->gpu_avg_ms < 0.0f) DrawText("GPU waiting for query results", 10, 34, 20, txt);
   else DrawText(TextFormat("GPU %.2f ms", p->gpu_avg_ms), 10, 34, 20, (Color){ 120, 220, 255, 235 });
 
