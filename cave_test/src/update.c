@@ -47,21 +47,33 @@ float noise1(float x) {
 }
 
 // Flicker: three octaves of noise. Slow breathing, a medium waver, and the fast puffing.
-// One value, level, drives intensity, colour temperature and the flame's look, so they agree.
+// One value, level, drives intensity, colour temperature and the centroid's rise, so they agree.
+// The renderer gets it as a multiplier over the reference intensity (lit.fs u_flicker).
 static void tick_fire(Fire *f, float dt) {
     f->prev = f->now;
     f->t += dt * f->rate;
     float t = (float)f->t;
     float level = 0.50f * noise1(t * 0.9f) + 0.33f * noise1(t * 2.6f + 17.0f) + 0.17f * noise1(t * 10.0f + 41.0f);
     level = Clamp((level - 0.5f) * 1.6f + 0.5f, 0.0f, 1.0f);    // stretch the octave sum back toward 0..1
-    float k = f->intensity * (1.0f + f->flicker_depth * (level - 0.5f));
+    float k = 1.0f + f->flicker_depth * (level - 0.5f);
     f->now.level = level;
-    f->now.color = Vector3Scale(Vector3Lerp(f->col_low, f->col_high, level), k);
+    f->now.flicker = Vector3Scale(Vector3Lerp(f->col_low, f->col_high, level), k);
     f->now.pos = (Vector3){
         f->base.x + f->sway.x * (2.0f * noise1(t * 1.7f + 5.0f) - 1.0f),
         f->base.y + f->light_y + f->sway.y * (2.0f * level - 1.0f),
         f->base.z,
     };
+    // The L key's tongues: each wanders on its own noise around the centroid and carries an equal
+    // share of what the core leaves, scaled by its own level.
+    float share = f->intensity * (1.0f - f->core_frac) / (float)FIRE_TONGUES;
+    for (int i = 0; i < FIRE_TONGUES; i++) {
+        float ph = (float)i * 7.31f;
+        float lv = Clamp(0.6f * noise1(t * 3.3f + ph) + 0.4f * noise1(t * 9.0f + ph * 1.7f), 0.0f, 1.0f);
+        float a = 2.0f * PI * ((float)i + 0.5f * noise1(t * 0.7f + ph)) / (float)FIRE_TONGUES;
+        float r = f->tongue_spread * (0.5f + 0.5f * noise1(t * 1.3f + ph * 2.3f));
+        f->tongue_pos[i] = (Vector3){ f->now.pos.x + r * cosf(a), f->now.pos.y + f->tongue_rise * lv, f->now.pos.z + r * sinf(a) };
+        f->tongue_rgb[i] = Vector3Scale(Vector3Lerp(f->col_low, f->col_high, lv), share * (0.4f + 1.2f * lv));
+    }
 }
 
 // Screen px to article em: px / (px per wall metre) / (wall metres per em).
