@@ -1,6 +1,8 @@
-# grokbot_play
+# Glade
 
-Monorepo for grokbot.
+Monorepo for graphics experimentation. Working on developing a style:
+
+>Ray and path tracing in WebGL2. The meshes have PS2 or lower level of polygon fidelity, and the polycount is what the test measures, not a PS2 art style. The lighting is high quality. Surfaces use PBR, because it is the best way to make surfaces interact with light. The style has no textures, or very few, because textures are a large part of a game's payload size. Procedural textures are computed on the fly with math in place of texture data.
 
 Each project is a directory at the root.
 

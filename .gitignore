@@ -8,3 +8,6 @@ result-*
 node_modules/
 three_test.bundle.js
 measurement/
+
+gfx/NoGraphicsAPI/
+gfx/practice/a.out
