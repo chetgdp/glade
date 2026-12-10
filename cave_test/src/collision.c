@@ -40,6 +40,10 @@ static void push(Vector3 *feet, Vector3 *vel, Vector3 n, float depth) {
 // The rock overhead, then the floor, under the axis.
 static void settle_y(Vector3 *feet, float eye_h, const Scene *s, Vector3 *vel, int *ground) {
     float fl, ce, r = s->solids.player_radius;
+    if (s->player.upper) {                            // the open: no rock; the plain's boxes are the floor (resolve_body)
+        if (feet->y < s->way.y_top - 1.0f) { feet->y = s->way.y_top; if (vel && vel->y < 0.0f) vel->y = 0.0f; *ground = 1; }
+        return;
+    }
     if (shell_heights(&s->shell, feet->x, feet->z, &fl, &ce) < 0) return;   // only if the wall pass failed; the tests count it
     float top = feet->y + eye_h + r;
     if (top > ce) { feet->y = ce - eye_h - r; if (vel && vel->y > 0.0f) vel->y = 0.0f; }
@@ -52,11 +56,13 @@ static void settle_y(Vector3 *feet, float eye_h, const Scene *s, Vector3 *vel, i
 
 // Clear of the boxes and the walls (the heights are settle_y's).
 static int xz_free(const Scene *s, Vector3 feet, float eye_h) {
-    float r = s->solids.player_radius;
-    for (int i = 0; i < s->solids.count; i++) {
+    const Colliders *bs = solids_of(s);
+    float r = bs->player_radius;
+    for (int i = 0; i < bs->count; i++) {
         Vector3 n;
-        if (capsule_box(feet, eye_h, r, &s->solids.items[i], &n) < -1e-3f) return 0;
+        if (capsule_box(feet, eye_h, r, &bs->items[i], &n) < -1e-3f) return 0;
     }
+    if (s->player.upper) return 1;
     Vector2 n2;
     return shell_inside(&s->shell, (Vector2){ feet.x, feet.z }) && shell_wall(&s->shell, feet.x, feet.z, r, &n2) >= r - 1e-3f;
 }
@@ -65,7 +71,8 @@ static int xz_free(const Scene *s, Vector3 feet, float eye_h) {
 // velocity component into each contact (so walls slide). *ground is set when a contact faces up
 // (n.y > 0.7) or the floor holds him.
 void resolve_body(Vector3 *feet, float eye_h, const Scene *s, Vector3 *vel, int *ground) {
-    const Colliders *bs = &s->solids;
+    const Colliders *bs = solids_of(s);
+    int upper = s->player.upper;
     const Shell *sh = &s->shell;
     float r = bs->player_radius;
     for (int pass = 0; pass < 10; pass++) {          // corners / two walls at once
@@ -78,20 +85,24 @@ void resolve_body(Vector3 *feet, float eye_h, const Scene *s, Vector3 *vel, int 
             if (n.y > 0.7f) *ground = 1;
             hit = 1;
         }
-        Vector2 n2;
-        float d = shell_wall(sh, feet->x, feet->z, r, &n2);
-        if (d < r - 1e-5f) { push(feet, vel, (Vector3){ n2.x, 0.0f, n2.y }, r + 1e-4f - d); hit = 1; }
+        if (!upper) {
+            Vector2 n2;
+            float d = shell_wall(sh, feet->x, feet->z, r, &n2);
+            if (d < r - 1e-5f) { push(feet, vel, (Vector3){ n2.x, 0.0f, n2.y }, r + 1e-4f - d); hit = 1; }
+        }
         if (!hit) break;
     }
     settle_y(feet, eye_h, s, vel, ground);
 }
 
 int body_free(const Scene *s, Vector3 feet, float eye_h) {
-    float r = s->solids.player_radius;
-    for (int i = 0; i < s->solids.count; i++) {
+    const Colliders *bs = solids_of(s);
+    float r = bs->player_radius;
+    for (int i = 0; i < bs->count; i++) {
         Vector3 n;
-        if (capsule_box(feet, eye_h, r, &s->solids.items[i], &n) < -1e-3f) return 0;
+        if (capsule_box(feet, eye_h, r, &bs->items[i], &n) < -1e-3f) return 0;
     }
+    if (s->player.upper) return feet.y >= s->way.y_top - 1.0f;
     const Shell *sh = &s->shell;
     if (!shell_inside(sh, (Vector2){ feet.x, feet.z })) return 0;
     Vector2 n2;
@@ -126,6 +137,8 @@ int move_body(Scene *s, Vector3 delta) {
 }
 
 // Still standing? Probe 5 cm down; snap there if it lands on something facing up.
+const Colliders *solids_of(const Scene *s) { return s->player.upper ? &s->way.solids : &s->solids; }
+
 int ground_probe(Scene *s) {
     Vector3 f = s->player.feet;
     f.y -= 0.05f;
@@ -165,6 +178,14 @@ void colliders_build(Scene *s) {
 int torch_clear(const Scene *s, Vector3 q) {
     float r = s->torch_spec.radius;
     const Shell *sh = &s->shell;
+    if (s->player.upper) {
+        const Colliders *bs = &s->way.solids;
+        for (int i = 0; i < bs->count; i++) {
+            Vector3 n;
+            if (capsule_box((Vector3){ q.x, q.y - r, q.z }, 0.0f, r, &bs->items[i], &n) < 0.0f) return 0;
+        }
+        return q.y > s->way.y_top;
+    }
     if (!shell_inside(sh, (Vector2){ q.x, q.z })) return 0;
     Vector2 n2;
     if (shell_wall(sh, q.x, q.z, r, &n2) < r) return 0;

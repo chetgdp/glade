@@ -186,6 +186,23 @@ static void frame(void) {
   s->frame.torch_rgb = Vector3Lerp(s->torch.prev_rgb, s->torch.rgb, alpha);
   text_frame(s, Lerp(s->scroll.prev, s->scroll.pos, alpha));
 
+  // The eye's exposure follows the day (0 cave .. 1 open air): the ACES input scale eases between the
+  // cave's and the day's. The sky box turns from the cave's passage to the day sky as he climbs the
+  // last metres of the shaft (by height, so a gap in the rock never flashes blue).
+  {
+    const DaySpec *D = &s->day_spec;
+    float d = s->esc.free ? s->day : 0.0f;
+    s->frame.exposure = s->light.exposure * Lerp(1.0f, D->exposure_scale, d);
+    float t = Clamp((eye.y - (s->way.y_top - D->sky_from)) / (D->sky_from - D->sky_to), 0.0f, 1.0f);
+    s->frame.sky = s->esc.free ? t * t * (3.0f - 2.0f * t) : 0.0f;
+    Shader sk[2] = { s->gpu.sh_sky, s->gpu.sh_sky_night };
+    for (int i = 0; i < 2; i++) {
+      SetShaderValue(sk[i], GetShaderLocation(sk[i], "u_day_dir"), &s->way.sun_dir, SHADER_UNIFORM_VEC3);
+      SetShaderValue(sk[i], GetShaderLocation(sk[i], "u_day_amt"), &s->frame.sky, SHADER_UNIFORM_FLOAT);
+      SetShaderValue(sk[i], GetShaderLocation(sk[i], "u_day_hor"), &D->horizon, SHADER_UNIFORM_VEC3);
+      SetShaderValue(sk[i], GetShaderLocation(sk[i], "u_day_zen"), &D->zenith, SHADER_UNIFORM_VEC3);
+    }
+  }
   SetShaderValue(s->gpu.sh_sky, s->gpu.view_loc_sky, &eye, SHADER_UNIFORM_VEC3);
   SetShaderValue(s->gpu.sh_sky_night, s->gpu.view_loc_sky_night, &eye, SHADER_UNIFORM_VEC3);
   bind_trace_data(s);

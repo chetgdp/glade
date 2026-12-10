@@ -14,6 +14,14 @@ uniform float u_sky_gain;
 uniform vec3 u_torch;
 uniform vec3 u_torch_rgb;
 uniform vec3 u_torch_falloff;   // soften, range_in, range_out (m)
+// The day, once out (lit.fs dayLight): the sun's direction toward it and its radiance, the sky fill,
+// the hut's box with the ramp along x that darkens the fill toward the pit (x_in, x_out, y of the plain).
+uniform vec3 u_day_dir;
+uniform vec3 u_day_sun;
+uniform vec3 u_day_sky;
+uniform vec3 u_hut_lo;
+uniform vec3 u_hut_hi;
+uniform vec3 u_day_ramp;
 const float PI = 3.14159265;
 // What a ray that leaves the cave meets: the passage behind the prisoners, dark and a little
 // cold. Display space, like every albedo; toLinear(this) is ~0.012, the old cave's cold fill.

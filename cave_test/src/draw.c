@@ -93,6 +93,13 @@ static void draw_chains_hud(const Scene *s) {
     const char *msg = "click to look around";
     DrawText(msg, (w - MeasureText(msg, 20)) / 2, h - 64, 20, (Color){ 255, 255, 255, 230 });
   }
+  int hint = ladder_hint(s);
+  if (hint) {
+    const char *msg = hint == 1 && s->lad.mode == LAD_CLIMB ? "W up   S down   Space let go" :
+                      hint == 1 ? "W climb the ladder" :
+                      hint == 3 ? "W climb down the ladder" : "W climb out   S down";
+    DrawText(msg, (w - MeasureText(msg, 20)) / 2, h - 96, 20, (Color){ 255, 220, 150, 235 });
+  }
   // WASD move   Space jump   Shift dash   Ctrl crouch   Enter chains: there for the first ten seconds.
   float fade = Clamp(1.0f - (e->free_t - 6.0f) / 4.0f, 0.0f, 1.0f);
   if (fade > 0.0f) {
@@ -964,6 +971,13 @@ static void init_lit_program(Scene *s, struct Lit *l, const char *vs, const char
   l->fire_loc = GetShaderLocation(sh, "u_fire");
   l->fire_r_loc = GetShaderLocation(sh, "u_fire_r");
   l->flicker_loc = GetShaderLocation(sh, "u_flicker");
+  l->exposure_loc = GetShaderLocation(sh, "u_exposure");
+  l->day_dir_loc = GetShaderLocation(sh, "u_day_dir");
+  l->day_sun_loc = GetShaderLocation(sh, "u_day_sun");
+  l->day_sky_loc = GetShaderLocation(sh, "u_day_sky");
+  l->hut_lo_loc = GetShaderLocation(sh, "u_hut_lo");
+  l->hut_hi_loc = GetShaderLocation(sh, "u_hut_hi");
+  l->day_ramp_loc = GetShaderLocation(sh, "u_day_ramp");
   l->torch_loc = GetShaderLocation(sh, "u_torch");
   l->torch_rgb_loc = GetShaderLocation(sh, "u_torch_rgb");
   l->torch_falloff_loc = GetShaderLocation(sh, "u_torch_falloff");
@@ -1204,6 +1218,20 @@ static void bind_lit(const Scene *s, struct Lit *l, int mode, const float *full)
   SetShaderValue(sh, l->fire_r_loc, &fire_r, SHADER_UNIFORM_FLOAT);
   SetShaderValue(sh, l->flicker_loc, &s->frame.flicker, SHADER_UNIFORM_VEC3);
   // The handheld torch: its own flicker is in its colour; 0 while it is unlit.
+  SetShaderValue(sh, l->exposure_loc, &s->frame.exposure, SHADER_UNIFORM_FLOAT);
+  {
+    // The day's lights are constant per scene (the way out is built once): the sun is in the lit
+    // set only while he is free, so the chained prisoner's view is the fire's alone.
+    const Exit *X = &s->way;
+    Vector3 sun = s->esc.free ? s->day_spec.sun : (Vector3){ 0, 0, 0 };
+    Vector3 ramp = { X->x_pit, X->x_mouth + 1.0f, X->y_top - 0.02f };
+    SetShaderValue(sh, l->day_dir_loc, &X->sun_dir, SHADER_UNIFORM_VEC3);
+    SetShaderValue(sh, l->day_sun_loc, &sun, SHADER_UNIFORM_VEC3);
+    SetShaderValue(sh, l->day_sky_loc, s->esc.free ? &s->day_spec.sky : &(Vector3){ 0, 0, 0 }, SHADER_UNIFORM_VEC3);
+    SetShaderValue(sh, l->hut_lo_loc, &X->hut_lo, SHADER_UNIFORM_VEC3);
+    SetShaderValue(sh, l->hut_hi_loc, &X->hut_hi, SHADER_UNIFORM_VEC3);
+    SetShaderValue(sh, l->day_ramp_loc, &ramp, SHADER_UNIFORM_VEC3);
+  }
   SetShaderValue(sh, l->torch_loc, &s->frame.torch, SHADER_UNIFORM_VEC3);
   SetShaderValue(sh, l->torch_rgb_loc, &s->frame.torch_rgb, SHADER_UNIFORM_VEC3);
   float tfo[3] = { s->torch_spec.soften, s->torch_spec.range_in, s->torch_spec.range_out };

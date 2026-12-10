@@ -23,6 +23,7 @@ Scene g = {
     .esc_p = DEFAULT_ESCAPE,
     .shell_spec = DEFAULT_SHELL,
     .torch_spec = DEFAULT_TORCH, .torch = { .on = 1 },
+    .exit_spec = DEFAULT_EXIT, .lad_p = DEFAULT_LADDER, .day_spec = DEFAULT_DAY,
 };
 
 // From the output end inward: the glyph meshes and the layout first (they only need the screen
@@ -39,7 +40,9 @@ void InitGame(void) {
     g.params.gravity = g.params.jump_speed * g.params.jump_speed / (2.0f * g.params.jump_height);
     shell_build(&g);
     colliders_build(&g);
+    exit_build(&g);
     reshackle(&g);
+    g.frame.exposure = g.light.exposure;
     tick(&g);                  // fill fire.now, so the first frame has light
     g.fire.prev = g.fire.now;
     g.view.off_prev = g.view.off;

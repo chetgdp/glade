@@ -43,6 +43,16 @@ int shell_inside(const Shell *sh, Vector2 p);
 int shell_heights(const Shell *sh, float x, float z, float *floor_y, float *ceil_y);   // triangle or -1
 float shell_wall(const Shell *sh, float x, float z, float r, Vector2 *n);  // nearest wall within r (negative: behind it)
 
+// exit.c: the way out (boxes over the plan's shaft hole), built after shell_build
+void exit_build(Scene *s);
+float exit_day(const Scene *s, Vector3 p);      // 0 in the cave .. 1 in the open
+
+// ladder.c: the ladder's rules. Returns 1 while the ladder owns the body this tick (no movement tick).
+int ladder_tick(Scene *s, enum KEYBINDS keys, enum KEYBINDS pressed);
+int ladder_hint(const Scene *s);                // 0 none, 1 "W climbs", 2 "S goes down", 3 "W: down the shaft"
+void movement_reset(Scene *s);
+const Colliders *solids_of(const Scene *s);     // the boxes of the zone he is in
+
 // cave.c: fills s->world.tris (allocated on first call, reused after) and face_refl from s->spec.
 void generate_world(Scene *s);
 

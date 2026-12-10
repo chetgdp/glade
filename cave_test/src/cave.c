@@ -1,7 +1,7 @@
 // cave.c
 // The cave as render triangles: the Grotte Chauvet's shell from shell.c (the plan's triangles as
-// floor and rock overhead, one vertical quad per wall segment, the modern shaft as a hexagonal
-// tube), the letters wall as a grid displaced by one rock height function in front of it, the fire
+// floor and rock overhead, one vertical quad per wall segment, the way out as boxes
+// (exit.c)), the letters wall as a grid displaced by one rock height function in front of it, the fire
 // pit, the two prisoners' heads. Fills World.tris and World.face_refl for the BVH, the raster and
 // the mirror.
 //
@@ -299,17 +299,17 @@ static void shell_tris(const Scene *s) {
     rock_face(af, bf, bc, u + 57.0f, v, in, 0);
     rock_face(af, bc, ac, u + 57.3f, v + 0.5f, in, 0);
   }
-  // The modern shaft: a hexagonal tube from the Brunel Chamber's rock up to its cap.
-  static const float sc[2] = PLAN_SHAFT_C;
-  Vector3 cap = { sc[0], sh->shaft_top, sc[1] };
-  for (int k = 0; k < PLAN_SHAFT_RING; k++) {
-    int a = plan_shaft_ring[k], b = plan_shaft_ring[(k + 1) % PLAN_SHAFT_RING];
-    Vector3 al = { plan_xz[a][0], sh->ceil_y[a], plan_xz[a][1] }, bl = { plan_xz[b][0], sh->ceil_y[b], plan_xz[b][1] };
-    Vector3 ah = { al.x, sh->shaft_top, al.z }, bh = { bl.x, sh->shaft_top, bl.z };
-    Vector3 in = { sc[0] - 0.5f * (al.x + bl.x), 0.0f, sc[1] - 0.5f * (al.z + bl.z) };
-    rock_face(al, bl, bh, (float)k * 1.3f + 91.0f, 0.5f * (al.y + ah.y), in, 0);
-    rock_face(al, bh, ah, (float)k * 1.3f + 91.5f, 0.5f * (al.y + ah.y) + 0.5f, in, 0);
-    rock_face(ah, bh, cap, (float)k + 120.0f, 3.0f, (Vector3){ 0, -1, 0 }, 0);
+}
+
+// The way out: the plain, the tube, the hut, the ladder (exit.c lists the boxes).
+static void exit_tris(const Scene *s) {
+  const ExitSpec *E = &s->exit_spec;
+  Color col[3] = { col_of(E->plain_albedo, 0.0f), col_of(E->hut_albedo, 1.0f), col_of(E->ladder_albedo, 0.0f) };
+  for (int i = 0; i < s->way.nbox; i++) {
+    const ExitBox *b = &s->way.box[i];
+    Vector3 c = { 0.5f * (b->lo.x + b->hi.x), 0.5f * (b->lo.y + b->hi.y), 0.5f * (b->lo.z + b->hi.z) };
+    Vector3 h = { 0.5f * (b->hi.x - b->lo.x), 0.5f * (b->hi.y - b->lo.y), 0.5f * (b->hi.z - b->lo.z) };
+    box(c, h, 0.0f, col[b->kind]);
   }
 }
 
@@ -333,6 +333,7 @@ void generate_world(Scene *s) {
   fire_pit(s);
   heads(s);
   shell_tris(s);
+  exit_tris(s);
   s->world.shell_tris = gen.n;
   const Room *R = &s->room;
   int budget = s->spec.triangle_budget < MAX_TRIANGLES ? s->spec.triangle_budget : MAX_TRIANGLES;

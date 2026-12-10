@@ -138,13 +138,15 @@ static void start_slide(Scene *s, enum SlideFrom from) {
 static int mantle_try(Scene *s, Vector3 fwd) {
   const MoveParams *p = &s->params;
   Player *pl = &s->player;
-  float r = s->solids.player_radius;
-  for (int i = 0; i < s->solids.count; i++) {
-    const Collider *b = &s->solids.items[i];
+  const Colliders *bs = solids_of(s);
+  float r = bs->player_radius;
+  for (int i = 0; i < bs->count; i++) {
+    const Collider *b = &bs->items[i];
     Vector3 lo = { b->center.x - b->size.x * 0.5f, 0, b->center.z - b->size.z * 0.5f };
     Vector3 hi = { b->center.x + b->size.x * 0.5f, b->center.y + b->size.y * 0.5f, b->center.z + b->size.z * 0.5f };
     float h = hi.y - pl->feet.y;
     if (h <= 0.05f || h > p->mantle_max_h) continue;
+    if (b->center.y - b->size.y * 0.5f > pl->feet.y + 0.5f) continue;   // an overhang (the hut's roof) is not a ledge
     float cx = Clamp(pl->feet.x, lo.x, hi.x), cz = Clamp(pl->feet.z, lo.z, hi.z);
     float dx = cx - pl->feet.x, dz = cz - pl->feet.z, d = sqrtf(dx * dx + dz * dz);
     if (d < 1e-4f || d > r + p->mantle_reach) continue;
@@ -175,13 +177,14 @@ static int wall_jump(Scene *s, Vector3 wish) {
   const MoveParams *p = &s->params;
   Player *pl = &s->player;
   float best = 1e9f; Vector3 n = { 0, 0, 0 };
-  for (int i = 0; i < s->solids.count; i++) {
+  const Colliders *bs = solids_of(s);
+  for (int i = 0; i < bs->count; i++) {
     Vector3 ni;
-    float gap = capsule_box(pl->feet, pl->eye_h, s->solids.player_radius, &s->solids.items[i], &ni);
+    float gap = capsule_box(pl->feet, pl->eye_h, bs->player_radius, &bs->items[i], &ni);
     if (gap <= p->wall_reach && fabsf(ni.y) < 0.7f && gap < best) { best = gap; n = ni; }
   }
   Vector2 n2;   // the cave's rock: vertical walls
-  float dw = shell_wall(&s->shell, pl->feet.x, pl->feet.z, s->solids.player_radius + p->wall_reach, &n2) - s->solids.player_radius;
+  float dw = pl->upper ? 1e9f : shell_wall(&s->shell, pl->feet.x, pl->feet.z, s->solids.player_radius + p->wall_reach, &n2) - s->solids.player_radius;
   if (dw <= p->wall_reach && dw < best) { best = dw; n = (Vector3){ n2.x, 0.0f, n2.y }; }
   if (best > p->wall_reach) return 0;
   float nl = sqrtf(n.x * n.x + n.z * n.z);
@@ -400,6 +403,16 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
     if (crouch_down && !m->crouch_stored && hspeed(pl->vel) > p->slide_min_speed) start_slide(s, SLIDE_FROM_LAND);
     s->air.from_dash_jump = 0;
   }
+}
+
+// Every movement state back to a standing start on the floor.
+void movement_reset(Scene *s) {
+    s->move = (MoveState){ .mode = MODE_WALK, .grounded = 1, .stamina = s->params.stamina_max };
+    s->dash = (Dash){ 0 };
+    s->air = (Air){ .last_crouch_tick = -100000 };
+    s->slide = (Slide){ 0 };
+    s->mantle = (Mantle){ 0 };
+    s->player.vel = (Vector3){ 0, 0, 0 };
 }
 
 void move_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed) {

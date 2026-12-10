@@ -96,6 +96,22 @@ vec3 torchLight(vec3 p, vec3 n, float eps) {
     return u_torch_rgb * (ndl / (PI * ds * ds)) * w;
 }
 
+// The day: the sun's direct light with one traced shadow, and the sky's fill. Only in the open and
+// in the passage; inside the cave they are zero and the fire is the only light. The sun is not in
+// the light grid, the reservoirs or the vertex bake (those carry the fire): like the torch it is a
+// direct term, and the bake runs without it. The fill stands in for the sky's bounce: strongest on
+// faces turned up, and darkened toward the pit by the ramp along the passage.
+vec3 dayLight(vec3 p, vec3 n, float eps) {
+    if (u_day_sun.r + u_day_sun.g + u_day_sun.b <= 0.0) return vec3(0.0);
+    bool inHut = all(greaterThan(p, u_hut_lo)) && all(lessThan(p, u_hut_hi));
+    if (!inHut && p.y < u_day_ramp.z) return vec3(0.0);
+    float t = inHut ? clamp((p.x - u_day_ramp.x) / (u_day_ramp.y - u_day_ramp.x), 0.0, 1.0) : 1.0;
+    vec3 lit = u_day_sky * ((0.5 + 0.5 * n.y) * t * t * (3.0 - 2.0 * t));
+    float ndl = dot(n, u_day_dir);
+    if (ndl > 0.0 && !(u_trace_mode == 0 && occluded(p + n * eps, u_day_dir, 1000.0))) lit += u_day_sun * ndl;
+    return lit;
+}
+
 #ifdef LIT_LIGHTS
 // Work list item 3: the light grid. A cell of the town grid holds the nearest few lights, and every
 // light is a point, so one shadow ray is exact for it. Without the BVH there is nothing cheap to
@@ -481,6 +497,7 @@ void main() {
     vec3 lit = (direct + alb * bounce) * u_flicker;
     // The handheld torch: direct light with its own shadow, in every set.
     lit += alb * torchLight(wp, n, eps);
+    lit += alb * dayLight(wp, n, eps);
 #ifdef LIT_LIGHTS
     // The L key's flame tongues: their records carry their own flicker, so they add as they are.
 #ifdef LIT_RIS

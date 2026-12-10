@@ -171,21 +171,14 @@ static void tick_view(View *v, const FrameInput *in, float dt, int chained) {
     v->off = Vector2Lerp(v->off, goal, k);
 }
 
-// Every movement state back to a standing start on the floor.
-static void movement_reset(Scene *s) {
-    s->move = (MoveState){ .mode = MODE_WALK, .grounded = 1, .stamina = s->params.stamina_max };
-    s->dash = (Dash){ 0 };
-    s->air = (Air){ .last_crouch_tick = -100000 };
-    s->slide = (Slide){ 0 };
-    s->mantle = (Mantle){ 0 };
-    s->player.vel = (Vector3){ 0, 0, 0 };
-}
-
 // The chains hold: the seat is the view's eye, on the floor. Used at start and by Enter.
 void reshackle(Scene *s) {
     s->esc = (Escape){ 0 };
     movement_reset(s);
+    s->lad = (Ladder){ 0 };
+    s->day = 0.0f;
     Player *pl = &s->player;
+    pl->upper = 0;
     pl->feet = (Vector3){ s->view.eye.x, 0.0f, s->view.eye.z };
     pl->eye_h = s->view.eye.y;
     Vector3 d = Vector3Subtract(s->view.target, s->view.eye);
@@ -201,6 +194,12 @@ void reshackle(Scene *s) {
     s->torch.prev_rgb = s->torch.rgb;
 }
 
+// The eye's adaptation to the day: the exposure and the sky follow this (0 cave .. 1 open air).
+static void tick_day(Scene *s, float dt) {
+    float target = s->esc.free ? exit_day(s, eye_of(&s->player)) : 0.0f;
+    s->day += (target - s->day) * (1.0f - expf(-s->day_spec.adapt_rate * dt));
+}
+
 // The tick the chains break: stand up from where the head was, so the camera does not jump.
 static void break_chains(Scene *s) {
     Player *pl = &s->player;
@@ -209,6 +208,8 @@ static void break_chains(Scene *s) {
     pl->eye_h = eye.y + s->view.off.y;
     pl->prev_eye = eye_of(pl);
     movement_reset(s);
+    s->lad = (Ladder){ 0 };
+    pl->upper = 0;
     s->torch.on = 1;           // the torch comes on with the freedom; F turns it off
 }
 
@@ -227,8 +228,9 @@ void tick(Scene *s) {
     if (s->esc.free && !was_free) break_chains(s);
 
     if (s->esc.free) {
-        move_tick(s, in->keys, in->pressed);
+        if (!ladder_tick(s, in->keys, in->pressed)) move_tick(s, in->keys, in->pressed);
     }
+    tick_day(s, dt);
     // After the body moved and the chains were settled this tick.
     if (in->torch) { s->torch.on = !s->torch.on; in->torch = 0; }
     tick_torch(s, dt);

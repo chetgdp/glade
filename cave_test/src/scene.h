@@ -266,6 +266,8 @@ typedef struct Frame {
     Vector3 fire;                // m, the core's centroid
     Vector3 flicker;             // linear rgb multiplier over the reference intensity
     Vector3 torch, torch_rgb;    // m, the handheld torch; its intensity times colour (0 while unlit)
+    float exposure;              // ACES input scale this frame: the cave's, eased toward the daylight's by Day
+    float sky;                   // 0..1, how much of the daytime sky the background shows
 } Frame;
 
 // Action bits, sampled from raylib keys. BIND_* avoids raylib's KEY_* scancodes.
@@ -289,6 +291,7 @@ typedef struct Player {
     float pitch;            // radians, +up
     Vector3 vel;            // m/s
     Vector3 prev_eye;       // eye at the previous tick, for render interpolation
+    int upper;              // 1: in the way out (exit.c boxes, no shell); 0: in the cave (shell.c)
 } Player;
 
 typedef struct SourceMouse {
@@ -484,6 +487,7 @@ typedef struct Torch {
     Vector3 rgb, prev_rgb;       // linear intensity times colour, this tick and the last
 } Torch;
 
+
 // Axis-aligned solid. The cave's walls are slabs, so wall jump and the collision code treat them
 // like the boxes they were written for.
 typedef struct Collider {
@@ -491,13 +495,86 @@ typedef struct Collider {
     Vector3 size;           // full width (x), height (y), depth (z)
 } Collider;
 
-#define MAX_COLLIDERS 16
+#define MAX_COLLIDERS 32
 
 typedef struct Colliders {
     Collider items[MAX_COLLIDERS];
     int count;
     float player_radius;    // sphere around the eye; keeps the near plane out of the rock
 } Colliders;
+
+// ---- the way out: the modern shaft up through Brunel's roof, a short passage, open air ----
+// Everything here is axis-aligned boxes (so the movement system's box collision works unchanged)
+// built by exit.c from the shell, over the plan's shaft hole. The passage runs along -x.
+// Tags as default.h: [doc] sourced, [chosen] picked.
+typedef struct ExitSpec {
+    float shaft_half;            // m, the tube's inner half-width (the "widened rabbit hole" is as wide)
+    float wall;                  // m, slab thickness of the tube and the hut
+    float passage_len;           // m, the tube to the open air
+    float hut_h;                 // m, the passage's headroom above the plateau
+    float roof;                  // m, the roof slab
+    float plateau_over;          // m, the plateau lies this far above the cave's highest rock
+    float plateau_thick;         // m
+    float plain;                 // m, the visible plain's half-size
+    float walk_out, walk_side, walk_back;   // m, how far the invisible walls let him walk from the mouth / each side / behind the hut
+    float wall_h;                // m, the invisible walls' height
+    float rail_x;                // m, the ladder's rails stand this far from the shaft centre toward +x
+    float rail_half;             // m, half the rail spacing
+    float rail_w;                // m, rail and rung thickness
+    float rung_gap;              // m
+    Vector3 plain_albedo, hut_albedo, ladder_albedo;   // linear
+} ExitSpec;
+
+#define EXIT_BOX_MAX 48
+typedef struct ExitBox { Vector3 lo, hi; int kind; } ExitBox;   // kind: 0 plain, 1 hut / tube rock, 2 ladder
+typedef struct Exit {
+    Vector2 c;                   // m, the shaft's centre (plan)
+    float y_floor;               // m, the Brunel floor under the ladder
+    float y_top;                 // m, the plateau, the passage floor and the ladder's last rung
+    float y_collar;              // m, the tube's slabs start here, just under Brunel's rock
+    float x_mouth, x_pit;        // m, the passage's open end and the tube's inner -x face
+    float head_clear;            // m, below this feet.y the ladder can be left in the open (head under the rock)
+    Vector2 stand;               // m, where the climber's feet are held (plan)
+    Vector3 hut_lo, hut_hi;      // m, the box the day's ramp runs in
+    Vector3 sun_dir;             // unit, toward the sun
+    int nbox;
+    ExitBox box[EXIT_BOX_MAX];   // what is drawn
+    Colliders solids;            // what stops him in the open (Player.upper)
+} Exit;
+
+// The ladder's rules (Source's ladders, simplified). default.h DEFAULT_LADDER.
+typedef struct LadderParams {
+    float climb_speed;           // m/s
+    float reach;                 // m, how far in front of the rails the grab volume starts
+    float grab_width;            // m, half-width of the volume along the rails
+    float face_dot;              // look . direction to the ladder needed to grab it
+    float snap_rate;             // 1/s, how fast the feet settle onto the stand point
+    float top_margin;            // m, the last rung is this far under the top
+    float topout_time, mount_time;   // s
+    float hop;                   // m, the arc over the pit
+    float off_speed;             // m/s, away from the ladder when he lets go
+    float off_up;                // m/s
+} LadderParams;
+
+enum { LAD_NONE, LAD_CLIMB, LAD_TOPOUT, LAD_MOUNT };
+typedef struct Ladder {
+    int mode;
+    float t;                     // s into a top-out or a mount
+    int armed;                   // W has been let go since the last mount or top-out: only then does "up" top out or mount
+    Vector3 from, to;
+} Ladder;
+
+// The sun, outdoors only (Exit.hut_* / y gate in lit.fs), and the eye's adaptation to it.
+typedef struct DaySpec {
+    float elevation, azimuth;    // deg: the sun's height, and its angle off the passage's axis
+    Vector3 sun;                 // linear radiance in the fire's units, times cos
+    Vector3 sky;                 // linear fill, times (0.5 + 0.5 n.y)
+    float exposure_scale;        // the ACES input scale at full daylight, over the cave's
+    float adapt_rate;            // 1/s
+    float sky_from, sky_to;      // m under the plateau: the background goes from the cave's dark to the day over these
+    Vector3 horizon, zenith;     // display-space sky colours
+} DaySpec;
+
 
 typedef struct FrameInput {
     float dt;                    // s, clamped to 0.1
@@ -670,6 +747,8 @@ struct Lit {
     int light_grid_loc, light_data_loc;       // light grid cell indices and the light records
     int light_origin_loc, light_cell_loc, light_dim_loc;   // the grid's cell space
     int fire_loc, fire_r_loc, flicker_loc;    // u_fire, u_fire_r (0 = point fire), u_flicker
+    int exposure_loc;                         // u_exposure, set every frame (the day eases it)
+    int day_dir_loc, day_sun_loc, day_sky_loc, hut_lo_loc, hut_hi_loc, day_ramp_loc;   // the sun (lit.fs dayLight)
     int torch_loc, torch_rgb_loc, torch_falloff_loc;   // u_torch, u_torch_rgb, u_torch_falloff (soften, range in, range out)
     int ray_max_loc;                          // u_ray_max: bounce ray distance cap, 0 = uncapped
     // The letters' walk (every world program is compiled with LIT_OBJECTS).
@@ -926,6 +1005,12 @@ typedef struct Scene {
     ShellSpec shell_spec;
     TorchSpec torch_spec;
     Torch torch;
+    ExitSpec exit_spec;
+    LadderParams lad_p;
+    DaySpec day_spec;
+    Exit way;
+    Ladder lad;
+    float day;                   // 0..1, how daylight-adapted the eye is
     Shell shell;
     EscapeParams esc_p;
     Escape esc;

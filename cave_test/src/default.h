@@ -211,6 +211,65 @@ static const TorchSpec DEFAULT_TORCH = {
     .rate = 1.0f,                // [chosen] the fire's octaves
 };
 
+// ---- the way out ----
+// The modern entrance: "a ten metre shaft through a hole in the roof of the huge Brunel Chamber"
+// [doc, donsmaps]; the sketch has it climbed in stages to a "widened rabbit hole" that runs out to
+// the cliff. Here: the ladder rises through the roof hole of the plan's shaft (chauvet_plan.h) into
+// a square tube, a 6 m passage runs along -x, and it opens onto a flat plain of open sky.
+// The plain lies above the highest rock of the cave, so nothing of the cave shows from it.
+static const ExitSpec DEFAULT_EXIT = {
+    .shaft_half = 0.8f,          // [chosen] 1.6 m inside: wider than the body (0.8 m), the plan's hole is 0.9 m round
+    .wall = 0.4f,                // [chosen]
+    .passage_len = 4.0f,         // [chosen] short: "a short passage at the top leading out"
+    .hut_h = 2.6f,               // [chosen] over the 2.1 m standing capsule
+    .roof = 0.4f,                // [chosen]
+    .plateau_over = 0.8f,        // [chosen] the plain sits over the dome of the Hillaire Chamber
+    .plateau_thick = 1.0f,       // [chosen]
+    .plain = 1400.0f,            // [chosen] under the 1500 m far plane: the plain runs out to the haze
+    .walk_out = 22.0f, .walk_side = 18.0f, .walk_back = 6.0f,   // [chosen] the invisible walls: he cannot walk off the world
+    .wall_h = 24.0f,             // [derived] a jump, an air jump and a mantle (1.1 + 1.1 + 1.6 m) cannot top it
+    .rail_x = 0.55f,             // [chosen] the rails stand on the tube's far (+x) side
+    .rail_half = 0.28f,          // [chosen] rails 0.56 m apart
+    .rail_w = 0.06f,             // [chosen]
+    .rung_gap = 0.75f,           // [chosen] extreme low poly: one box a rung
+    .plain_albedo = { 0.20f, 0.17f, 0.11f },    // [chosen] dry earth
+    .hut_albedo = { 0.45f, 0.38f, 0.30f },      // [chosen] limestone, as the cave's pale rock
+    .ladder_albedo = { 0.40f, 0.40f, 0.42f },   // [chosen] alloy (the sketch's catwalk and ladder)
+};
+
+// Source's ladders, simplified: in the volume in front of the rails and looking at them, W climbs
+// and S goes down, gravity is off, Space lets go.
+static const LadderParams DEFAULT_LADDER = {
+    .climb_speed = 200.0f * HU,  // [doc] Source SDK gamemovement.cpp MAX_CLIMB_SPEED 200 u/s (Deadlock's own is not public)
+    .reach = 0.9f,               // [chosen] m in front of the stand point
+    .grab_width = 0.5f,          // [chosen] m either side of the rails' middle
+    .face_dot = 0.5f,            // [chosen] looking within 60 degrees of the rails
+    .snap_rate = 12.0f,          // [chosen]
+    .top_margin = 0.6f,          // [chosen] the last climbing height under the top
+    .topout_time = 0.45f,        // [chosen] over the pit onto the passage floor, like the mantle's
+    .mount_time = 0.40f,         // [chosen]
+    .hop = 0.45f,                // [chosen]
+    .off_speed = 2.5f,           // [chosen]
+    .off_up = 1.5f,              // [chosen]
+};
+
+// The sun, once out: one directional light with a traced shadow, plus a sky fill. It lights only the
+// open air and the passage (lit.fs dayLight), so inside the cave the fire is still the only light.
+// Linear radiance in the fire's units: a sunlit pale surface comes out ~0.7 display at the day's
+// exposure, shade ~0.35. The eye adapts: the ACES input scale eases to exposure_scale in the
+// passage and over the plain, and back in the cave (about 1.5 s).
+static const DaySpec DEFAULT_DAY = {
+    .elevation = 30.0f,          // [chosen] deg: the sun reaches ~4.5 m along the floor under the 2.6 m roof, to the pit
+    .azimuth = 20.0f,            // [chosen] deg off the passage's axis, so the lit patch is slanted
+    .sun = { 6.0f, 5.6f, 4.9f }, // [chosen] warm white (~5500 K)
+    .sky = { 1.0f, 1.3f, 1.7f }, // [chosen] blue fill, about a sixth of the sun
+    .exposure_scale = 0.5f,      // [chosen] with the cave's 0.45: 0.225
+    .adapt_rate = 1.5f,          // [chosen] 1/s
+    .sky_from = 7.0f, .sky_to = 2.0f,   // [chosen] the background turns to the day sky as he climbs the last 5 m
+    .horizon = { 0.74f, 0.82f, 0.90f }, // [chosen] display space
+    .zenith = { 0.28f, 0.50f, 0.85f },  // [chosen]
+};
+
 static const View DEFAULT_VIEW = {
     .eye = { 0.0f, 1.0f, 2.6f },                 // [chosen] seated low, 2.6 m from the wall
     .target = { 0.0f, 1.30f, 0.0f },             // [chosen] a slight low angle: looks up ~6 deg, little keystone on the text
