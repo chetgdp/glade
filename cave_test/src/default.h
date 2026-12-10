@@ -26,12 +26,11 @@ static const CaveSpec DEFAULT_SCENE_PRESETS[SCENE_PRESETS] = {
 
 static const Room DEFAULT_ROOM = {
     .x0 = -4.5f, .x1 = 4.5f,                     // [chosen] wider than the view and its sway: the side walls only show in the bounce
-    .depth = 11.0f,                              // [chosen] past the fire (6.5) and the letters (4), then the passage
-    .ceil_front = 4.2f, .ceil_back = 5.0f,       // [chosen] above the top of the view (~2.6 m on the wall)
+    .depth = 11.0f,                              // [chosen] past the fire (6.5) and the letters (4): the prisoners' flat floor
+    .ceil_front = 4.2f,                          // [chosen] above the top of the view (~2.6 m on the wall); the chamber's rock goes on above
     .wall_bottom = -0.3f,                        // [chosen] the front wall's relief reaches under the floor
     .rock_scale = 2.6f,                          // [chosen] blocks ~0.7 m, layers ~0.45 m (the old cave's)
     .rock_relief = 0.16f,                        // [chosen] the old cave's 16 cm: faces read under the raking light
-    .side_relief = 0.25f,                        // [chosen] rougher where nothing has to be read
     .strata = 0.35f,                             // [chosen] sedimentary bands, as in a limestone cave
     .cavity = 0.35f,                             // [chosen]
     .rock_lo = { 0.16f, 0.125f, 0.10f },         // [chosen] shadowed rock (the old cave's)
@@ -41,7 +40,6 @@ static const Room DEFAULT_ROOM = {
     .floor_detail = 0.5f,                        // [chosen] earth is smoother than rock
     .wet_refl = 0.15f,                           // [chosen] a seep's sheen; the mirror keeps most of the rock's own light
     .floor_refl = 0.05f,                         // [chosen] trodden earth, barely
-    .wall_share = 0.55f, .floor_share = 0.18f, .ceil_share = 0.12f,   // [chosen] the wall is what is read; the rest only bounces
     .stone_albedo = { 0.10f, 0.09f, 0.08f },     // [chosen] soot-blackened
     .stones = 9,                                 // [chosen]
     .stone_ring = 0.32f,                         // [chosen] a ~0.6 m pit (the 10 Hz puffing below is a ~0.2 m pool fire's)
@@ -50,11 +48,10 @@ static const Room DEFAULT_ROOM = {
     .head_at = { { -0.50f, 0.64f, 1.75f }, { 0.55f, 0.62f, 1.80f } },   // [chosen] only the tops show at the bottom edge (16:10 frame)
     .head_r = { { 0.095f, 0.12f, 0.11f }, { 0.09f, 0.115f, 0.105f } },  // [chosen]
     .head_albedo = { 0.025f, 0.02f, 0.018f },    // [chosen] dark hair
-    .back_margin = 0.3f,                         // [chosen] the floor and walls end at depth; the body stops a radius short of this
     .pit_half = 0.45f,                           // [derived] stone ring 0.32 + a stone's half width 0.11, rounded up: the heat keeps you off
-    .pit_height = 6.0f,                          // [derived] taller than the cave (ceiling 5 m): a jump, an air jump and a mantle (1.1 + 1.1 + 1.6 m) still cannot top the flames
+    .pit_height = 12.0f,                         // [derived] up into the rock above (the chamber is 5.5-8 m here): a jump, an air jump and a mantle cannot top the flames
     .prisoner_half = { 0.25f, 0.20f },           // [derived] the shoulders' half width 0.21 and half depth 0.11, plus the body behind them
-    .prisoner_height = 6.0f,                     // [derived] the same: nobody stands on a prisoner
+    .prisoner_height = 12.0f,                    // [derived] the same: nobody stands on a prisoner
 };
 
 // Legibility sets most of these. Body em on the wall is up to 0.085 m; at 50 deg vertical fov from 2.6 m
@@ -138,6 +135,45 @@ static const EscapeParams DEFAULT_ESCAPE = {
     .break_shake_time = 0.6f,    // [chosen] s
     .stand_rate = 1.4f,          // [chosen] m/s: 1.0 to 1.7 m in half a second
     .fov_blend_time = 0.7f,      // [chosen] s: the view opens from 50 deg to Source's 90 at 4:3 as he stands
+};
+
+// ---- the Grotte Chauvet ----
+// Sources: Don Hitchcock, donsmaps.com/chauvetcave.html, its redrawn plan (images28/chauvetmapr.gif,
+// after Philippe & Fosse 2003 and Clottes 2003, topography Le Guillou & Maksud) and the plan's notes;
+// Sadier et al. 2012 / Genty et al. PNAS 2012 for the paleo-entrance. Map positions are where each
+// chamber's label points on that plan, read off the 10 m bar [doc traced]. Heights relative to the
+// Bear Hollows floor. [doc] = a figure the source gives; [chosen] = no figure given, estimated.
+static const Chamber DEFAULT_CHAMBERS[CHAMBERS] = {
+    // name               map (m E, m S)     floor   h_edge h_mid  radius
+    { "Entrance Chamber",   { 69.7f, 201.7f },  3.0f,  2.4f,  4.0f, 10.0f },  // [chosen] heights: "floor covered with scree", sealed by rockfall [doc]; rising to it
+    { "Brunel Chamber",     { 97.6f, 183.6f },  1.0f,  3.0f,  8.0f, 16.0f },  // [chosen] "vast and chaotic", "huge" [doc], no height given
+    { "Morel Chamber",      { 89.5f, 219.6f },  1.5f,  2.4f,  3.0f,  8.0f },  // [chosen] reached by "an uncomfortable crawl" [doc]; floored at the body's headroom
+    { "Recess of the Bears",{ 108.8f, 204.5f }, 1.0f,  2.4f,  3.5f,  6.0f },  // [chosen]
+    { "Bear Hollows",       { 76.7f, 151.1f },  0.0f,  5.5f,  8.0f, 22.0f },  // floor: "50 metre wide", "perfectly flat floor" [doc]; datum and heights [chosen], h_edge above the letters panel (4.6 m)
+    { "Red Panels Gallery", { 76.7f, 122.0f },  0.5f,  5.0f,  8.0f, 12.0f },  // [chosen] "high ceiling at its entrance, but the height decreases towards the back" [doc, no figure]
+    { "Cactus Gallery",     { 97.6f, 126.7f },  1.0f,  3.0f,  5.0f, 10.0f },  // [chosen] collapse blocks [doc]
+    { "Rouzaud Chamber",    { 97.6f,  97.6f },  2.5f,  2.4f,  2.4f,  8.0f },  // [chosen] "floor rises rapidly ... cannot stand upright" [doc]; held at min_headroom
+    { "Candle Gallery",     { 72.0f,  98.8f }, -1.0f,  2.6f,  6.0f, 10.0f },  // floor 1.5 m below the Red Panels Gallery [doc]; "high in places, low in places" [doc] -> heights [chosen]
+    { "Hillaire Chamber",   { 66.2f,  80.2f }, -1.0f,  4.0f, 17.0f, 15.0f },  // "about 30 metres in diameter" (radius) and "ceiling up to 17 metres" [doc]; floor and h_edge [chosen], "entrance ... is low" [doc]
+    { "Skull Chamber",      { 53.5f,  59.3f }, -2.0f,  3.0f,  9.0f, 12.0f },  // [chosen] ceiling "lower than the Hillaire Chamber", floor "resembles an amphitheatre" [doc]
+    { "Crosshatching",      { 38.3f,  34.9f }, -1.5f,  2.4f,  4.0f, 14.0f },  // [chosen] "low ceiling except in the central portion" [doc]
+    { "Megaloceros Gallery",{ 76.7f,  52.3f },  0.0f,  2.4f,  3.0f,  9.0f },  // [chosen] "the low ceiling ... allows only a single path" [doc]
+    { "End Chamber",        { 89.5f,  26.7f }, -4.0f,  5.0f, 12.0f, 14.0f },  // floor 4 m below the Megaloceros Gallery, "ceilings from five metres to 12 metres" [doc]
+    { "Sacristy",           { 76.7f,  12.8f }, -4.0f,  2.4f,  4.0f,  8.0f },  // [chosen] reached by a small corridor off the End Chamber, "the floor continues level" [doc]
+    { "Belvedere",          { 98.8f,  16.3f }, -2.0f,  2.4f,  3.0f,  6.0f },  // floor "two metres above the floor of the End Chamber" [doc]; heights [chosen]
+};
+
+static const ShellSpec DEFAULT_SHELL = {
+    .vault = 8.0f,               // [chosen] walls lean into the vault over 8 m: a 30 m chamber reaches h_mid in its middle
+    .min_headroom = 2.4f,        // [chosen] the walking capsule is 2.1 m (eye 1.7 + head sphere 0.4): crawls are raised to this
+    .floor_jitter = 0.12f,       // [chosen] facets on the floor; the trodden clay is near flat [doc: "perfectly flat" in the Bear Hollows]
+    .ceil_jitter = 0.6f,         // [chosen] the ceiling's "pockets and pendants" [doc] as faceting
+    .room_blend = 4.0f,          // [chosen]
+    .collapse_map = { 60.4f, 69.8f },   // the grey patch on the plan [doc traced]
+    .collapse_r = 5.0f,          // "about ten metres in diameter" [doc]
+    .collapse_depth = 4.0f,      // "four metres deep" [doc]
+    .shaft_height = 10.0f,       // "a ten metre shaft through a hole in the roof of the huge Brunel Chamber" [doc]
+    .shaft_r = 0.9f,             // [chosen] the widened "rabbit hole"; the plan's hexagon (build_plan.py)
 };
 
 static const Fire DEFAULT_FIRE = {

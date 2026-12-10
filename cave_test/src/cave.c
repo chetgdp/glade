@@ -1,12 +1,15 @@
 // cave.c
-// The cave as render triangles: the front wall the article lands on, the floor, the ceiling and
-// the two side walls, each a grid displaced by one rock height function; the fire pit; the two
-// prisoners' heads. Fills World.tris and World.face_refl for the BVH, the raster and the mirror.
+// The cave as render triangles: the Grotte Chauvet's shell from shell.c (the plan's triangles as
+// floor and rock overhead, one vertical quad per wall segment, the modern shaft as a hexagonal
+// tube), the letters wall as a grid displaced by one rock height function in front of it, the fire
+// pit, the two prisoners' heads. Fills World.tris and World.face_refl for the BVH, the raster and
+// the mirror.
 //
 // Form from the old cave's startup bake (rock_h.fs), moved from a texture into the geometry:
 // limestone in bedding layers with rounded ledges, fractured faces from warped ridged noise, a few
-// long thin fissures. The triangle budget sets the grid pitch, so the 1-4 keys change how much of
-// that form the polygons carry; lit.fs adds the detail below the polygons.
+// long thin fissures. The triangle budget sets the letters wall's grid pitch, so the 1-4 keys change
+// how much of that form the polygons carry; lit.fs adds the detail below the polygons. The shell is
+// extreme low poly at every preset: pure shape, about 2000 triangles for the whole cave.
 #include "game.h"
 #include <stdint.h>
 #include <stdlib.h>
@@ -250,6 +253,66 @@ static void heads(const Scene *s) {
   }
 }
 
+// --- the shell ---------------------------------------------------------------------------------
+
+// A triangle turned so its winding normal points along want (the interior side).
+static void tri_facing(Vector3 a, Vector3 b, Vector3 c, Vector3 want, Color col, float refl) {
+  Vector3 n = Vector3CrossProduct(Vector3Subtract(b, a), Vector3Subtract(c, a));
+  if (Vector3DotProduct(n, want) < 0.0f) tri(a, c, b, col, refl);
+  else tri(a, b, c, col, refl);
+}
+
+static void rock_face(Vector3 a, Vector3 b, Vector3 c, float u, float v, Vector3 want, int floor) {
+  const Room *R = gen.room;
+  if (floor) {
+    float t = 0.7f + 0.6f * fbm(u * 0.9f + 11.0f, v * 0.9f + 11.0f, 3);
+    tri_facing(a, b, c, want, col_of(Vector3Scale(R->floor_albedo, t), R->floor_detail), R->floor_refl);
+    return;
+  }
+  RockSample r = rock(u, v);
+  float t = r.tone * r.tone * (3.0f - 2.0f * r.tone);
+  Vector3 alb = Vector3Lerp(R->rock_lo, R->rock_hi, t);
+  if (r.wet > 0.5f) alb = Vector3Scale(alb, 0.8f);
+  tri_facing(a, b, c, want, col_of(alb, 1.0f), r.wet > 0.5f ? R->wet_refl : 0.0f);
+}
+
+static void shell_tris(const Scene *s) {
+  const Shell *sh = &s->shell;
+  for (int t = 0; t < PLAN_TRIS; t++) {
+    Vector3 f[3], k[3];
+    float cx = 0, cz = 0;
+    for (int j = 0; j < 3; j++) {
+      int i = plan_tri[t][j];
+      f[j] = (Vector3){ plan_xz[i][0], sh->floor_y[i], plan_xz[i][1] };
+      k[j] = (Vector3){ plan_xz[i][0], sh->ceil_y[i], plan_xz[i][1] };
+      cx += plan_xz[i][0] / 3.0f; cz += plan_xz[i][1] / 3.0f;
+    }
+    rock_face(f[0], f[1], f[2], cx, cz, (Vector3){ 0, 1, 0 }, 1);
+    if (!plan_tri_shaft[t]) rock_face(k[0], k[1], k[2], cx + 31.0f, cz + 7.0f, (Vector3){ 0, -1, 0 }, 0);
+  }
+  for (int e = 0; e < sh->seg_count; e++) {
+    int a = sh->seg[e][0], b = sh->seg[e][1];
+    Vector3 af = { plan_xz[a][0], sh->floor_y[a], plan_xz[a][1] }, bf = { plan_xz[b][0], sh->floor_y[b], plan_xz[b][1] };
+    Vector3 ac = { af.x, sh->ceil_y[a], af.z }, bc = { bf.x, sh->ceil_y[b], bf.z };
+    Vector3 in = { sh->seg_n[e].x, 0.0f, sh->seg_n[e].y };
+    float u = 0.5f * (af.x + bf.x) * 0.7f + 0.5f * (af.z + bf.z) * 0.7f, v = 0.25f * (af.y + bf.y + ac.y + bc.y);
+    rock_face(af, bf, bc, u + 57.0f, v, in, 0);
+    rock_face(af, bc, ac, u + 57.3f, v + 0.5f, in, 0);
+  }
+  // The modern shaft: a hexagonal tube from the Brunel Chamber's rock up to its cap.
+  static const float sc[2] = PLAN_SHAFT_C;
+  Vector3 cap = { sc[0], sh->shaft_top, sc[1] };
+  for (int k = 0; k < PLAN_SHAFT_RING; k++) {
+    int a = plan_shaft_ring[k], b = plan_shaft_ring[(k + 1) % PLAN_SHAFT_RING];
+    Vector3 al = { plan_xz[a][0], sh->ceil_y[a], plan_xz[a][1] }, bl = { plan_xz[b][0], sh->ceil_y[b], plan_xz[b][1] };
+    Vector3 ah = { al.x, sh->shaft_top, al.z }, bh = { bl.x, sh->shaft_top, bl.z };
+    Vector3 in = { sc[0] - 0.5f * (al.x + bl.x), 0.0f, sc[1] - 0.5f * (al.z + bl.z) };
+    rock_face(al, bl, bh, (float)k * 1.3f + 91.0f, 0.5f * (al.y + ah.y), in, 0);
+    rock_face(al, bh, ah, (float)k * 1.3f + 91.5f, 0.5f * (al.y + ah.y) + 0.5f, in, 0);
+    rock_face(ah, bh, cap, (float)k + 120.0f, 3.0f, (Vector3){ 0, -1, 0 }, 0);
+  }
+}
+
 // --- the cave ------------------------------------------------------------------------------------
 
 void generate_world(Scene *s) {
@@ -262,37 +325,26 @@ void generate_world(Scene *s) {
   gen.face_refl = s->world.face_refl;
   gen.room = &s->room;
   gen.n = 0;
-  gen.cap = s->spec.triangle_budget < MAX_TRIANGLES ? s->spec.triangle_budget : MAX_TRIANGLES;
+  gen.cap = MAX_TRIANGLES;
   gen.rng = 0x9e3779b9u;
 
-  // Props first: their count is fixed, and the rock grids share whatever the budget leaves.
+  // Props and the shell first: their counts are fixed, and the letters wall's grid gets whatever
+  // the budget leaves (at least SHELL_WALL_MIN, so preset 1 still has a wall to read).
   fire_pit(s);
   heads(s);
+  shell_tris(s);
+  s->world.shell_tris = gen.n;
   const Room *R = &s->room;
-  int grid = gen.cap - gen.n;
-  if (grid < 10) grid = 10;
-  // Every surface reaches past its neighbours by the overlap, so the displaced seams never open.
+  int budget = s->spec.triangle_budget < MAX_TRIANGLES ? s->spec.triangle_budget : MAX_TRIANGLES;
+  int grid = budget - gen.n;
+  if (grid < SHELL_WALL_MIN) grid = SHELL_WALL_MIN;
+  if (grid > MAX_TRIANGLES - gen.n) grid = MAX_TRIANGLES - gen.n;
+  // The panel reaches past the room by the overlap at the sides and the top; the shell's own wall
+  // stands 0.3 m behind it (PLAN_SETBACK).
   const float ov = 0.4f;
-  float top = fmaxf(R->ceil_front, R->ceil_back) + ov;
-  float W = R->x1 - R->x0, D = R->depth;
   Surface wall = { .O = { R->x0 - ov, R->wall_bottom, 0.0f }, .U = { 1, 0, 0 }, .V = { 0, 1, 0 }, .N = { 0, 0, 1 },
-                   .w = W + 2.0f * ov, .hgt = R->ceil_front + ov - R->wall_bottom, .relief = R->rock_relief };
-  Surface floor = { .O = { R->x0 - ov, 0.0f, -ov }, .U = { 0, 0, 1 }, .V = { 1, 0, 0 }, .N = { 0, 1, 0 },
-                    .w = D + ov, .hgt = W + 2.0f * ov, .relief = R->floor_relief, .floor = 1 };
-  Surface ceil = { .O = { R->x0 - ov, R->ceil_front, -ov }, .U = { 1, 0, 0 }, .V = { 0, 0, 1 }, .N = { 0, -1, 0 },
-                   .w = W + 2.0f * ov, .hgt = D + ov, .relief = R->side_relief, .u0 = 31.0f, .v0 = 7.0f,
-                   .slope = (R->ceil_back - R->ceil_front) / R->depth };
-  Surface left = { .O = { R->x0, -ov, -ov }, .U = { 0, 1, 0 }, .V = { 0, 0, 1 }, .N = { 1, 0, 0 },
-                   .w = top + ov, .hgt = D + ov, .relief = R->side_relief, .u0 = 57.0f, .v0 = 3.0f };
-  Surface right = { .O = { R->x1, -ov, -ov }, .U = { 0, 0, 1 }, .V = { 0, 1, 0 }, .N = { -1, 0, 0 },
-                    .w = D + ov, .hgt = top + ov, .relief = R->side_relief, .u0 = 91.0f, .v0 = 13.0f };
-  // The left wall's U is up and V along z, so its bedding runs vertically; harmless off-screen.
-  float side = 1.0f - R->wall_share - R->floor_share - R->ceil_share;
-  surface(&wall, (int)((float)grid * R->wall_share));
-  surface(&floor, (int)((float)grid * R->floor_share));
-  surface(&ceil, (int)((float)grid * R->ceil_share));
-  surface(&left, (int)((float)grid * 0.5f * side));
-  surface(&right, (int)((float)grid * 0.5f * side));
+                   .w = R->x1 - R->x0 + 2.0f * ov, .hgt = R->ceil_front + ov - R->wall_bottom, .relief = R->rock_relief };
+  surface(&wall, grid);
 
   s->world.tri_count = gen.n;
   s->world.face_count = gen.n;

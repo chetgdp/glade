@@ -28,13 +28,19 @@ void source_mouse_scale(SourceMouse *m, float *x, float *y);
 void source_mouse_apply(SourceMouse *m, float *yaw_deg, float *pitch_deg, float mouse_x, float mouse_y);
 float scale_fov_by_width_ratio(float fovDegrees, float ratio);
 
-// collision.c: vertical capsule vs boxes; the chamber is boxes (colliders_build)
+// collision.c: vertical capsule vs boxes (colliders_build) and the cave's shell (shell.c)
 float capsule_box(Vector3 feet, float eye_h, float r, const Collider *b, Vector3 *n);
-void resolve_body(Vector3 *feet, float eye_h, const Colliders *bs, Vector3 *vel, int *ground);
+void resolve_body(Vector3 *feet, float eye_h, const Scene *s, Vector3 *vel, int *ground);
 int move_body(Scene *s, Vector3 delta);
 int ground_probe(Scene *s);
 int body_free(const Scene *s, Vector3 feet, float eye_h);
 void colliders_build(Scene *s);
+
+// shell.c: the Grotte Chauvet from chauvet_plan.h and the chamber table
+void shell_build(Scene *s);
+int shell_inside(const Shell *sh, Vector2 p);
+int shell_heights(const Shell *sh, float x, float z, float *floor_y, float *ceil_y);   // triangle or -1
+float shell_wall(const Shell *sh, float x, float z, float r, Vector2 *n);  // nearest wall within r (negative: behind it)
 
 // cave.c: fills s->world.tris (allocated on first call, reused after) and face_refl from s->spec.
 void generate_world(Scene *s);

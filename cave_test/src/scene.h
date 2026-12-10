@@ -25,13 +25,12 @@ typedef struct CaveSpec {
 } CaveSpec;
 
 typedef struct Room {
-    float x0, x1;                // m, the side walls
-    float depth;                 // m, the chamber runs back to this z, then opens into the passage
-    float ceil_front, ceil_back; // m, ceiling height at the front wall and at depth
+    float x0, x1;                // m, the letters wall's extent (its displaced panel reaches the overlap past these)
+    float depth;                 // m, the prisoners' floor is kept flat (y = 0) this far out from the wall
+    float ceil_front;            // m, height of the letters wall's panel; the chamber's rock goes on above it
     float wall_bottom;           // m, the front wall starts this far below the floor (no crack at the seam)
     float rock_scale;            // 1/m, size of the main rock features
     float rock_relief;           // m, height range of the front wall's relief
-    float side_relief;           // m, the same for the side walls and the ceiling
     float strata;                // 0..1, strength of the horizontal bedding ledges
     float cavity;                // 0..1, how much the low spots and fissures darken
     Vector3 rock_lo, rock_hi;    // linear rgb, the rock's darkest and lightest tone
@@ -40,7 +39,6 @@ typedef struct Room {
     float floor_detail;          // 0..1, the shader's fine detail on the floor (rock is 1)
     float wet_refl;              // mirror share of a wet seep face (M key)
     float floor_refl;            // mirror share of the trodden floor
-    float wall_share, floor_share, ceil_share;   // shares of the grid budget; the side walls get the rest
     Vector3 stone_albedo;        // linear rgb, the fire pit's ring
     int stones;                  // stones around the fire bed
     float stone_ring;            // m, ring radius
@@ -50,8 +48,7 @@ typedef struct Room {
     Vector3 head_at[2];          // m, head centres
     Vector3 head_r[2];           // m, ellipsoid radii
     Vector3 head_albedo;         // linear rgb, hair
-    // What the walking body cannot enter (collision.c builds the slabs and columns from these).
-    float back_margin;           // m, the chamber's back slab starts this far in from room.depth
+    // What the walking body cannot enter besides the rock (collision.c builds these columns).
     float pit_half;              // m, half width of the fire's column
     float pit_height;            // m, its height: taller than the cave, so nobody climbs the flames
     Vector2 prisoner_half;       // m, half width (x, z) of each chained prisoner's column
@@ -128,6 +125,7 @@ typedef struct Tri {
 } Tri;
 
 #define MAX_TRIANGLES 200000
+#define SHELL_WALL_MIN 200    // [chosen] the letters wall keeps at least this many triangles at preset 1
 // raylib indices are 16-bit: one Model holds at most 65535 vertices, 21845 triangles.
 // 16384 keeps a margin and bounds the upload buffer.
 #define MESH_CHUNK_TRIS 16384
@@ -136,6 +134,7 @@ typedef struct World {
     Tri *tris;              // heap, MAX_TRIANGLES entries, filled once per preset by cave.c
     int tri_count;
     int face_count;         // flat faces: a quad counts once here, its two triangles in tri_count
+    int shell_tris;         // the props and the Chauvet shell (fixed); the letters wall's grid follows
     float *face_refl;       // heap, one per flat face: the share of its shading that is the mirror ray
     Model models[(MAX_TRIANGLES + MESH_CHUNK_TRIS - 1) / MESH_CHUNK_TRIS];
     int model_count;
@@ -413,6 +412,55 @@ typedef struct Mantle {
     Vector3 start, target, dir;
     float t, duration;
 } Mantle;
+
+
+// ---- the Grotte Chauvet (chauvet_plan.h is the traced plan; cave.c and collision.c read this) ----
+#include "chauvet_plan.h"
+
+// One chamber of the plan: where it is on the source map and the heights it gives the rock around it.
+// A plan vertex takes a Gaussian-weighted blend of every chamber (weight exp(-(d / radius)^2)).
+typedef struct Chamber {
+    const char *name;
+    Vector2 map;                 // m east, m south on the traced plan (anchors.py)
+    float floor;                 // m, floor height relative to the Bear Hollows' floor (the prisoners' y = 0)
+    float h_edge;                // m, rock height above the floor at the walls
+    float h_mid;                 // m, the same once VAULT metres from every wall
+    float radius;                // m, reach of this chamber's heights
+} Chamber;
+#define CHAMBERS 16
+
+// The shell's shape rules (default.h DEFAULT_SHELL).
+typedef struct ShellSpec {
+    float vault;                 // m from the nearest wall over which the rock rises from h_edge to h_mid
+    float min_headroom;          // m, nowhere lower than the walking body plus its head sphere
+    float floor_jitter, ceil_jitter;   // m, per-vertex facet noise (none on the prisoners' floor)
+    float room_blend;            // m outside the prisoners' floor over which the cave's own floor returns
+    Vector2 collapse_map;        // m, the Large Collapse in the Hillaire Chamber, on the map
+    float collapse_r, collapse_depth;  // m
+    float shaft_height;          // m, the modern entrance shaft above the Brunel floor
+    float shaft_r;               // m (the hexagon in the plan; recorded here for the docs)
+} ShellSpec;
+
+#define SHELL_GRID_MAX 8192
+#define SHELL_ITEMS_MAX 32768
+#define SHELL_SEGS (PLAN_LOOP_IDX)
+
+typedef struct Shell {
+    float floor_y[PLAN_VERTS], ceil_y[PLAN_VERTS];   // m, per plan vertex
+    float wall_d[PLAN_VERTS];    // m, distance to the nearest wall
+    float shaft_top;             // m, the cap of the shaft
+    Vector2 lo, hi;              // plan bounds
+    // wall segments (a, b) with the cave on the left of a -> b, and their unit inward normal
+    unsigned short seg[SHELL_SEGS][2];
+    Vector2 seg_n[SHELL_SEGS];
+    int seg_count;
+    // uniform grid over the bounds: per cell, its triangles then its segments
+    float cell;
+    int gw, gh;
+    int tri_start[SHELL_GRID_MAX + 1], seg_start[SHELL_GRID_MAX + 1];
+    unsigned short tri_items[SHELL_ITEMS_MAX], seg_items[SHELL_ITEMS_MAX];
+    int tri_items_n, seg_items_n;
+} Shell;
 
 // Axis-aligned solid. The cave's walls are slabs, so wall jump and the collision code treat them
 // like the boxes they were written for.
@@ -851,6 +899,8 @@ typedef struct Scene {
     Slide slide;
     Mantle mantle;
     Colliders solids;
+    ShellSpec shell_spec;
+    Shell shell;
     EscapeParams esc_p;
     Escape esc;
     View view;

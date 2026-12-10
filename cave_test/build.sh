@@ -20,7 +20,7 @@ for m in rcore rshapes rtextures rtext rmodels; do
   [ -f obj/$m.o ] || emcc -c $RL/$m.c -o obj/$m.o -Oz -flto -std=gnu99 $CFG -I$RL -I$RL/external/glfw/include -w
 done
 emcc src/main.c src/init.c src/update.c src/draw.c src/cave.c src/text.c src/bvh.c src/noise.c src/vgi.c src/light.c \
-  src/ris.c src/perf.c src/move.c src/collision.c obj/rcore.o obj/rshapes.o obj/rtextures.o obj/rtext.o obj/rmodels.o \
+  src/ris.c src/perf.c src/move.c src/collision.c src/shell.c src/chauvet_plan.c obj/rcore.o obj/rshapes.o obj/rtextures.o obj/rtext.o obj/rmodels.o \
   -o scene.wasm.js -I$RL -Isrc -Oz -flto -std=gnu2x --embed-dir=obj --embed-dir=src/shaders --embed-dir=. $CFG \
   -sUSE_GLFW=3 -sSINGLE_FILE=1 -sENVIRONMENT=web -sFILESYSTEM=0 -sMALLOC=emmalloc \
   -sMODULARIZE=1 -sEXPORT_NAME=RaylibApp -sEXPORTED_FUNCTIONS=_main \

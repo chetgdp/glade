@@ -180,6 +180,9 @@ static int wall_jump(Scene *s, Vector3 wish) {
     float gap = capsule_box(pl->feet, pl->eye_h, s->solids.player_radius, &s->solids.items[i], &ni);
     if (gap <= p->wall_reach && fabsf(ni.y) < 0.7f && gap < best) { best = gap; n = ni; }
   }
+  Vector2 n2;   // the cave's rock: vertical walls
+  float dw = shell_wall(&s->shell, pl->feet.x, pl->feet.z, s->solids.player_radius + p->wall_reach, &n2) - s->solids.player_radius;
+  if (dw <= p->wall_reach && dw < best) { best = dw; n = (Vector3){ n2.x, 0.0f, n2.y }; }
   if (best > p->wall_reach) return 0;
   float nl = sqrtf(n.x * n.x + n.z * n.z);
   if (nl < 1e-4f) return 0;

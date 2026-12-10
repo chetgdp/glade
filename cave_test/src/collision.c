@@ -1,9 +1,12 @@
 // collision.c
-// Vertical capsule vs axis-aligned boxes, floor y = 0, copied from raylib_3D_test. The capsule axis
-// runs from feet + r to the eye, radius r = 0.4: the top sphere keeps the near plane out of the
-// rock, the bottom sphere rests on the floor, so the standing eye is eye_h above it.
-// The cave is made of the same boxes: four wall slabs, a ceiling slab, the fire's column and the
-// two prisoners' columns (colliders_build).
+// Vertical capsule vs axis-aligned boxes, copied from raylib_3D_test, and vs the Grotte Chauvet's
+// shell (shell.c). The capsule axis runs from feet + r to the eye, radius r = 0.4: the top sphere
+// keeps the near plane out of the rock, the bottom sphere rests on the floor, so the standing eye
+// is eye_h above it.
+// The shell is a 2.5D cave: the walls are vertical, so the body is a circle against the plan's wall
+// segments; the floor and the rock overhead are heightfields over the plan's triangles, sampled
+// under the axis. The boxes are the letters wall's panel, the fire's column and the two prisoners'
+// columns (colliders_build).
 #include "game.h"
 
 // Gap between the capsule surface and box b (negative = overlap). *n points from the box to the capsule.
@@ -26,38 +29,76 @@ float capsule_box(Vector3 feet, float eye_h, float r, const Collider *b, Vector3
     return -(ex[m] + r);
 }
 
-// Push the body out of every box and the floor. Removes the velocity component into each
-// contact (so walls slide). *ground is set when a contact faces up (n.y > 0.7).
-void resolve_body(Vector3 *feet, float eye_h, const Colliders *bs, Vector3 *vel, int *ground) {
-    for (int pass = 0; pass < 4; pass++) {           // corners / two walls at once
-        int hit = 0;
-        for (int i = 0; i < bs->count; i++) {
-            Vector3 n;
-            float gap = capsule_box(*feet, eye_h, bs->player_radius, &bs->items[i], &n);
-            if (gap >= 0.0f) continue;
-            feet->x -= n.x * gap; feet->y -= n.y * gap; feet->z -= n.z * gap;
-            if (vel) {
-                float vn = vel->x * n.x + vel->y * n.y + vel->z * n.z;
-                if (vn < 0.0f) { vel->x -= n.x * vn; vel->y -= n.y * vn; vel->z -= n.z * vn; }
-            }
-            if (n.y > 0.7f) *ground = 1;
-            hit = 1;
-        }
-        if (!hit) break;
+static void push(Vector3 *feet, Vector3 *vel, Vector3 n, float depth) {
+    feet->x += n.x * depth; feet->y += n.y * depth; feet->z += n.z * depth;
+    if (vel) {
+        float vn = vel->x * n.x + vel->y * n.y + vel->z * n.z;
+        if (vn < 0.0f) { vel->x -= n.x * vn; vel->y -= n.y * vn; vel->z -= n.z * vn; }
     }
-    if (feet->y < 0.0f) {
-        feet->y = 0.0f;
+}
+
+// The rock overhead, then the floor, under the axis.
+static void settle_y(Vector3 *feet, float eye_h, const Scene *s, Vector3 *vel, int *ground) {
+    float fl, ce, r = s->solids.player_radius;
+    if (shell_heights(&s->shell, feet->x, feet->z, &fl, &ce) < 0) return;   // only if the wall pass failed; the tests count it
+    float top = feet->y + eye_h + r;
+    if (top > ce) { feet->y = ce - eye_h - r; if (vel && vel->y > 0.0f) vel->y = 0.0f; }
+    if (feet->y < fl) {                               // the floor wins over the rock overhead
+        feet->y = fl;
         if (vel && vel->y < 0.0f) vel->y = 0.0f;
         *ground = 1;
     }
 }
 
-int body_free(const Scene *s, Vector3 feet, float eye_h) {
+// Clear of the boxes and the walls (the heights are settle_y's).
+static int xz_free(const Scene *s, Vector3 feet, float eye_h) {
+    float r = s->solids.player_radius;
     for (int i = 0; i < s->solids.count; i++) {
         Vector3 n;
-        if (capsule_box(feet, eye_h, s->solids.player_radius, &s->solids.items[i], &n) < -1e-3f) return 0;
+        if (capsule_box(feet, eye_h, r, &s->solids.items[i], &n) < -1e-3f) return 0;
     }
-    return feet.y >= -1e-3f;
+    Vector2 n2;
+    return shell_inside(&s->shell, (Vector2){ feet.x, feet.z }) && shell_wall(&s->shell, feet.x, feet.z, r, &n2) >= r - 1e-3f;
+}
+
+// Push the body out of every box, the cave's walls, its rock overhead and its floor. Removes the
+// velocity component into each contact (so walls slide). *ground is set when a contact faces up
+// (n.y > 0.7) or the floor holds him.
+void resolve_body(Vector3 *feet, float eye_h, const Scene *s, Vector3 *vel, int *ground) {
+    const Colliders *bs = &s->solids;
+    const Shell *sh = &s->shell;
+    float r = bs->player_radius;
+    for (int pass = 0; pass < 10; pass++) {          // corners / two walls at once
+        int hit = 0;
+        for (int i = 0; i < bs->count; i++) {
+            Vector3 n;
+            float gap = capsule_box(*feet, eye_h, r, &bs->items[i], &n);
+            if (gap >= 0.0f) continue;
+            push(feet, vel, n, -gap);
+            if (n.y > 0.7f) *ground = 1;
+            hit = 1;
+        }
+        Vector2 n2;
+        float d = shell_wall(sh, feet->x, feet->z, r, &n2);
+        if (d < r - 1e-5f) { push(feet, vel, (Vector3){ n2.x, 0.0f, n2.y }, r + 1e-4f - d); hit = 1; }
+        if (!hit) break;
+    }
+    settle_y(feet, eye_h, s, vel, ground);
+}
+
+int body_free(const Scene *s, Vector3 feet, float eye_h) {
+    float r = s->solids.player_radius;
+    for (int i = 0; i < s->solids.count; i++) {
+        Vector3 n;
+        if (capsule_box(feet, eye_h, r, &s->solids.items[i], &n) < -1e-3f) return 0;
+    }
+    const Shell *sh = &s->shell;
+    if (!shell_inside(sh, (Vector2){ feet.x, feet.z })) return 0;
+    Vector2 n2;
+    if (shell_wall(sh, feet.x, feet.z, r, &n2) < r - 1e-3f) return 0;
+    float fl, ce;
+    if (shell_heights(sh, feet.x, feet.z, &fl, &ce) < 0) return 0;
+    return feet.y >= fl - 1e-3f && feet.y + eye_h + r <= ce + 1e-3f;
 }
 
 // Move by delta in sub-steps no longer than half the radius, resolving after each.
@@ -71,8 +112,15 @@ int move_body(Scene *s, Vector3 delta) {
     Vector3 step = { delta.x / n, delta.y / n, delta.z / n };
     int ground = 0;
     for (int i = 0; i < n; i++) {
+        Vector3 was = pl->feet;
         pl->feet.x += step.x; pl->feet.y += step.y; pl->feet.z += step.z;
-        resolve_body(&pl->feet, pl->eye_h, &s->solids, &pl->vel, &ground);
+        resolve_body(&pl->feet, pl->eye_h, s, &pl->vel, &ground);
+        // A wedge of rock the pushes could not settle: stay where he was, his sideways speed spent.
+        if (!xz_free(s, pl->feet, pl->eye_h) && xz_free(s, was, pl->eye_h)) {
+            pl->feet = was;
+            pl->vel.x = pl->vel.z = 0.0f;
+            settle_y(&pl->feet, pl->eye_h, s, &pl->vel, &ground);
+        }
     }
     return ground;
 }
@@ -82,8 +130,8 @@ int ground_probe(Scene *s) {
     Vector3 f = s->player.feet;
     f.y -= 0.05f;
     int ground = 0;
-    resolve_body(&f, s->player.eye_h, &s->solids, NULL, &ground);
-    if (ground) s->player.feet = f;
+    resolve_body(&f, s->player.eye_h, s, NULL, &ground);
+    if (ground && body_free(s, f, s->player.eye_h)) s->player.feet = f;
     return ground;
 }
 
@@ -94,22 +142,16 @@ static void slab(Colliders *c, Vector3 lo, Vector3 hi) {
         { hi.x - lo.x, hi.y - lo.y, hi.z - lo.z } };
 }
 
-// The chamber the body may be in. The rock is displaced by half its relief either side of the
-// ideal plane, so each slab starts at the mean plane inward of the bumps and the radius does the
-// rest. The floor is y = 0 in resolve_body (its 3 cm relief is walked through). Beyond depth the
-// cave opens into the passage; the back slab keeps him in.
+// The rock is the shell (resolve_body). The letters wall's displaced panel stands 0.3 m in front of
+// the shell's wall behind it: its slab starts at the panel's mean plane plus half its relief, the
+// radius does the rest.
 void colliders_build(Scene *s) {
     const Room *R = &s->room;
     Colliders *c = &s->solids;
     c->count = 0;
     c->player_radius = 0.4f;                    // [chosen] prairie's
     const float big = 100.0f;
-    float ceil_lo = fminf(R->ceil_front, R->ceil_back) - 0.5f * R->side_relief;
-    slab(c, (Vector3){ -big, -big, -big }, (Vector3){ big, big, 0.5f * R->rock_relief });          // the front wall, the one with the letters
-    slab(c, (Vector3){ -big, -big, -big }, (Vector3){ R->x0 + 0.5f * R->side_relief, big, big });   // left
-    slab(c, (Vector3){ R->x1 - 0.5f * R->side_relief, -big, -big }, (Vector3){ big, big, big });    // right
-    slab(c, (Vector3){ -big, ceil_lo, -big }, (Vector3){ big, big, big });                           // ceiling
-    slab(c, (Vector3){ -big, -big, R->depth - R->back_margin }, (Vector3){ big, big, big });        // back
+    slab(c, (Vector3){ R->x0 - 2.0f, -big, -big }, (Vector3){ R->x1 + 2.0f, big, 0.5f * R->rock_relief });   // the letters wall
     Vector3 b = s->fire.base;
     slab(c, (Vector3){ b.x - R->pit_half, 0.0f, b.z - R->pit_half }, (Vector3){ b.x + R->pit_half, R->pit_height, b.z + R->pit_half });
     for (int i = 0; i < R->heads && i < 2; i++) {

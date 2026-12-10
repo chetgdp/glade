@@ -21,6 +21,7 @@ Scene g = {
     .mouse = DEFAULT_MOUSE,
     .params = DEFAULT_MOVE_PARAMS,
     .esc_p = DEFAULT_ESCAPE,
+    .shell_spec = DEFAULT_SHELL,
 };
 
 // From the output end inward: the glyph meshes and the layout first (they only need the screen
@@ -32,8 +33,10 @@ void InitGame(void) {
     text_init(&g);
     fit_layout(&g);
     // The body: Source's gravity from the documented jump (as raylib_3D_test derives it), the
-    // chamber's boxes, and the chair. Enter returns to the same state.
+    // Grotte Chauvet's shell (cave.c renders it, collision.c walks it), the boxes, and the chair.
+    // Enter returns to the same state.
     g.params.gravity = g.params.jump_speed * g.params.jump_speed / (2.0f * g.params.jump_height);
+    shell_build(&g);
     colliders_build(&g);
     reshackle(&g);
     tick(&g);                  // fill fire.now, so the first frame has light
