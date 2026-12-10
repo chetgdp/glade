@@ -50,6 +50,11 @@ static const Room DEFAULT_ROOM = {
     .head_at = { { -0.50f, 0.64f, 1.75f }, { 0.55f, 0.62f, 1.80f } },   // [chosen] only the tops show at the bottom edge (16:10 frame)
     .head_r = { { 0.095f, 0.12f, 0.11f }, { 0.09f, 0.115f, 0.105f } },  // [chosen]
     .head_albedo = { 0.025f, 0.02f, 0.018f },    // [chosen] dark hair
+    .back_margin = 0.3f,                         // [chosen] the floor and walls end at depth; the body stops a radius short of this
+    .pit_half = 0.45f,                           // [derived] stone ring 0.32 + a stone's half width 0.11, rounded up: the heat keeps you off
+    .pit_height = 6.0f,                          // [derived] taller than the cave (ceiling 5 m): a jump, an air jump and a mantle (1.1 + 1.1 + 1.6 m) still cannot top the flames
+    .prisoner_half = { 0.25f, 0.20f },           // [derived] the shoulders' half width 0.21 and half depth 0.11, plus the body behind them
+    .prisoner_height = 6.0f,                     // [derived] the same: nobody stands on a prisoner
 };
 
 // Legibility sets most of these. Body em on the wall is up to 0.085 m; at 50 deg vertical fov from 2.6 m
@@ -81,6 +86,60 @@ static const Scroll DEFAULT_SCROLL = {
     .page_frac = 0.75f,                          // [chosen] a page keeps a quarter screen of context
 };
 
+
+// ---- the movement system, copied from raylib_3D_test (prairie) with its provenance tags ----
+// Hero-dependent stats are Seven (hero_gigawatt), dash bucket 2. Not blended with other heroes.
+static const MoveParams DEFAULT_MOVE_PARAMS = {
+    .tick_dt = TICK_DT,
+    .move_speed = 6.7f, .sprint_speed = 1.8f, .crouch_speed = 4.8f,
+    .sv_friction = 4.0f, .sv_stopspeed = 100.0f * HU, .sv_accelerate = 10.0f, .sv_airaccelerate = 10.0f,
+    .air_speed_cap = 30.0f * HU, .air_drag = 0.2f,
+    .jump_speed = 295.0f * HU, .jump_height = 60.0f * HU, .gravity = 0.0f,   // derived in InitGame from jump_speed and jump_height
+    .stamina_max = 3.0f, .stamina_cooldown = 4.5f,
+    .ground_dash_time = 0.68f, .air_dash_time = 0.47f,
+    .ground_dash_speed = 10.0f / 0.68f, .air_dash_speed = 8.0f / 0.47f, .air_dash_cap = 700.0f * HU,
+    .dash_jump_open = 0.30f, .dash_jump_close = 0.55f,
+    .dash_jump_hspeed = 813.0f * HU, .dash_jump_vspeed = 425.0f * HU,
+    .dash_jump_air_control = 1.3f, .dash_jump_air_control_time = 0.25f,
+    .slide_min_speed = 350.0f * HU, .slide_friction = 0.1875f,
+    .slide_late_friction_dash = 3.1875f, .slide_late_friction_dashjump = 0.6875f,
+    .slide_delay_dash = 1.0f, .slide_delay_land = 0.75f, .slide_delay_mantle = 0.75f, .slide_delay_walk = 0.6f,
+    .stand_eye_h = 1.7f, .crouch_eye_h = 1.1f, .eye_h_rate = 6.0f,
+    .down_dash_ticks = 28, .down_dash_cost = 0.5f, .down_dash_speed = 8.0f / 0.47f,
+    .wall_reach = 0.3f, .wall_jump_cost = 0.5f, .wall_fatigue_time = 1.25f, .wall_fatigue_min = 0.5f,
+    .wall_launch_speed = 295.0f * HU,
+    .mantle_max_h = 160.0f * HU, .mantle_reach = 0.6f, .mantle_glide_speed = 550.0f * HU,
+};
+
+static const SourceMouse DEFAULT_MOUSE = {
+    .m_filter = 0.0f,            // [Source1] off
+    .customaccel = 0,            // [Source1] off
+    .sensitivity = 1.0f,         // [doc] 1.0 with m_yaw 0.022 at 1600 DPI is the owner's 26 cm/360
+    .m_yaw = 0.022f,             // [Source1] deg per count
+    .m_pitch = 0.022f,           // [Source1]
+    .cl_pitchdown = 89.0f,       // [Source1]
+    .cl_pitchup = 89.0f,         // [Source1]
+};
+
+// The chains. A press of A then D then A... counts; the same key twice does not.
+static const EscapeParams DEFAULT_ESCAPE = {
+    .presses_needed = 20.0f,     // [chosen] ~3 s of steady alternating (6-7 a second); ADADAD is the first six
+    .decay_delay = 0.45f,        // [chosen] a held rhythm (a press every ~0.15 s) never drains; a pause does
+    .decay_rate = 0.30f,         // [chosen] a full bar empties in ~3 s of doing nothing
+    .shake_min = 0.0015f,        // [chosen] m: a faint tremor as soon as you pull
+    .shake_max = 0.010f,         // [chosen] m: ~1 cm at the edge of breaking; the text is still readable
+    .shake_hz = 23.0f,           // [chosen] a rattle, above the 10 Hz of the fire's puffing
+    .kick_m = 0.020f,            // [chosen] m: each counted press jerks the head 2 cm toward its side at full progress
+    .kick_min_frac = 0.35f,      // [chosen] the first pulls are weak
+    .kick_yaw_deg = 0.9f,        // [chosen] the same jerk as a turn of the head
+    .kick_decay = 16.0f,         // [chosen] 1/s: back in ~0.1 s, before the next press
+    .roll_deg = 1.2f,            // [chosen] the strain tilts the horizon at full progress
+    .break_kick_m = 0.07f,       // [chosen] the lurch when the chains give
+    .break_shake_time = 0.6f,    // [chosen] s
+    .stand_rate = 1.4f,          // [chosen] m/s: 1.0 to 1.7 m in half a second
+    .fov_blend_time = 0.7f,      // [chosen] s: the view opens from 50 deg to Source's 90 at 4:3 as he stands
+};
+
 static const Fire DEFAULT_FIRE = {
     .base = { -2.2f, 0.0f, 6.5f },               // [chosen] behind and to the left: raking light across the rock
     .light_y = 0.40f,                            // [chosen] below the letters, so the shadow rises up the wall
@@ -101,6 +160,7 @@ static const View DEFAULT_VIEW = {
     .eye = { 0.0f, 1.0f, 2.6f },                 // [chosen] seated low, 2.6 m from the wall
     .target = { 0.0f, 1.30f, 0.0f },             // [chosen] a slight low angle: looks up ~6 deg, little keystone on the text
     .fovy = 50.0f,                               // [chosen]
+    .default_fov = 90.0f,                        // [doc] Source's fov default, horizontal at 4:3 (prairie); used once free
     .sway = { 0.10f, 0.04f },                    // [chosen] chained: the head barely moves
     .follow = 2.0f,                              // [chosen]
 };

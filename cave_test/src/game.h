@@ -14,8 +14,27 @@ void InitGame(void);           // fonts, glyph meshes, layout, renderer, first s
 
 // update.c
 void sample_input(Scene *s);   // keys, mouse and the page's wheel/touch accumulators
+void reshackle(Scene *s);      // back to the chair, chains on (Enter)
 void tick(Scene *s);           // one 64 Hz step: scroll, flicker, camera sway
 float noise1(float x);
+
+// move.c: the movement system, copied from raylib_3D_test
+void update_fov(Scene *s);
+void move_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed);
+Vector3 eye_of(const Player *p);
+Vector3 look_dir(float yaw, float pitch);
+void source_mouse_delta(SourceMouse *m, float inmousex, float inmousey, float *out_x, float *out_y);
+void source_mouse_scale(SourceMouse *m, float *x, float *y);
+void source_mouse_apply(SourceMouse *m, float *yaw_deg, float *pitch_deg, float mouse_x, float mouse_y);
+float scale_fov_by_width_ratio(float fovDegrees, float ratio);
+
+// collision.c: vertical capsule vs boxes; the chamber is boxes (colliders_build)
+float capsule_box(Vector3 feet, float eye_h, float r, const Collider *b, Vector3 *n);
+void resolve_body(Vector3 *feet, float eye_h, const Colliders *bs, Vector3 *vel, int *ground);
+int move_body(Scene *s, Vector3 delta);
+int ground_probe(Scene *s);
+int body_free(const Scene *s, Vector3 feet, float eye_h);
+void colliders_build(Scene *s);
 
 // cave.c: fills s->world.tris (allocated on first call, reused after) and face_refl from s->spec.
 void generate_world(Scene *s);
@@ -51,6 +70,8 @@ void init_ris_programs(Scene *s);  // compile the two RIS screen programs on fir
 // draw.c
 RenderTexture2D load_color_target(int w, int h, int fmt);  // colour-only FBO, no depth
 void draw_hud(const Scene *s);
+void ensure_letters(Scene *s);     // compile the letters pass's variant for the current settings, once
+void draw_letters(Scene *s, Matrix vp);  // the walking view's primary-ray letters, after the world
 void init_shaders(Scene *s);
 void init_world_meshes(Scene *s);  // unloads any previous world models first
 void bind_trace_data(Scene *s);    // per frame: node/tri textures to their units, mode and count uniforms

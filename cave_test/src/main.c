@@ -43,6 +43,8 @@ static Matrix draw_scene(Scene *s, Camera3D cam, int half) {
     if (s->gpu.refl_map.id) rlEnableTexture(s->gpu.refl_map.id); else rlDisableTexture();
     rlActiveTextureSlot(0);
     draw_world(s, cam, half ? LIT_COMPOSITE : LIT_INLINE);
+    // Free, the letters are drawn too: after the world, writing their own depth (draw.c).
+    if (s->esc.free) draw_letters(s, vp);
   EndMode3D();
   return vp;
 }
@@ -100,6 +102,37 @@ static void frame(void) {
     svgf_reset(s); taa_reset(s); ris_reset(s);
   }
   toggles(s);
+  update_fov(s);
+
+  // Enter puts the chains back on (and gives the pointer back): the test loop for the escape.
+  if (s->input.reshackle) {
+    s->input.reshackle = 0;
+    if (s->esc.free) { EnableCursor(); reshackle(s); svgf_reset(s); taa_reset(s); ris_reset(s); }
+  }
+  // The page asks for a pointer lock on click only while the body is free (app.js reads this).
+  EM_ASM({ window["__wantLock"] = $0; }, s->esc.free);
+  if (s->esc.free) {
+    if (!s->input.pointer_locked) {
+      if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) DisableCursor();
+      s->input.mouse_dx = s->input.mouse_dy = 0.0f;
+    } else {
+      // Source's mouse pipeline: counts through the filter and the accel, then m_yaw * sensitivity.
+      float mx, my;
+      source_mouse_delta(&s->mouse, s->input.mouse_dx, s->input.mouse_dy, &mx, &my);
+      source_mouse_scale(&s->mouse, &mx, &my);
+      float yaw_deg = s->player.yaw * (180.0f / PI), pitch_deg = s->player.pitch * (180.0f / PI);
+      source_mouse_apply(&s->mouse, &yaw_deg, &pitch_deg, mx, my);
+      s->player.yaw = yaw_deg * (PI / 180.0f);
+      s->player.pitch = pitch_deg * (PI / 180.0f);
+    }
+  } else {
+    s->input.mouse_dx = s->input.mouse_dy = 0.0f;   // counts that arrive while chained are not saved up
+  }
+  // The history belongs to the view that filled it: the moment the chains break (and any change of
+  // state) starts a new one.
+  static int was_free = 0;
+  if (s->esc.free != was_free) { was_free = s->esc.free; svgf_reset(s); taa_reset(s); ris_reset(s); }
+  if (s->esc.free) ensure_letters(s);
 
   // Fixed 64 Hz ticks; the frame draws between the last two.
   float tick_dt = s->tick_dt;
@@ -111,15 +144,41 @@ static void frame(void) {
 
   const View *v = &s->view;
   const Fire *f = &s->fire;
-  Vector2 off = Vector2Lerp(v->off_prev, v->off, alpha);
-  Vector3 eye = { v->eye.x + off.x, v->eye.y + off.y, v->eye.z };
-  Camera3D cam = {
-    .position = eye,
-    .target = v->target,
-    .up = { 0, 1, 0 },
-    .fovy = v->fovy,
-    .projection = CAMERA_PERSPECTIVE
-  };
+  const Escape *E = &s->esc;
+  const EscapeParams *EP = &s->esc_p;
+  Camera3D cam = { .up = { 0, 1, 0 }, .projection = CAMERA_PERSPECTIVE };
+  // Strain: the tremor grows with progress; a press jerks the head toward its side; the break
+  // lurches and shakes for a moment. All offsets are in the camera's own plane (x right, y up).
+  float t_now = E->t + alpha * tick_dt;
+  float amp = 0.0f, roll = 0.0f;
+  if (!E->free && E->progress > 0.0f) amp = Lerp(EP->shake_min, EP->shake_max, E->progress);
+  if (E->free && E->shake_t > 0.0f) amp = EP->shake_max * (E->shake_t / EP->break_shake_time);
+  float tt = E->free ? (E->free_t + alpha * tick_dt) : t_now;
+  Vector2 shake = { amp * (2.0f * noise1(tt * EP->shake_hz) - 1.0f), amp * (2.0f * noise1(tt * EP->shake_hz + 53.0f) - 1.0f) };
+  roll = (EP->roll_deg * (PI / 180.0f)) * (amp / EP->shake_max) * (2.0f * noise1(tt * EP->shake_hz + 97.0f) - 1.0f);
+  cam.up = (Vector3){ sinf(roll), cosf(roll), 0.0f };
+  Vector3 eye;
+  if (!E->free) {
+    Vector2 off = Vector2Lerp(v->off_prev, v->off, alpha);
+    eye = (Vector3){ v->eye.x + off.x + E->kick + shake.x, v->eye.y + off.y + shake.y, v->eye.z };
+    Vector3 tgt = v->target;
+    tgt.x += tanf(E->yaw_kick * (PI / 180.0f)) * (v->eye.z - v->target.z);
+    cam.target = tgt;
+    cam.fovy = v->fovy;
+  } else {
+    eye = Vector3Lerp(s->player.prev_eye, eye_of(&s->player), alpha);
+    Vector3 fwd = look_dir(s->player.yaw, s->player.pitch);
+    Vector3 right = { cosf(s->player.yaw), 0.0f, sinf(s->player.yaw) };
+    // The lurch of the break is a sideways jerk of the eye that springs back.
+    eye = Vector3Add(eye, Vector3Add(Vector3Scale(right, E->kick), (Vector3){ 0.0f, shake.y, 0.0f }));
+    eye = Vector3Add(eye, Vector3Scale(right, shake.x));
+    cam.target = Vector3Add(eye, fwd);
+    // The view opens from the seated 50 deg to the walking field of view as he stands.
+    float k = Clamp(E->free_t / EP->fov_blend_time, 0.0f, 1.0f);
+    k = k * k * (3.0f - 2.0f * k);
+    cam.fovy = Lerp(v->fovy, v->fov_free, k);
+  }
+  cam.position = eye;
   s->frame.eye = eye;
   s->frame.fire = Vector3Lerp(f->prev.pos, f->now.pos, alpha);
   s->frame.flicker = Vector3Lerp(f->prev.flicker, f->now.flicker, alpha);

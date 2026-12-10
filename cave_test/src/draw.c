@@ -12,6 +12,9 @@
 static const char lit_vs[] = {
 #embed "lit.vs"
 , 0 };
+static const char letters_vs[] = {
+#embed "letters.vs"
+, 0 };
 static const char common_fs[] = {
 #embed "common.fs"
 , 0 };
@@ -65,7 +68,41 @@ static const char taa_msaa_fs[] = {
 , 0 };
 
 // Profiler readout and the toggles. U hides all of it, so the page can be read with nothing on top.
+// The chains' own HUD, always on (the U key only hides the renderer's readout): the progress bar
+// while chained, and once free the prompt to capture the mouse and a key reminder that fades.
+static void draw_chains_hud(const Scene *s) {
+  const Escape *e = &s->esc;
+  int w = s->input.width, h = s->input.height;
+  if (!e->free) {
+    int bw = (int)fminf(360.0f, 0.4f * (float)w), bh = 10;
+    int x = (w - bw) / 2, y = h - 56;
+    const char *msg = e->presses == 0 ? "alternate A and D to break the chains" : "A  D  A  D";
+    int tw = MeasureText(msg, 20);
+    // The key to press next is the one that lights: same key twice counts for nothing.
+    DrawText(msg, (w - tw) / 2, y - 30, 20, (Color){ 255, 255, 255, 200 });
+    if (e->presses > 0) {
+      const char *nx = e->last == ESC_KEY_A ? "next: D" : e->last == ESC_KEY_D ? "next: A" : "";
+      DrawText(nx, (w - MeasureText(nx, 20)) / 2, y - 54, 20, (Color){ 255, 200, 90, 230 });
+    }
+    DrawRectangle(x - 2, y - 2, bw + 4, bh + 4, (Color){ 0, 0, 0, 150 });
+    DrawRectangle(x, y, (int)((float)bw * Clamp(e->progress, 0.0f, 1.0f)), bh, (Color){ 255, 170, 60, 235 });
+    DrawRectangleLines(x - 2, y - 2, bw + 4, bh + 4, (Color){ 255, 255, 255, 120 });
+    return;
+  }
+  if (!s->input.pointer_locked) {
+    const char *msg = "click to look around";
+    DrawText(msg, (w - MeasureText(msg, 20)) / 2, h - 64, 20, (Color){ 255, 255, 255, 230 });
+  }
+  // WASD move   Space jump   Shift dash   Ctrl crouch   Enter chains: there for the first ten seconds.
+  float fade = Clamp(1.0f - (e->free_t - 6.0f) / 4.0f, 0.0f, 1.0f);
+  if (fade > 0.0f) {
+    const char *msg = "WASD move   Space jump   Shift dash   Ctrl crouch   mouse look   Enter chains   Esc frees the mouse";
+    DrawText(msg, (w - MeasureText(msg, 20)) / 2, h - 32, 20, (Color){ 255, 255, 255, (unsigned char)(200.0f * fade) });
+  }
+}
+
 void draw_hud(const Scene *s) {
+  draw_chains_hud(s);
   if (!s->light.hud) return;
   perf_draw(&s->perf);
   Color tc = { 255, 255, 255, 235 };
@@ -1175,6 +1212,58 @@ static void bind_lit(const Scene *s, struct Lit *l, int mode, const float *full)
   SetShaderValue(sh, l->text_loc, &tx, SHADER_UNIFORM_VEC3);
 }
 
+// ---- the letters pass (see lit.fs LIT_LETTERS) ----
+// One variant per (fire cluster, path trace) setting, compiled when first needed.
+static struct Lit *letters_prog(Scene *s) {
+  return &s->gpu.lit_letters[(s->light.lights ? 2 : 0) + (s->light.path_trace ? 1 : 0)];
+}
+
+// Called every frame the chains are broken, before the light grid is bound (so a fresh night
+// variant gets the grid constants). A variant that fails to compile leaves the letters undrawn.
+void ensure_letters(Scene *s) {
+  Gpu *G = &s->gpu;
+  if (!G->letters_quad.meshCount) {
+    Mesh m = { 0 };
+    m.vertexCount = 4;
+    m.triangleCount = 2;
+    m.vertices = (float *)RL_MALLOC(4 * 3 * sizeof(float));
+    m.indices = (unsigned short *)RL_MALLOC(6 * sizeof(unsigned short));
+    static const float v[12] = { -1, -1, 0,  1, -1, 0,  1, 1, 0,  -1, 1, 0 };
+    static const unsigned short ix[6] = { 0, 1, 2, 0, 2, 3 };
+    memcpy(m.vertices, v, sizeof v);
+    memcpy(m.indices, ix, sizeof ix);
+    UploadMesh(&m, false);
+    G->letters_quad = LoadModelFromMesh(m);
+  }
+  struct Lit *l = letters_prog(s);
+  if (l->sh.id || G->letters_failed) return;
+  int night = s->light.lights, path = s->light.path_trace;
+  const char *defs = night ? (path ? "#define LIT_MODE 0\n#define LIT_LETTERS\n#define LIT_PATH\n#define LIT_LIGHTS\n"
+                                   : "#define LIT_MODE 0\n#define LIT_LETTERS\n#define LIT_LIGHTS\n")
+                           : (path ? "#define LIT_MODE 0\n#define LIT_LETTERS\n#define LIT_PATH\n"
+                                   : "#define LIT_MODE 0\n#define LIT_LETTERS\n");
+  init_lit_program(s, l, letters_vs, defs, night);
+  l->vp_loc = GetShaderLocation(l->sh, "u_vp");              // the view-projection, for the depth it writes
+  l->inv_vp_loc = GetShaderLocation(l->sh, "u_inv_vp");             // the quad's far-plane points
+  if (l->sh.id == rlGetShaderIdDefault()) { l->sh.id = 0; G->letters_failed = 1; }
+  else s->gpu.light_grid.uniforms_dirty = 1;
+}
+
+// After the world, inside the same 3D pass. vp is the jittered matrix the world was drawn with.
+void draw_letters(Scene *s, Matrix vp) {
+  struct Lit *l = letters_prog(s);
+  if (!l->sh.id || !s->gpu.letters_quad.meshCount) return;
+  SetShaderValueMatrix(l->sh, l->vp_loc, vp);
+  SetShaderValueMatrix(l->sh, l->inv_vp_loc, MatrixInvert(vp));
+  rlActiveTextureSlot(OBJ_GEO_UNIT); rlEnableTexture(s->text.geo.id);
+  rlActiveTextureSlot(OBJ_DYN_UNIT); rlEnableTexture(s->text.dyn.id);
+  rlActiveTextureSlot(0);
+  rlDisableBackfaceCulling();
+  s->gpu.letters_quad.materials[0].shader = l->sh;
+  DrawModel(s->gpu.letters_quad, (Vector3){ 0, 0, 0 }, 1.0f, WHITE);
+  rlEnableBackfaceCulling();
+}
+
 void bind_trace_data(Scene *s) {
   rlActiveTextureSlot(NODE_UNIT);
   rlEnableTexture(s->bvh.node_tex.id);
@@ -1187,6 +1276,7 @@ void bind_trace_data(Scene *s) {
   rlActiveTextureSlot(0);
   int mode = (int)s->trace.mode;
   float full[2] = { (float)GetRenderWidth(), (float)GetRenderHeight() };
+  if (s->esc.free && letters_prog(s)->sh.id) bind_lit(s, letters_prog(s), mode, full);
   // Only the set the L toggle selects draws this frame; the other set holds its own copies of every
   // per-frame value, and a toggle flips this before the first frame that uses the new set.
   if (s->light.lights) {

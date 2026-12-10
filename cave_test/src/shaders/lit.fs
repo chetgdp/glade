@@ -46,6 +46,15 @@ uniform vec3 u_flicker;
 // miss and returns sky, and the walk stops at this distance. 0 means uncapped, which keeps the
 // off path's exact ray.
 uniform float u_ray_max;
+#ifdef LIT_LETTERS
+// Once the chains are broken the letters are seen as well as shadowed. This program draws a quad
+// over the view; each fragment walks its primary ray into the letters' two trees (textWalk), shades
+// a hit exactly as the world pass shades a surface (direct fire term with its shadows, then the
+// bounce, all inline: LIT_MODE 0) and writes the hit's depth, so the depth test, the TAA
+// reprojection and the next frame's history all see the letter where it is. v_wp is the ray's
+// point on the far plane. No hit, no fragment.
+uniform mat4 u_vp;          // this frame's (jittered) view-projection, for the depth it writes
+#endif
 
 // Offset added to the blue-noise lookup. Adding zero is exact, so non-SVGF modes keep their
 // exact per-pixel seed.
@@ -386,11 +395,33 @@ vec3 fireSpec(vec3 p, vec3 ns, float rough) {
 }
 
 void main() {
-    vec3 n = normalize(cross(dFdx(v_wp), dFdy(v_wp)));
+    vec3 wp = v_wp;
+    vec3 n;
+    vec3 alb;
+    float detail = 1.0 - v_col.a;   // the generator's detail amount, in the vertex alpha
+#ifdef LIT_LETTERS
+    vec3 ro = viewPos;
+    vec3 rd = normalize(v_wp - viewPos);
+    float tl = 1e30;
+    int ltri;
+    int linst = textWalk(ro, rd, tl, ltri, false);
+    if (linst < 0) discard;
+    g_obj_inst = linst;
+    g_obj_tri = ltri;
+    wp = ro + rd * tl;
+    n = tri_normal(0);
+    if (dot(n, -rd) < 0.0) n = -n;
+    alb = toLinear(tri_albedo(0));
+    detail = 0.0;
+    vec4 lc = u_vp * vec4(wp, 1.0);
+    gl_FragDepth = clamp(0.5 * lc.z / lc.w + 0.5, 0.0, 1.0);
+#else
+    n = normalize(cross(dFdx(v_wp), dFdy(v_wp)));
     if (dot(n, viewPos - v_wp) < 0.0) n = -n;
-    vec3 alb = toLinear(v_col.rgb);
+    alb = toLinear(v_col.rgb);
+#endif
 
-    float dist = length(v_wp - viewPos);
+    float dist = length(wp - viewPos);
     // Offset grows with distance so far flat faces stay free of shadow acne.
     float eps = 1e-3 + 1e-4 * dist;
 
@@ -398,13 +429,13 @@ void main() {
     if (LIT_MODE != 1) {
         float wet = 0.0;
         vec3 ns = n;
-        float amount = 1.0 - v_col.a;   // the generator's detail amount, in the vertex alpha
-        if (amount > 0.0) ns = rockDetail(v_wp, n, amount, alb, wet);
+        float amount = detail;
+        if (amount > 0.0) ns = rockDetail(wp, n, amount, alb, wet);
         // Visibility follows the geometric face (a face turned from the fire is dark whatever its
         // bump), the cosine follows the bumped one.
         float vis = 1.0;
-        if (u_trace_mode != 2) vis = fireGeom(v_wp, n) > 0.0 ? fireVis(v_wp, n, eps) : 0.0;
-        direct = u_sun * (fireGeom(v_wp, ns) * vis) * (alb + fireSpec(v_wp, ns, mix(0.8, 0.4, wet)));
+        if (u_trace_mode != 2) vis = fireGeom(wp, n) > 0.0 ? fireVis(wp, n, eps) : 0.0;
+        direct = u_sun * (fireGeom(wp, ns) * vis) * (alb + fireSpec(wp, ns, mix(0.8, 0.4, wet)));
     }
     // The flat fill: the stand-in for bounce when it is off, and for a vertex the per-vertex tracer
     // has not reached yet.
@@ -416,9 +447,9 @@ void main() {
 #else
     else if (LIT_MODE == 2) bounce = halfIndirect(dist);
 #ifdef LIT_PATH
-    else bounce = pathIndirect(v_wp, n, eps);
+    else bounce = pathIndirect(wp, n, eps);
 #else
-    else bounce = indirectLight(v_wp, n, eps);
+    else bounce = indirectLight(wp, n, eps);
 #endif
 #endif
     if (LIT_MODE == 1) {
@@ -435,13 +466,13 @@ void main() {
 #ifdef LIT_LIGHTS
     // The L key's flame tongues: their records carry their own flicker, so they add as they are.
 #ifdef LIT_RIS
-    lit += alb * risLight(v_wp, n, eps);
+    lit += alb * risLight(wp, n, eps);
 #else
-    lit += alb * lightGrid(v_wp, n, eps);
+    lit += alb * lightGrid(wp, n, eps);
 #endif
 #endif
 #ifdef LIT_REFLECT
-    if (v_refl > 0.0) lit = mix(lit, reflectionRadiance(v_wp, n, eps) * u_flicker, clamp(v_refl, 0.0, 1.0));
+    if (v_refl > 0.0) lit = mix(lit, reflectionRadiance(wp, n, eps) * u_flicker, clamp(v_refl, 0.0, 1.0));
 #endif
     vec3 c = pow(aces(lit * u_exposure), vec3(1.0 / 2.2));
     // Vignette before the dither (the old cave's values): the eye adapts to the lit middle.

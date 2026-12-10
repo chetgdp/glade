@@ -1,6 +1,11 @@
 // update.c
-// frame input sampling and the 64 Hz simulation: scroll, fire flicker, camera sway.
+// frame input sampling and the 64 Hz simulation: scroll, fire flicker, camera sway, the chains
+// (escape.h) and, once they are broken, the walking body (move.c).
 #include "game.h"
+
+static int ptr_locked(void) {
+    return EM_ASM_INT({ return (document.pointerLockElement === Module.canvas) ? 1 : 0; });
+}
 
 // Per frame: raylib for keys and mouse; the page's JS listeners for wheel and touch, which
 // accumulate between frames (window.__wheel, __drag, __touching). The next tick consumes it all.
@@ -15,6 +20,27 @@ void sample_input(Scene *s) {
     if (d.x != 0.0f || d.y != 0.0f) in->mouse_seen = 1;
     in->mouse = GetMousePosition();
 
+    // Walking input. Look counts accumulate in the page (window.__lookX/__lookY): raylib's locked
+    // GetMouseDelta keeps only the last mousemove of a frame. Key edges wait for the next tick.
+    in->pointer_locked = ptr_locked();
+    in->mouse_dx = (float)EM_ASM_DOUBLE({ var x = window["__lookX"] || 0; window["__lookX"] = 0; return x; });
+    in->mouse_dy = (float)EM_ASM_DOUBLE({ var y = window["__lookY"] || 0; window["__lookY"] = 0; return y; });
+    static const struct { int key; enum KEYBINDS bind; } map[] = {
+        { KEY_W, BIND_FORWARD }, { KEY_S, BIND_BACK }, { KEY_A, BIND_LEFT }, { KEY_D, BIND_RIGHT },
+        { KEY_SPACE, BIND_JUMP }, { KEY_LEFT_SHIFT, BIND_DASH }, { KEY_LEFT_CONTROL, BIND_CROUCH },
+    };
+    enum KEYBINDS keys = 0;
+    for (int i = 0; i < (int)(sizeof map / sizeof map[0]); i++) {
+        if (IsKeyDown(map[i].key)) keys |= map[i].bind;
+        if (IsKeyPressed(map[i].key)) in->pressed |= map[i].bind;
+        if (IsKeyReleased(map[i].key)) in->released |= map[i].bind;
+    }
+    in->keys = keys;
+    // The chains count key-down edges, never auto-repeat, in the order they came.
+    if (IsKeyPressed(KEY_A) && in->esc_n < 8) in->esc_q[in->esc_n++] = ESC_KEY_A;
+    if (IsKeyPressed(KEY_D) && in->esc_n < 8) in->esc_q[in->esc_n++] = ESC_KEY_D;
+    if (IsKeyPressed(KEY_ENTER)) in->reshackle = 1;
+
     in->wheel_px += (float)EM_ASM_DOUBLE({ var v = window["__wheel"] || 0; window["__wheel"] = 0; return v; });
     in->drag_px  += (float)EM_ASM_DOUBLE({ var v = window["__drag"] || 0; window["__drag"] = 0; return v; });
     in->touching  = EM_ASM_INT({ return window["__touching"] ? 1 : 0; });
@@ -26,8 +52,10 @@ void sample_input(Scene *s) {
     #define HIT(k) (IsKeyPressed(k) || IsKeyPressedRepeat(k))
     if (HIT(KEY_DOWN)) in->key_em += line;
     if (HIT(KEY_UP)) in->key_em -= line;
-    if (HIT(KEY_PAGE_DOWN) || (HIT(KEY_SPACE) && !shift)) in->key_em += page;
-    if (HIT(KEY_PAGE_UP) || (HIT(KEY_SPACE) && shift)) in->key_em -= page;
+    // Space and Shift are jump and dash once the chains are off; chained, they scroll as before.
+    int space_scrolls = !s->esc.free;
+    if (HIT(KEY_PAGE_DOWN) || (space_scrolls && HIT(KEY_SPACE) && !shift)) in->key_em += page;
+    if (HIT(KEY_PAGE_UP) || (space_scrolls && HIT(KEY_SPACE) && shift)) in->key_em -= page;
     #undef HIT
     if (IsKeyPressed(KEY_HOME)) in->jump = -1;
     if (IsKeyPressed(KEY_END)) in->jump = 1;
@@ -99,20 +127,71 @@ static void tick_scroll(Scroll *sc, FrameInput *in, const Page *P, const View *v
     in->jump = 0;
 }
 
-static void tick_view(View *v, const FrameInput *in, float dt) {
+static void tick_view(View *v, const FrameInput *in, float dt, int chained) {
     v->off_prev = v->off;
-    if (in->mouse_seen && !in->touching && in->width > 0 && in->height > 0) {
+    if (chained && in->mouse_seen && !in->touching && in->width > 0 && in->height > 0) {
         v->aim.x = Clamp(2.0f * in->mouse.x / (float)in->width - 1.0f, -1.0f, 1.0f);
         v->aim.y = Clamp(1.0f - 2.0f * in->mouse.y / (float)in->height, -1.0f, 1.0f);
     }
-    Vector2 goal = { v->aim.x * v->sway.x, v->aim.y * v->sway.y };
+    // Free, the camera is the body's: the head's sway fades out, it does not jump.
+    Vector2 goal = chained ? (Vector2){ v->aim.x * v->sway.x, v->aim.y * v->sway.y } : (Vector2){ 0.0f, 0.0f };
     float k = 1.0f - expf(-v->follow * dt);
     v->off = Vector2Lerp(v->off, goal, k);
 }
 
+// Every movement state back to a standing start on the floor.
+static void movement_reset(Scene *s) {
+    s->move = (MoveState){ .mode = MODE_WALK, .grounded = 1, .stamina = s->params.stamina_max };
+    s->dash = (Dash){ 0 };
+    s->air = (Air){ .last_crouch_tick = -100000 };
+    s->slide = (Slide){ 0 };
+    s->mantle = (Mantle){ 0 };
+    s->player.vel = (Vector3){ 0, 0, 0 };
+}
+
+// The chains hold: the seat is the view's eye, on the floor. Used at start and by Enter.
+void reshackle(Scene *s) {
+    s->esc = (Escape){ 0 };
+    movement_reset(s);
+    Player *pl = &s->player;
+    pl->feet = (Vector3){ s->view.eye.x, 0.0f, s->view.eye.z };
+    pl->eye_h = s->view.eye.y;
+    Vector3 d = Vector3Subtract(s->view.target, s->view.eye);
+    pl->yaw = atan2f(d.x, -d.z);
+    pl->pitch = atan2f(d.y, sqrtf(d.x * d.x + d.z * d.z));
+    pl->prev_eye = eye_of(pl);
+    s->input.esc_n = 0;
+    s->input.pressed = s->input.released = 0;
+    s->view.off = s->view.off_prev = (Vector2){ 0.0f, 0.0f };
+}
+
+// The tick the chains break: stand up from where the head was, so the camera does not jump.
+static void break_chains(Scene *s) {
+    Player *pl = &s->player;
+    Vector3 eye = s->view.eye;
+    pl->feet = (Vector3){ eye.x + s->view.off.x, 0.0f, eye.z };
+    pl->eye_h = eye.y + s->view.off.y;
+    pl->prev_eye = eye_of(pl);
+    movement_reset(s);
+}
+
 void tick(Scene *s) {
     float dt = s->tick_dt;
-    tick_scroll(&s->scroll, &s->input, &s->page, &s->view, dt);
+    FrameInput *in = &s->input;
+    tick_scroll(&s->scroll, in, &s->page, &s->view, dt);
     tick_fire(&s->fire, dt);
-    tick_view(&s->view, &s->input, dt);
+    tick_view(&s->view, in, dt, !s->esc.free);
+
+    // The chains: each queued A or D goes through escape_press in the order it came.
+    int was_free = s->esc.free;
+    for (int i = 0; i < in->esc_n; i++) escape_press(&s->esc, &s->esc_p, in->esc_q[i]);
+    in->esc_n = 0;
+    escape_tick(&s->esc, &s->esc_p, dt);
+    if (s->esc.free && !was_free) break_chains(s);
+
+    if (s->esc.free) {
+        move_tick(s, in->keys, in->pressed);
+    }
+    in->pressed = 0;
+    in->released = 0;
 }

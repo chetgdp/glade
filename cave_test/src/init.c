@@ -18,6 +18,9 @@ Scene g = {
     .light = DEFAULT_LIGHTING,
     .trace = { .mode = TRACE_BVH, .preset = DEFAULT_SCENE_PRESET },
     .tick_dt = TICK_DT,
+    .mouse = DEFAULT_MOUSE,
+    .params = DEFAULT_MOVE_PARAMS,
+    .esc_p = DEFAULT_ESCAPE,
 };
 
 // From the output end inward: the glyph meshes and the layout first (they only need the screen
@@ -28,6 +31,11 @@ void InitGame(void) {
     P->src_len = (int)sizeof article_txt - 1;
     text_init(&g);
     fit_layout(&g);
+    // The body: Source's gravity from the documented jump (as raylib_3D_test derives it), the
+    // chamber's boxes, and the chair. Enter returns to the same state.
+    g.params.gravity = g.params.jump_speed * g.params.jump_speed / (2.0f * g.params.jump_height);
+    colliders_build(&g);
+    reshackle(&g);
     tick(&g);                  // fill fire.now, so the first frame has light
     g.fire.prev = g.fire.now;
     g.view.off_prev = g.view.off;

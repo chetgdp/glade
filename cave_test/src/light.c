@@ -159,7 +159,7 @@ void light_bind(Scene *s) {
   LightGrid *g = &s->gpu.light_grid;
   if (g->uniforms_dirty) {
     g->uniforms_dirty = 0;
-    struct Lit *progs[4 + 4 + 3 + 3 + 3];
+    struct Lit *progs[4 + 4 + 3 + 3 + 3 + 2];
     int n = 0;
     for (int p = 0; p < 4; p++) {
       progs[n++] = &s->gpu.lit_night[p];
@@ -175,6 +175,8 @@ void light_bind(Scene *s) {
       progs[n++] = &s->gpu.lit_inline_refl_night;
       progs[n++] = &s->gpu.lit_vgi_refl_night;
     }
+    // The letters pass's night variants, once compiled.
+    for (int p = 2; p < 4; p++) if (s->gpu.lit_letters[p].sh.id) progs[n++] = &s->gpu.lit_letters[p];
     float origin[2] = { g->origin_x, g->origin_z };
     int dim[2] = { g->w, g->h };
     for (int i = 0; i < n; i++) {

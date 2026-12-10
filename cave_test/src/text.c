@@ -751,4 +751,8 @@ void text_frame(Scene *s, float scroll) {
   T->offset_y = scroll * P->em / P->shadow_scale;
   T->band_lo = P->y0;
   T->band_hi = P->y0 + P->h;
+  // Walking, the whole wall can be seen, not only the window the seated view had: the letters
+  // cast their shadow wherever the fire's rays through them land. They only exist where the cave
+  // has room for them (the rock hides the rest), so a wide band costs the tree walk, not the look.
+  if (s->esc.free) { T->band_lo = -1.0e4f; T->band_hi = 1.0e4f; }
 }
