@@ -182,6 +182,8 @@ static void frame(void) {
   s->frame.eye = eye;
   s->frame.fire = Vector3Lerp(f->prev.pos, f->now.pos, alpha);
   s->frame.flicker = Vector3Lerp(f->prev.flicker, f->now.flicker, alpha);
+  s->frame.torch = Vector3Lerp(s->torch.prev_pos, s->torch.pos, alpha);
+  s->frame.torch_rgb = Vector3Lerp(s->torch.prev_rgb, s->torch.rgb, alpha);
   text_frame(s, Lerp(s->scroll.prev, s->scroll.pos, alpha));
 
   SetShaderValue(s->gpu.sh_sky, s->gpu.view_loc_sky, &eye, SHADER_UNIFORM_VEC3);

@@ -160,3 +160,20 @@ void colliders_build(Scene *s) {
                 (Vector3){ h.x + R->prisoner_half.x, R->prisoner_height, h.z + 0.03f + R->prisoner_half.y });
     }
 }
+
+// The torch's flame: clear of the rock (walls, floor, overhead) and the boxes, radius around it.
+int torch_clear(const Scene *s, Vector3 q) {
+    float r = s->torch_spec.radius;
+    const Shell *sh = &s->shell;
+    if (!shell_inside(sh, (Vector2){ q.x, q.z })) return 0;
+    Vector2 n2;
+    if (shell_wall(sh, q.x, q.z, r, &n2) < r) return 0;
+    float fl, ce;
+    if (shell_heights(sh, q.x, q.z, &fl, &ce) < 0) return 0;
+    if (q.y < fl + r || q.y > ce - r) return 0;
+    for (int i = 0; i < s->solids.count; i++) {
+        Vector3 n;
+        if (capsule_box((Vector3){ q.x, q.y - r, q.z }, 0.0f, r, &s->solids.items[i], &n) < 0.0f) return 0;
+    }
+    return 1;
+}

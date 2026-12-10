@@ -265,6 +265,7 @@ typedef struct Frame {
     Vector3 eye;                 // m, camera position
     Vector3 fire;                // m, the core's centroid
     Vector3 flicker;             // linear rgb multiplier over the reference intensity
+    Vector3 torch, torch_rgb;    // m, the handheld torch; its intensity times colour (0 while unlit)
 } Frame;
 
 // Action bits, sampled from raylib keys. BIND_* avoids raylib's KEY_* scancodes.
@@ -462,6 +463,27 @@ typedef struct Shell {
     int tri_items_n, seg_items_n;
 } Shell;
 
+// The handheld torch (F): a flickering fire-coloured point light carried by the player once free.
+// Its parameters are default.h DEFAULT_TORCH.
+typedef struct TorchSpec {
+    Vector3 offset;              // m, from the eye in the look's frame: x right, y up, z ahead
+    float radius;                // m, the flame keeps this far off the rock (the hand comes back toward the eye)
+    float intensity;             // the torch's radiance scale, in the fire's units (I / (d + soften)^2)
+    float soften;                // m, the falloff is 1 / (d + soften)^2: no blow-out close up
+    float range_in, range_out;   // m, a smooth window: full inside range_in, zero from range_out
+    float flicker_depth;
+    Vector3 col_low, col_high;   // linear sRGB blackbody colours of the flicker
+    float rate;
+} TorchSpec;
+
+typedef struct Torch {
+    int on;                      // the F key (1 by default)
+    int lit;                     // on and free this frame
+    double t;                    // s, the flicker clock
+    Vector3 pos, prev_pos;       // m
+    Vector3 rgb, prev_rgb;       // linear intensity times colour, this tick and the last
+} Torch;
+
 // Axis-aligned solid. The cave's walls are slabs, so wall jump and the collision code treat them
 // like the boxes they were written for.
 typedef struct Collider {
@@ -498,6 +520,7 @@ typedef struct FrameInput {
     unsigned char esc_q[8];
     int esc_n;
     int reshackle;               // Enter went down this frame
+    int torch;                   // F went down this frame: the handheld torch on / off
 } FrameInput;
 
 // The renderer's switches and tunables, raytrace_ps2_test's set with the sun replaced by the fire.
@@ -647,6 +670,7 @@ struct Lit {
     int light_grid_loc, light_data_loc;       // light grid cell indices and the light records
     int light_origin_loc, light_cell_loc, light_dim_loc;   // the grid's cell space
     int fire_loc, fire_r_loc, flicker_loc;    // u_fire, u_fire_r (0 = point fire), u_flicker
+    int torch_loc, torch_rgb_loc, torch_falloff_loc;   // u_torch, u_torch_rgb, u_torch_falloff (soften, range in, range out)
     int ray_max_loc;                          // u_ray_max: bounce ray distance cap, 0 = uncapped
     // The letters' walk (every world program is compiled with LIT_OBJECTS).
     int obj_geo_loc, obj_dyn_loc, obj_count_loc, obj_tri_base_loc, obj_inst_base_loc, text_loc;
@@ -900,6 +924,8 @@ typedef struct Scene {
     Mantle mantle;
     Colliders solids;
     ShellSpec shell_spec;
+    TorchSpec torch_spec;
+    Torch torch;
     Shell shell;
     EscapeParams esc_p;
     Escape esc;

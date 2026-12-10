@@ -8,6 +8,12 @@ uniform vec3 viewPos;
 uniform vec3 u_sun;
 uniform vec3 u_fire;
 uniform float u_sky_gain;
+// The handheld torch (F, once free): its place this frame and its intensity times its flicker
+// colour (0 while unlit: shackled, or F off). Its falloff: I / (d + soften)^2 inside a window that
+// is full within range_in and zero from range_out.
+uniform vec3 u_torch;
+uniform vec3 u_torch_rgb;
+uniform vec3 u_torch_falloff;   // soften, range_in, range_out (m)
 const float PI = 3.14159265;
 // What a ray that leaves the cave meets: the passage behind the prisoners, dark and a little
 // cold. Display space, like every albedo; toLinear(this) is ~0.012, the old cave's cold fill.

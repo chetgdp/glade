@@ -35,6 +35,7 @@ int move_body(Scene *s, Vector3 delta);
 int ground_probe(Scene *s);
 int body_free(const Scene *s, Vector3 feet, float eye_h);
 void colliders_build(Scene *s);
+int torch_clear(const Scene *s, Vector3 q);   // the flame is radius off every solid
 
 // shell.c: the Grotte Chauvet from chauvet_plan.h and the chamber table
 void shell_build(Scene *s);

@@ -192,6 +192,25 @@ static const Fire DEFAULT_FIRE = {
     .tongue_rise = 0.025f,                       // [chosen]
 };
 
+// The handheld torch (F), lit once the chains are broken. Held in the right hand, ahead of and below
+// the eye. The falloff is I / (d + soften)^2 inside a window that fades it out between range_in and
+// range_out, so it reaches ~15 m without the rock a metre away going white. At the default exposure
+// (0.45) a mid limestone (albedo ~0.35) facing it comes out about 0.62 display at 1.5 m, 0.46 at
+// 3 m, 0.20 at 8 m, 0.12 at 12 m (display = ACES(radiance x exposure)^(1/2.2)); the fire's own wall,
+// at 6.5 m, is about 0.5.
+static const TorchSpec DEFAULT_TORCH = {
+    .offset = { 0.30f, -0.35f, 0.45f },   // [chosen] right hand: 30 cm right, 35 cm below, 45 cm ahead of the eye
+    .radius = 0.35f,             // [chosen] the body stops this far from the flame, so it never sits inside the rock's near field
+    .intensity = 30.0f,          // [chosen]
+    .soften = 3.0f,              // [chosen] m
+    .range_in = 11.0f,           // [chosen] m
+    .range_out = 17.0f,          // [chosen] m
+    .flicker_depth = 0.55f,      // [chosen] the fire's
+    .col_low  = { 1.00f, 0.20f, 0.030f },   // [doc] ~1700 K blackbody in linear sRGB, as the fire
+    .col_high = { 1.00f, 0.36f, 0.085f },   // [doc] ~2100 K blackbody in linear sRGB, as the fire
+    .rate = 1.0f,                // [chosen] the fire's octaves
+};
+
 static const View DEFAULT_VIEW = {
     .eye = { 0.0f, 1.0f, 2.6f },                 // [chosen] seated low, 2.6 m from the wall
     .target = { 0.0f, 1.30f, 0.0f },             // [chosen] a slight low angle: looks up ~6 deg, little keystone on the text

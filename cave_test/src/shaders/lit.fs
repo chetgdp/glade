@@ -80,6 +80,22 @@ vec2 pixelShift(void) {
     return vec2(a, b) * (1.0 / 4096.0);
 }
 
+// The torch's direct light, in every program set (it is not one of L's tongues): the same
+// cos / (PI (d + soften)^2) law, one traced shadow ray to the flame, faded out by the window.
+// It is its own flicker, already in u_torch_rgb, so it is added after the fire's flicker.
+vec3 torchLight(vec3 p, vec3 n, float eps) {
+    if (u_torch_rgb.r + u_torch_rgb.g + u_torch_rgb.b <= 0.0) return vec3(0.0);
+    vec3 d = u_torch - p;
+    float l = length(d);
+    if (l >= u_torch_falloff.z) return vec3(0.0);
+    float ds = l + u_torch_falloff.x;
+    float ndl = max(dot(n, d / max(l, 1e-5)), 0.0);
+    if (ndl <= 0.0) return vec3(0.0);
+    float w = 1.0 - smoothstep(u_torch_falloff.y, u_torch_falloff.z, l);
+    if (u_trace_mode == 0 && l > 1e-3 && occluded(p + n * eps, d / l, l - 1e-3)) return vec3(0.0);
+    return u_torch_rgb * (ndl / (PI * ds * ds)) * w;
+}
+
 #ifdef LIT_LIGHTS
 // Work list item 3: the light grid. A cell of the town grid holds the nearest few lights, and every
 // light is a point, so one shadow ray is exact for it. Without the BVH there is nothing cheap to
@@ -463,6 +479,8 @@ void main() {
     }
     // Everything above is against the reference intensity; the flicker scales it here, once.
     vec3 lit = (direct + alb * bounce) * u_flicker;
+    // The handheld torch: direct light with its own shadow, in every set.
+    lit += alb * torchLight(wp, n, eps);
 #ifdef LIT_LIGHTS
     // The L key's flame tongues: their records carry their own flicker, so they add as they are.
 #ifdef LIT_RIS

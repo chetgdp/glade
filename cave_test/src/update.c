@@ -40,6 +40,7 @@ void sample_input(Scene *s) {
     if (IsKeyPressed(KEY_A) && in->esc_n < 8) in->esc_q[in->esc_n++] = ESC_KEY_A;
     if (IsKeyPressed(KEY_D) && in->esc_n < 8) in->esc_q[in->esc_n++] = ESC_KEY_D;
     if (IsKeyPressed(KEY_ENTER)) in->reshackle = 1;
+    if (IsKeyPressed(KEY_F) && s->esc.free) in->torch = 1;   // the torch is the free prisoner's; shackled he sees the fire only
 
     in->wheel_px += (float)EM_ASM_DOUBLE({ var v = window["__wheel"] || 0; window["__wheel"] = 0; return v; });
     in->drag_px  += (float)EM_ASM_DOUBLE({ var v = window["__drag"] || 0; window["__drag"] = 0; return v; });
@@ -104,6 +105,37 @@ static void tick_fire(Fire *f, float dt) {
     }
 }
 
+// The handheld torch: the fire's flicker (three octaves, one level for intensity and colour
+// temperature) on its own clock, and its place in the right hand, from the eye along the look.
+static void tick_torch(Scene *s, float dt) {
+    Torch *T = &s->torch;
+    const TorchSpec *P = &s->torch_spec;
+    const Player *pl = &s->player;
+    T->prev_pos = T->pos;
+    T->prev_rgb = T->rgb;
+    T->t += dt * P->rate;
+    float t = (float)T->t + 131.0f;   // its own phase: not in step with the fire
+    float level = 0.50f * noise1(t * 0.9f) + 0.33f * noise1(t * 2.6f + 17.0f) + 0.17f * noise1(t * 10.0f + 41.0f);
+    level = Clamp((level - 0.5f) * 1.6f + 0.5f, 0.0f, 1.0f);
+    float k = 1.0f + P->flicker_depth * (level - 0.5f);
+    T->lit = T->on && s->esc.free;
+    T->rgb = T->lit ? Vector3Scale(Vector3Lerp(P->col_low, P->col_high, level), k * P->intensity) : (Vector3){ 0, 0, 0 };
+    Vector3 fwd = look_dir(pl->yaw, pl->pitch);
+    Vector3 right = { cosf(pl->yaw), 0.0f, sinf(pl->yaw) };
+    Vector3 up = Vector3CrossProduct(right, fwd);
+    Vector3 eye = eye_of(pl);
+    T->pos = Vector3Add(eye, Vector3Add(Vector3Scale(right, P->offset.x),
+                      Vector3Add(Vector3Scale(up, P->offset.y), Vector3Scale(fwd, P->offset.z))));
+    // Against a wall the hand comes back toward the eye: the flame keeps radius off the rock.
+    Vector3 d = Vector3Subtract(T->pos, eye);
+    for (int i = 1; i <= 4; i++) {
+        float kk = 1.0f - 0.25f * (float)(i - 1);
+        Vector3 q = Vector3Add(eye, Vector3Scale(d, kk));
+        if (torch_clear(s, q)) { T->pos = q; break; }
+        if (i == 4) T->pos = eye;
+    }
+}
+
 // Screen px to article em: px / (px per wall metre) / (wall metres per em).
 static void tick_scroll(Scroll *sc, FrameInput *in, const Page *P, const View *v, float dt) {
     sc->prev = sc->pos;
@@ -163,6 +195,10 @@ void reshackle(Scene *s) {
     s->input.esc_n = 0;
     s->input.pressed = s->input.released = 0;
     s->view.off = s->view.off_prev = (Vector2){ 0.0f, 0.0f };
+    // The torch starts in the hand, not at the origin: no slide-in on the first frames.
+    tick_torch(s, 0.0f);
+    s->torch.prev_pos = s->torch.pos;
+    s->torch.prev_rgb = s->torch.rgb;
 }
 
 // The tick the chains break: stand up from where the head was, so the camera does not jump.
@@ -173,6 +209,7 @@ static void break_chains(Scene *s) {
     pl->eye_h = eye.y + s->view.off.y;
     pl->prev_eye = eye_of(pl);
     movement_reset(s);
+    s->torch.on = 1;           // the torch comes on with the freedom; F turns it off
 }
 
 void tick(Scene *s) {
@@ -192,6 +229,9 @@ void tick(Scene *s) {
     if (s->esc.free) {
         move_tick(s, in->keys, in->pressed);
     }
+    // After the body moved and the chains were settled this tick.
+    if (in->torch) { s->torch.on = !s->torch.on; in->torch = 0; }
+    tick_torch(s, dt);
     in->pressed = 0;
     in->released = 0;
 }

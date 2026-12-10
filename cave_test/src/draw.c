@@ -131,11 +131,12 @@ void draw_hud(const Scene *s) {
                       (s->light.light_sampling > 0 && !s->gpu.ris.ran) ? "*" : ""),
            10, 238, 20, tc);
   // A star after the TAA mode means mode 3 could not get its 4x MSAA frame target.
-  DrawText(TextFormat("[O] fire shadow %s %.1f mm  [X] taa %d%s  [C] ray cap %s %.0f m  [M] refl %s",
+  DrawText(TextFormat("[O] fire shadow %s %.1f mm  [X] taa %d%s  [C] ray cap %s %.0f m  [M] refl %s  [F] torch %s",
                       s->light.soft_fire ? "disc" : "point", s->fire.radius * 1000.0f,
                       s->light.taa_mode, (s->light.taa_mode == 3 && !s->gpu.msaa_fbo) ? "*" : "",
                       s->light.ray_cap ? "on" : "off",
-                      s->light.bounce_ray_max, s->light.reflections ? "on" : "off"),
+                      s->light.bounce_ray_max, s->light.reflections ? "on" : "off",
+                      !s->esc.free ? "off (shackled)" : s->torch.on ? "on" : "off"),
            10, 262, 20, tc);
 }
 
@@ -963,6 +964,9 @@ static void init_lit_program(Scene *s, struct Lit *l, const char *vs, const char
   l->fire_loc = GetShaderLocation(sh, "u_fire");
   l->fire_r_loc = GetShaderLocation(sh, "u_fire_r");
   l->flicker_loc = GetShaderLocation(sh, "u_flicker");
+  l->torch_loc = GetShaderLocation(sh, "u_torch");
+  l->torch_rgb_loc = GetShaderLocation(sh, "u_torch_rgb");
+  l->torch_falloff_loc = GetShaderLocation(sh, "u_torch_falloff");
   l->ray_max_loc = GetShaderLocation(sh, "u_ray_max");
   l->obj_geo_loc = GetShaderLocation(sh, "u_obj_geo");
   l->obj_dyn_loc = GetShaderLocation(sh, "u_obj_dyn");
@@ -1199,6 +1203,11 @@ static void bind_lit(const Scene *s, struct Lit *l, int mode, const float *full)
   float fire_r = s->light.soft_fire ? s->fire.radius : 0.0f;
   SetShaderValue(sh, l->fire_r_loc, &fire_r, SHADER_UNIFORM_FLOAT);
   SetShaderValue(sh, l->flicker_loc, &s->frame.flicker, SHADER_UNIFORM_VEC3);
+  // The handheld torch: its own flicker is in its colour; 0 while it is unlit.
+  SetShaderValue(sh, l->torch_loc, &s->frame.torch, SHADER_UNIFORM_VEC3);
+  SetShaderValue(sh, l->torch_rgb_loc, &s->frame.torch_rgb, SHADER_UNIFORM_VEC3);
+  float tfo[3] = { s->torch_spec.soften, s->torch_spec.range_in, s->torch_spec.range_out };
+  SetShaderValue(sh, l->torch_falloff_loc, tfo, SHADER_UNIFORM_VEC3);
   SetShaderValue(sh, l->view_loc, &s->frame.eye, SHADER_UNIFORM_VEC3);
   // Work list item 7: 0 is the uncapped walk the off path has always traced, so the closed toggle
   // adds no distance test to the ray.

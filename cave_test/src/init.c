@@ -22,6 +22,7 @@ Scene g = {
     .params = DEFAULT_MOVE_PARAMS,
     .esc_p = DEFAULT_ESCAPE,
     .shell_spec = DEFAULT_SHELL,
+    .torch_spec = DEFAULT_TORCH, .torch = { .on = 1 },
 };
 
 // From the output end inward: the glyph meshes and the layout first (they only need the screen
