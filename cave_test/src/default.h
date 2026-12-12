@@ -15,12 +15,12 @@
 
 // Cave sizes for the 1-4 keys. The generator spends the budget on the rock grids (the fire pit, the
 // two heads and the letters are fixed), so each preset is one fixed triangle count, as in
-// raytrace_ps2_test. Preset 1 stays under BRUTE_FORCE_MAX_TRIS so T can compare brute force.
+// baseform. Preset 1 stays under BRUTE_FORCE_MAX_TRIS so T can compare brute force.
 static const CaveSpec DEFAULT_SCENE_PRESETS[SCENE_PRESETS] = {
     { .triangle_budget = 1000 },     // [chosen] brute-force scale: the wall is a few dozen facets
     { .triangle_budget = 15000 },    // [chosen]
     { .triangle_budget = 60000 },    // [chosen]
-    { .triangle_budget = 120000 },   // [chosen] the PS2-scale target, raytrace_ps2_test's scene 4
+    { .triangle_budget = 120000 },   // [chosen] the PS2-scale target, baseform's scene 4
 };
 #define DEFAULT_SCENE_PRESET 3       // [chosen] scene 4: ~5 cm facets on the wall, so the relief bends the letters
 
@@ -333,7 +333,7 @@ static const Lighting DEFAULT_LIGHTING = {
     // The O key: the fire as a disc of DEFAULT_FIRE.radius instead of a point.
     .soft_fire = 1,             // [chosen] on: the old cave's soft edge (a point fire leaves stair-stepped letters); needs X to average its one sample
     // The M key: one mirror ray on the wet seeps and the trodden floor (DEFAULT_ROOM.wet_refl, floor_refl).
-    .reflections = 0,           // [chosen] off, as in raytrace_ps2_test
+    .reflections = 0,           // [chosen] off, as in baseform
     // Work list item 9: importance sampling of the tongues, then ReSTIR's spatial and temporal
     // reuse. Mode 0 draws the item-3 grid's four shadow rays; the Y key cycles the modes while L is on.
     .light_sampling = 0,       // [chosen] the four nearest lights stay the default

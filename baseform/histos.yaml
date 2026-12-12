@@ -2,7 +2,7 @@ pack:
   runtime:
     enabled: false
   metadata:
-    title: "raytrace_ps2_test"
+    title: "baseform"
     author: "chǝЧ"
     description: "PS2-scale meshes with ray-traced lighting, packed by Histos into one HTML file"
   css:

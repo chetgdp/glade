@@ -1,6 +1,6 @@
 // ris.c
 // The Y key: importance sampling of the fire's tongues (light.c), then ReSTIR spatial and
-// temporal reuse, as in raytrace_ps2_test. The shading pass stops reading the grid's lights
+// temporal reuse, as in baseform. The shading pass stops reading the grid's lights
 // directly and reads a reservoir a few small passes build at the bounce target's resolution:
 //
 //   ris_gen      draw light_ris_candidates lights per bounce texel from the proposal grid, trace

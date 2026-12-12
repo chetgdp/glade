@@ -361,7 +361,7 @@ static void frame(void) {
 
 int main(void) {
   SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_WINDOW_RESIZABLE);
-  InitWindow(960, 540, "raytrace_ps2_test");
+  InitWindow(960, 540, "baseform");
   rlSetClipPlanes(0.1, 1500.0);
   g.input.width = GetScreenWidth();
   g.input.height = GetScreenHeight();

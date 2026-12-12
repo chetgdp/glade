@@ -23,5 +23,5 @@ emcc src/main.c src/init.c src/update.c src/collision.c src/generate.c src/bvh.c
   -sINITIAL_MEMORY=96MB -sALLOW_MEMORY_GROWTH=0 -sSTACK_SIZE=256KB -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 \
   --closure 1
 ls -l scene.wasm.js
-histos histos.yaml -o raytrace_ps2_test.html
-ls -l raytrace_ps2_test.html
+histos histos.yaml -o baseform.html
+ls -l baseform.html

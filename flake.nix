@@ -91,7 +91,7 @@
             histos = histosPkg;
           };
 
-          raytrace_ps2_test = import ./raytrace_ps2_test/devshell.nix {
+          baseform = import ./baseform/devshell.nix {
             inherit pkgs raylib;
             histos = histosPkg;
           };

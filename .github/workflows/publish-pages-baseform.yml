@@ -1,11 +1,11 @@
-name: Copy raytrace_ps2_test HTML to GitHub Pages
+name: Copy baseform HTML to GitHub Pages
 
 on:
   push:
     branches: [main]
     paths:
-      - "raytrace_ps2_test/raytrace_ps2_test.html"
-      - ".github/workflows/publish-pages-raytrace_ps2_test.yml"
+      - "baseform/baseform.html"
+      - ".github/workflows/publish-pages-baseform.yml"
   workflow_dispatch:
 
 permissions:
@@ -19,8 +19,8 @@ jobs:
 
       - name: Check committed HTML
         run: |
-          test -s raytrace_ps2_test/raytrace_ps2_test.html
-          grep -q '<!DOCTYPE html>' raytrace_ps2_test/raytrace_ps2_test.html
+          test -s baseform/baseform.html
+          grep -q '<!DOCTYPE html>' baseform/baseform.html
 
       - name: Copy into the Pages repo
         env:
@@ -33,16 +33,16 @@ jobs:
           fi
           dir="$(mktemp -d)"
           git clone --depth 1 "https://x-access-token:${PAGES_TOKEN}@github.com/chetgdp/chetgdp.github.io.git" "$dir"
-          cp raytrace_ps2_test/raytrace_ps2_test.html "$dir/raytrace_ps2_test.html"
+          cp baseform/baseform.html "$dir/baseform.html"
           cd "$dir"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add raytrace_ps2_test.html
+          git add baseform.html
           if git diff --cached --quiet; then
-            echo "raytrace_ps2_test.html is already up to date"
+            echo "baseform.html is already up to date"
             exit 0
           fi
-          git commit -m "Copy raytrace_ps2_test.html from grokbot_play ${GITHUB_SHA}"
+          git commit -m "Copy baseform.html from grokbot_play ${GITHUB_SHA}"
           # The copy workflows can run at once and each pushes to the same branch.
           # They touch different files, so rebasing onto the other's commit never conflicts.
           for attempt in 1 2 3 4 5; do

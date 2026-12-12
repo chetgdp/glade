@@ -1,7 +1,7 @@
 // scene.h
 // the data structures. Read from the output end: the prisoner looks at the wall (Room, View). The
 // wall is lit by the fire behind him (Fire) and darkened where the carried letters block it (Page,
-// Text). The renderer is raytrace_ps2_test's (Lighting, Gpu, World, Bvh), copied and adapted: the
+// Text). The renderer is baseform's (Lighting, Gpu, World, Bvh), copied and adapted: the
 // letters are traced geometry, so their shadows are the same ray-traced shadows as every other.
 #ifndef SCENE_H
 #define SCENE_H
@@ -600,7 +600,7 @@ typedef struct FrameInput {
     int torch;                   // F went down this frame: the handheld torch on / off
 } FrameInput;
 
-// The renderer's switches and tunables, raytrace_ps2_test's set with the sun replaced by the fire.
+// The renderer's switches and tunables, baseform's set with the sun replaced by the fire.
 typedef struct Lighting {
     int hud;                // the U key: the readout and the toggle rows on top of the page
     float sky_gain;         // [chosen] share of the passage's dark radiance that reaches a surface
@@ -619,13 +619,13 @@ typedef struct Lighting {
     int path_trace;         // 1 replaces the one-bounce estimate with a multi-bounce path trace; the P key flips it
     int path_max_bounces;   // path trace: cosine continuations after the first bounce, NEE at every hit
     // The L key: the fire as a cluster of flame tongues (Fire.core_frac, FIRE_TONGUES), through
-    // raytrace_ps2_test's light grid and, with Y, its reservoirs.
+    // baseform's light grid and, with Y, its reservoirs.
     int lights;
     float light_gain;       // [chosen] linear multiplier on the tongues' irradiance
     float light_cell;       // [chosen] light grid cell size, m
     // The O key: point fire or flame disc (Fire.radius).
     int soft_fire;
-    // Full-frame TAA, X cycles 0-3 as in raytrace_ps2_test.
+    // Full-frame TAA, X cycles 0-3 as in baseform.
     int taa_mode;           // 0 off, 1 full-frame TAA, 2 variance-clip TAA, 3 MSAA + lighting accumulation
     int taa_history_max;    // mode 1: cap on the accumulated frames; also the floor on the new sample's weight
     float taa_depth_tol;    // reprojection is valid while the previous view distance agrees within this fraction
@@ -715,7 +715,7 @@ enum TraceMode { TRACE_BVH, TRACE_BRUTE, TRACE_OFF };
 // on AUX_UNIT is a render target while the half pass draws, so its texture unit is free then.
 #define OBJ_GEO_UNIT VGI_RAW_UNIT   // glyph node entries + glyph triangles
 #define OBJ_DYN_UNIT AUX_UNIT       // top-level entries + instance records
-// raytrace_ps2_test's motion-vector slot. The letters move only by the scroll, behind the camera,
+// baseform's motion-vector slot. The letters move only by the scroll, behind the camera,
 // so nothing on screen moves and the resolves run with u_car_count 0.
 #define MV_UNIT VGI_MAP_UNIT
 // Work list item 5: the TAA resolve runs after every world pass in the frame and each of these

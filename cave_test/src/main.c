@@ -1,5 +1,5 @@
 // main.c
-// window and main loop: input, the 64 Hz ticks, then raytrace_ps2_test's render pipeline.
+// window and main loop: input, the 64 Hz ticks, then baseform's render pipeline.
 #include "game.h"
 
 extern void ensure_half_target(Scene *s);
@@ -49,7 +49,7 @@ static Matrix draw_scene(Scene *s, Camera3D cam, int half) {
   return vp;
 }
 
-// The toggles, as in raytrace_ps2_test. Each one that changes the image drops every temporal
+// The toggles, as in baseform. Each one that changes the image drops every temporal
 // history, which belongs to the setting that filled it.
 static void toggles(Scene *s) {
   for (int k = 0; k < SCENE_PRESETS; k++)
