@@ -1,6 +1,7 @@
 // generate.c
 // Procedural low-poly town: render triangles plus one AABB collider per solid.
 #include "game.h"
+#include "coremath/cm_math.h"
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -109,8 +110,8 @@ static void light_add(Vector3 pos, Vector3 rgb) {
 // The emitter's tint in linear light: its display-space albedo ^2.2. The intensity already carries
 // the wattage, so only the hue has to move from the flat colour to the light.
 static Vector3 light_tint(Color c) {
-  return (Vector3){ powf((float)c.r / 255.0f, 2.2f), powf((float)c.g / 255.0f, 2.2f),
-                    powf((float)c.b / 255.0f, 2.2f) };
+  return (Vector3){ cr_powf((float)c.r / 255.0f, 2.2f), cr_powf((float)c.g / 255.0f, 2.2f),
+                    cr_powf((float)c.b / 255.0f, 2.2f) };
 }
 
 // A fraction of the face albedo; 255 saturates to white through ACES.
@@ -166,8 +167,8 @@ static void cylinder(int n, Vector3 base, float r, float h, Color col) {
   Vector3 top = { base.x, base.y + h, base.z };
   for (int i = 0; i < n; i++) {
     float a0 = TAU * (float)i / (float)n, a1 = TAU * (float)(i + 1) / (float)n;
-    Vector3 b0 = { base.x + r * cosf(a0), base.y, base.z + r * sinf(a0) };
-    Vector3 b1 = { base.x + r * cosf(a1), base.y, base.z + r * sinf(a1) };
+    Vector3 b0 = { base.x + r * cr_cosf(a0), base.y, base.z + r * cr_sinf(a0) };
+    Vector3 b1 = { base.x + r * cr_cosf(a1), base.y, base.z + r * cr_sinf(a1) };
     Vector3 t0 = { b0.x, top.y, b0.z }, t1 = { b1.x, top.y, b1.z };
     quad(b0, t0, b1, t1, col);
     tri(top, t1, t0, col);
@@ -181,8 +182,8 @@ static void cone(int n, Vector3 base, float r, float h, Color col) {
   Vector3 apex = { base.x, base.y + h, base.z };
   for (int i = 0; i < n; i++) {
     float a0 = TAU * (float)i / (float)n, a1 = TAU * (float)(i + 1) / (float)n;
-    Vector3 p0 = { base.x + r * cosf(a0), base.y, base.z + r * sinf(a0) };
-    Vector3 p1 = { base.x + r * cosf(a1), base.y, base.z + r * sinf(a1) };
+    Vector3 p0 = { base.x + r * cr_cosf(a0), base.y, base.z + r * cr_sinf(a0) };
+    Vector3 p1 = { base.x + r * cr_cosf(a1), base.y, base.z + r * cr_sinf(a1) };
     tri(p0, apex, p1, col);
     tri(base, p0, p1, col);
   }
@@ -257,7 +258,11 @@ static void bldg(float x0, float x1, float z0, float z1) {
   if (w < 2.0f || d < 2.0f) return;
   float x = 0.5f * (x0 + x1) + rr(-0.25f, 0.25f);
   float z = 0.5f * (z0 + z1) + rr(-0.25f, 0.25f);
-  building(x, z, w * rr(0.86f, 1.0f), d * rr(0.86f, 1.0f));
+  // Draw in separate statements: call arguments have unspecified evaluation order, and gcc and
+  // clang pick opposite ends, which would swap the two jitters and shift the town's buildings.
+  float wm = w * rr(0.86f, 1.0f);
+  float dm = d * rr(0.86f, 1.0f);
+  building(x, z, wm, dm);
 }
 
 // Fixed block walk. The four blocks touching the spawn are built in their outer half so
@@ -341,7 +346,7 @@ static void arch(float x, float z) {
   int seg = 8;
   for (int i = 0; i < seg; i++) {
     float a0 = PI * (float)i / (float)seg, a1 = PI * (float)(i + 1) / (float)seg;
-    float c0 = cosf(a0), s0 = sinf(a0), c1 = cosf(a1), s1 = sinf(a1);
+    float c0 = cr_cosf(a0), s0 = cr_sinf(a0), c1 = cr_cosf(a1), s1 = cr_sinf(a1);
     float ri0 = r, ro0 = r + t, ri1 = r, ro1 = r + t;
     Vector3 i0f = { x + ri0 * c0, r + ri0 * s0, z + hw }, o0f = { x + ro0 * c0, r + ro0 * s0, z + hw };
     Vector3 i1f = { x + ri1 * c1, r + ri1 * s1, z + hw }, o1f = { x + ro1 * c1, r + ro1 * s1, z + hw };
@@ -564,7 +569,7 @@ static void cars_generate(Scene *s) {
 // its contact normal tilts the capsule and moves the body up it. No collider boxes: a staircase of
 // them would replace the slope with steps. Rises toward -z (the spawn's forward), from z = zl.
 static void ramp(float x, float zl, float w, float h, float deg, Color col) {
-  float len = h / tanf(deg * (TAU / 360.0f));
+  float len = h / cr_tanf(deg * (TAU / 360.0f));
   if (!fits(8)) return;
   float x0 = x - w * 0.5f, x1 = x + w * 0.5f, zh = zl - len;
   quad((Vector3){ x0, h, zh }, (Vector3){ x0, 0, zl }, (Vector3){ x1, h, zh }, (Vector3){ x1, 0, zl }, col);
@@ -589,7 +594,7 @@ static void movement_course(void) {
   for (int i = 0; i < 5; i++) {
     float x = -14.0f + 7.0f * (float)i;
     float zl = -20.0f;
-    float len = 3.0f / tanf(deg[i] * (TAU / 360.0f));
+    float len = 3.0f / cr_tanf(deg[i] * (TAU / 360.0f));
     Color c = jit(rc, 14);
     ramp(x, zl, 4.0f, 3.0f, deg[i], c);
     solid(x, 0.0f, zl - len - 2.0f, 4.0f, 3.0f, 4.0f, c);

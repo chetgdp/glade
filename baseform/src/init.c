@@ -1,6 +1,7 @@
 // init.c
 // the GameState definition and the one-time startup sequence.
 #include "game.h"
+#include "coremath/cm_math.h"
 
 Scene g = {
     .player = { .feet = { 0.0f, 0.0f, 0.0f }, .eye_h = 1.7f, .yaw = 0.0f, .pitch = 0.10f },
@@ -34,7 +35,7 @@ void InitGame(void) {
         float T = vy / p->gravity + sqrtf(2.0f * (jp->apex - jp->target.y) / p->gravity);
         float dx = jp->target.x - jp->center.x, dz = jp->target.z - jp->center.z, dist = sqrtf(dx * dx + dz * dz);
         float k = p->air_drag;
-        float v0 = dist * k / (1.0f - expf(-k * T));   // horizontal speed that still covers dist under air drag
+        float v0 = dist * k / (1.0f - cr_expf(-k * T));   // horizontal speed that still covers dist under air drag
         jp->launch = (Vector3){ dx / dist * v0, vy, dz / dist * v0 };
     }
     g.buildings.player_radius = 0.4f;

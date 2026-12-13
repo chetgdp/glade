@@ -1,6 +1,7 @@
 // update.c
 // frame input sampling, Source mouse mapping, and the 64 Hz movement simulation.
 #include "game.h"
+#include "coremath/cm_math.h"
 
 static int ptr_locked(void) {
   return EM_ASM_INT({ return (document.pointerLockElement === Module.canvas) ? 1 : 0; });
@@ -9,8 +10,8 @@ static int ptr_locked(void) {
 Vector3 eye_of(const Player *p) { return (Vector3){ p->feet.x, p->feet.y + p->eye_h, p->feet.z }; }
 
 Vector3 look_dir(float yaw, float pitch) {
-  float cp = cosf(pitch);
-  return (Vector3){ cp * sinf(yaw), sinf(pitch), -cp * cosf(yaw) };
+  float cp = cr_cosf(pitch);
+  return (Vector3){ cp * cr_sinf(yaw), cr_sinf(pitch), -cp * cr_cosf(yaw) };
 }
 
 // CInput::GetMouseDelta — src/game/client/in_mouse.cpp
@@ -43,7 +44,7 @@ void source_mouse_scale(SourceMouse *m, float *x, float *y) {
     float mx = *x, my = *y;
     float raw_mouse_movement_distance_squared = mx * mx + my * my;
     float fExp = 0.0f;
-    float accelerated_sensitivity = powf(raw_mouse_movement_distance_squared, fExp) * mouse_sensitivity;
+    float accelerated_sensitivity = cr_powf(raw_mouse_movement_distance_squared, fExp) * mouse_sensitivity;
     *x *= accelerated_sensitivity;
     *y *= accelerated_sensitivity;
   } else {
@@ -66,9 +67,9 @@ void source_mouse_apply(SourceMouse *m, float *yaw_deg, float *pitch_deg, float 
 // ScaleFOVByWidthRatio — src/game/client/view.cpp
 float scale_fov_by_width_ratio(float fovDegrees, float ratio) {
   float halfAngleRadians = fovDegrees * (0.5f * PI / 180.0f);
-  float t = tanf(halfAngleRadians);
+  float t = cr_tanf(halfAngleRadians);
   t *= ratio;
-  float retDegrees = (180.0f / PI) * atanf(t);
+  float retDegrees = (180.0f / PI) * cr_atanf(t);
   return retDegrees * 2.0f;
 }
 
@@ -79,7 +80,7 @@ void update_fov(Scene *s) {
   // view.cpp: viewSetup.fov = ScaleFOVByWidthRatio(fov, (width/height) / (4/3))
   s->view.fov_h_deg = scale_fov_by_width_ratio(s->view.default_fov, s->view.aspect / (4.0f / 3.0f));
   float hfov_rad = s->view.fov_h_deg * (PI / 180.0f);
-  float vfov_rad = 2.0f * atanf(tanf(hfov_rad * 0.5f) / s->view.aspect);
+  float vfov_rad = 2.0f * cr_atanf(cr_tanf(hfov_rad * 0.5f) / s->view.aspect);
   s->view.fov_v_deg = vfov_rad * (180.0f / PI);
 }
 
@@ -476,8 +477,8 @@ void move_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed) {
   if (pl->eye_h < target) pl->eye_h = fminf(pl->eye_h + step, target);
   else pl->eye_h = fmaxf(pl->eye_h - step, target);
 
-  Vector3 fwd = { sinf(pl->yaw), 0.0f, -cosf(pl->yaw) };      // ground-relative to yaw, not pitch
-  Vector3 right = { cosf(pl->yaw), 0.0f, sinf(pl->yaw) };
+  Vector3 fwd = { cr_sinf(pl->yaw), 0.0f, -cr_cosf(pl->yaw) };      // ground-relative to yaw, not pitch
+  Vector3 right = { cr_cosf(pl->yaw), 0.0f, cr_sinf(pl->yaw) };
   Vector3 wish = { 0, 0, 0 };
   if (down & BIND_FORWARD) { wish.x += fwd.x; wish.z += fwd.z; }
   if (down & BIND_BACK)    { wish.x -= fwd.x; wish.z -= fwd.z; }
