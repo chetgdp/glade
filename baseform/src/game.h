@@ -24,8 +24,9 @@ void source_mouse_apply(SourceMouse *m, float *yaw_deg, float *pitch_deg, float 
 float scale_fov_by_width_ratio(float fovDegrees, float ratio);
 
 // collision.c
+void collide_build(Scene *s);   // bucket world.tris into the collision grid after generate_world
 float capsule_box(Vector3 feet, float eye_h, float r, const Building *b, Vector3 *n);
-void resolve_body(Vector3 *feet, float eye_h, const Buildings *bs, Vector3 *vel, int *ground);
+void resolve_body(const Scene *s, Vector3 *feet, float eye_h, Vector3 *vel, int *ground);
 int move_body(Scene *s, Vector3 delta);
 int ground_probe(Scene *s);
 int body_free(const Scene *s, Vector3 feet, float eye_h);

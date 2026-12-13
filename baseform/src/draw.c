@@ -73,7 +73,7 @@ void draw_hud(const Scene *s) {
                       s->world.face_count, s->bvh.node_count, s->bvh.depth, s->bvh.build_ms,
                       s->world.model_count, s->cars.count), 10, 166, 20, tc);
   static const char *mode_name[] = { "BVH", "brute force", "off" };
-  DrawText(TextFormat("[1-4] scene %d  [T] shadows: %s%s", s->trace.preset + 1, mode_name[s->trace.mode],
+  DrawText(TextFormat("[1-5] scene %d  [T] shadows: %s%s", s->trace.preset + 1, mode_name[s->trace.mode],
                       s->world.tri_count > BRUTE_FORCE_MAX_TRIS ? "  (brute force <= 1024 tris)" : ""),
            10, 190, 20, tc);
   static const char *blur_name[] = { "off", "distance", "a-trous", "svgf", "a-trous+face" };
@@ -117,6 +117,10 @@ void draw_hud(const Scene *s) {
     float f = Clamp(s->move.stamina - (float)i, 0.0f, 1.0f);
     DrawRectangle(x, y, (int)(bw * f), bh, fill);
   }
+  // Horizontal only, in hammer units, so it compares with Deadlock's own speed numbers.
+  const char *spd = TextFormat("%.0f u/s", sqrtf(s->player.vel.x * s->player.vel.x +
+                                                 s->player.vel.z * s->player.vel.z) / HU);
+  DrawText(spd, w / 2 - MeasureText(spd, 20) / 2, y + bh + 8, 20, (Color){ 255, 255, 255, 220 });
 }
 
 // Largest fragment source: common + defines + trace + the bigger body; each array carries one NUL.

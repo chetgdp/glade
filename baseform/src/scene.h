@@ -283,10 +283,15 @@ typedef struct SceneSpec {
     float block_size;       // [chosen] m, building footprint allowance
     float street_width;     // [chosen] m, street between blocks
     float ground_cell;      // [chosen] m, ground grid cell; the ground is the first thing the budget pays for
+    int layout;             // SCENE_TOWN or SCENE_MOVEMENT
 } SceneSpec;
 
-// Scene sizes the 1-4 keys switch between, smallest first, for GPU time against triangle count.
-#define SCENE_PRESETS 4
+// What generate_world builds for a preset: the procedural town, or the movement test course.
+enum SceneLayout { SCENE_TOWN, SCENE_MOVEMENT };
+
+// Scenes the 1-5 keys switch between: four town sizes, smallest first, for GPU time against
+// triangle count, then the movement test course.
+#define SCENE_PRESETS 5
 
 // Brute force tests every triangle per ray; above this count one frame could stall the GPU
 // long enough for the browser to drop the context.
@@ -629,6 +634,20 @@ typedef struct Buildings {
     float player_radius;    // sphere around the eye; keeps the 0.1 near plane out of walls
 } Buildings;
 
+// Collision solids are the world triangles, so a ramp is a real slope. A uniform grid in XZ keeps
+// one capsule query to the few cells its radius touches: cell[] holds the first item of each cell,
+// cell[ncells] the end, and items[] indexes World.tris. A triangle spanning several cells is
+// listed in each of them.
+typedef struct CollGrid {
+    int *cell;              // heap, ncells + 1 offsets into items
+    int *items;             // heap, triangle indices bucketed by cell
+    int ncells;
+    int ncx, ncz;           // cells across x and z
+    float x0, z0;           // outer corner of cell (0, 0)
+    float cell_size;        // m
+    int cap;                // items allocated
+} CollGrid;
+
 // One render triangle; the colour is the flat albedo of the face. face is the id of the flat
 // polygon it belongs to: both triangles of a quad carry the same id, and a crease gets two.
 typedef struct Tri {
@@ -790,6 +809,7 @@ typedef struct Scene {
     Slide slide;
     Mantle mantle;
     Buildings buildings;
+    CollGrid coll;          // triangle collision grid, built from world.tris on scene load
     JumpPads pads;
     SceneSpec spec;
     World world;

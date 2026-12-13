@@ -229,7 +229,7 @@ static int wall_jump(Scene *s, Vector3 wish) {
   float up = speed;
   if (s->air.wall_fatigue > 0.0f)
     up *= 1.0f - (1.0f - p->wall_fatigue_min) * (s->air.wall_fatigue / p->wall_fatigue_time);
-  pl->vel = (Vector3){ h.x * speed, up, h.z * speed };
+  pl->vel = (Vector3){ pl->vel.x + h.x * speed, up, pl->vel.z + h.z * speed };
   s->air.wall_jumps++;
   s->air.wall_fatigue = p->wall_fatigue_time;
   s->dash.active = 0;
@@ -252,14 +252,14 @@ static void mantle_tick(Scene *s, enum KEYBINDS down) {
     pl->feet = (Vector3){ mt->start.x + (mt->target.x - mt->start.x) * g, mt->target.y,
                           mt->start.z + (mt->target.z - mt->start.z) * g };
   }
-  pl->vel = (Vector3){ 0, 0, 0 };
   if (f < 1.0f) return;
+  pl->vel.y = 0.0f;                                        // horizontal speed carries through the mantle
   s->move.mode = MODE_WALK;
   s->move.grounded = 1;
   on_land(s);
   s->air.from_dash_jump = 0;
   if (down & BIND_CROUCH) {                                // Mantle Glide
-    pl->vel = Vector3Scale(mt->dir, p->mantle_glide_speed);
+    pl->vel = Vector3Scale(mt->dir, fmaxf(p->mantle_glide_speed, hspeed(pl->vel)));
     start_slide(s, SLIDE_FROM_MANTLE);
   }
 }
@@ -352,7 +352,7 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
   }
 
   if (m->grounded && !jumped) {
-    if (jump_press) {
+    if ((down & BIND_JUMP) && !(s->dash.active && s->dash.ground)) {   // held Space re-jumps on landing; no friction this tick (bunny hop)
       pl->vel.y = p->jump_speed;                                // no stamina; keeps slide speed (Valve 03-06-2026)
       m->grounded = 0;
       jumped = 1;
@@ -422,15 +422,17 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
     if (!s->dash.active) {
       float accel = p->sv_airaccelerate * (s->air.air_control_t > 0.0f ? p->dash_jump_air_control : 1.0f);
       source_air_accelerate(&pl->vel, wish, has_wish ? p->move_speed + p->sprint_speed : 0.0f, accel, p->air_speed_cap, dt);
-      float keep = 1.0f - p->air_drag * dt;
-      pl->vel.x *= keep; pl->vel.z *= keep;
+      if (p->air_drag > 0.0f) { float keep = 1.0f - p->air_drag * dt; pl->vel.x *= keep; pl->vel.z *= keep; }
     }
   }
 
   int was = m->grounded;
   int hit_ground = move_body(s, (Vector3){ pl->vel.x * dt, vy_avg * dt, pl->vel.z * dt });
-  if (jumped || pl->vel.y > 0.01f) m->grounded = 0;
+  // A ground contact wins over the upward tangent velocity of a ramp: the clip leaves the
+  // component along a slope, and a walkable slope still counts as standing on it.
+  if (jumped) m->grounded = 0;
   else if (hit_ground) m->grounded = 1;
+  else if (pl->vel.y > 0.01f) m->grounded = 0;
   else if (was) m->grounded = ground_probe(s);
   else m->grounded = 0;
 

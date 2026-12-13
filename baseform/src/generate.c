@@ -560,6 +560,63 @@ static void cars_generate(Scene *s) {
   gen.face_refl = s->world.face_refl;
 }
 
+// Movement course (preset 5). Collision is the drawn triangles, so the slope quad IS the ramp:
+// its contact normal tilts the capsule and moves the body up it. No collider boxes: a staircase of
+// them would replace the slope with steps. Rises toward -z (the spawn's forward), from z = zl.
+static void ramp(float x, float zl, float w, float h, float deg, Color col) {
+  float len = h / tanf(deg * (TAU / 360.0f));
+  if (!fits(8)) return;
+  float x0 = x - w * 0.5f, x1 = x + w * 0.5f, zh = zl - len;
+  quad((Vector3){ x0, h, zh }, (Vector3){ x0, 0, zl }, (Vector3){ x1, h, zh }, (Vector3){ x1, 0, zl }, col);
+  quad((Vector3){ x0, 0, zh }, (Vector3){ x0, h, zh }, (Vector3){ x1, 0, zh }, (Vector3){ x1, h, zh }, col);
+  tri((Vector3){ x1, 0, zh }, (Vector3){ x1, h, zh }, (Vector3){ x1, 0, zl }, col);
+  tri((Vector3){ x0, 0, zh }, (Vector3){ x0, 0, zl }, (Vector3){ x0, h, zh }, col);
+}
+
+// Solid box with its collider, standing on y0.
+static void solid(float x, float y0, float z, float sx, float sy, float sz, Color col) {
+  if (!fits(12)) return;
+  box((Vector3){ x, y0 + sy * 0.5f, z }, (Vector3){ sx, sy, sz }, col);
+  add_collider(x, y0 + sy * 0.5f, z, sx, sy, sz, col);
+}
+
+// Fixed layout; the spawn at the origin looks down -z. Everything sits past the 10 m spawn disc.
+static void movement_course(void) {
+  Color rc = DEFAULT_PALETTE[2], wc = DEFAULT_PALETTE[7], lc = DEFAULT_PALETTE[0], tc = DEFAULT_PALETTE[1];
+  // Ramps ahead: 3 m rise at 10, 20, 30, 40 and 50 degrees, 4 m wide, 3 m apart, each with a
+  // 4 m deep top platform so a run can carry off the high end.
+  static const float deg[] = { 10.0f, 20.0f, 30.0f, 40.0f, 50.0f };
+  for (int i = 0; i < 5; i++) {
+    float x = -14.0f + 7.0f * (float)i;
+    float zl = -20.0f;
+    float len = 3.0f / tanf(deg[i] * (TAU / 360.0f));
+    Color c = jit(rc, 14);
+    ramp(x, zl, 4.0f, 3.0f, deg[i], c);
+    solid(x, 0.0f, zl - len - 2.0f, 4.0f, 3.0f, 4.0f, c);
+  }
+  // Long ramp: 6 m rise at 15 degrees, for slide and bunny-hop runs.
+  ramp(26.0f, -20.0f, 6.0f, 6.0f, 15.0f, jit(rc, 14));
+  // Wall jumps, to the right: one 12 m wall 24 m long, a 4 m wide chimney of two 16 m walls
+  // for chained jumps, and a three-wall corner.
+  solid(30.0f, 0.0f, 10.0f, 0.6f, 12.0f, 24.0f, jit(wc, 10));
+  solid(42.0f, 0.0f, 10.0f, 0.6f, 16.0f, 16.0f, jit(wc, 10));
+  solid(46.6f, 0.0f, 10.0f, 0.6f, 16.0f, 16.0f, jit(wc, 10));
+  solid(58.0f, 0.0f, 4.0f, 12.0f, 10.0f, 0.6f, jit(wc, 10));
+  solid(52.3f, 0.0f, 10.0f, 0.6f, 10.0f, 12.0f, jit(wc, 10));
+  solid(63.7f, 0.0f, 10.0f, 0.6f, 10.0f, 12.0f, jit(wc, 10));
+  // Mantle ledges, to the left: 4 m blocks at 1, 1.6, 2.4, 3.2 and 4 m (the wiki's 64/96/128/160 u
+  // climb-time buckets end at 1.63, 2.44, 3.25 and 4.06 m; mantle_max_h = 160 u), then 4.5 m,
+  // out of reach from the floor.
+  static const float ledge[] = { 1.0f, 1.6f, 2.4f, 3.2f, 4.0f, 4.5f };
+  for (int i = 0; i < 6; i++)
+    solid(-24.0f, 0.0f, 16.0f - 6.0f * (float)i, 4.0f, ledge[i], 4.0f, jit(lc, 14));
+  // Mantle tower: 4 m per tier, just under mantle_max_h, so a chain of mantles climbs it.
+  for (int i = 0; i < 4; i++) {
+    float s = 12.0f - 2.5f * (float)i;
+    solid(-40.0f, 0.0f, 0.0f, s, 4.0f * (float)(i + 1), s, jit(tc, 10));
+  }
+}
+
 void generate_world(Scene *s) {
   const SceneSpec *sp = &s->spec;
   if (!s->world.tris) s->world.tris = malloc(sizeof(Tri) * MAX_TRIANGLES);
@@ -588,6 +645,14 @@ void generate_world(Scene *s) {
   if (!gen.tris || !gen.face_refl) return;
 
   ground(sp);
+
+  if (sp->layout == SCENE_MOVEMENT) {
+    movement_course();
+    s->world.tri_count = gen.n;
+    s->world.face_count = gen.faces;
+    cars_generate(s);
+    return;
+  }
 
   // Plaza first, then the fixed block walk, then the fixed decor pieces.
   fountain();

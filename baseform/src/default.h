@@ -10,7 +10,7 @@ static const MoveParams DEFAULT_MOVE_PARAMS = {
     .tick_dt = 1.0f / 64.0f,
     .move_speed = 6.7f, .sprint_speed = 1.8f, .crouch_speed = 4.8f,
     .sv_friction = 4.0f, .sv_stopspeed = 100.0f * HU, .sv_accelerate = 10.0f, .sv_airaccelerate = 10.0f,
-    .air_speed_cap = 30.0f * HU, .air_drag = 0.2f,
+    .air_speed_cap = 30.0f * HU, .air_drag = 0.0f,
     .jump_speed = 295.0f * HU, .jump_height = 60.0f * HU, .gravity = 0.0f,   // gravity set in init_movement
     .stamina_max = 3.0f, .stamina_cooldown = 4.5f,
     .ground_dash_time = 0.68f, .air_dash_time = 0.47f,
@@ -28,7 +28,7 @@ static const MoveParams DEFAULT_MOVE_PARAMS = {
     .mantle_max_h = 160.0f * HU, .mantle_reach = 0.6f, .mantle_glide_speed = 550.0f * HU,
 };
 
-// Town layouts for the 1-4 keys. The generator walks the blocks in a fixed order and stops when
+// Town layouts for the 1-4 keys, then the movement course on 5. The generator walks the blocks in a fixed order and stops when
 // the next object would pass the budget, so each preset is one fixed triangle count.
 // Preset 1 stays under BRUTE_FORCE_MAX_TRIS so brute force can run against the BVH on the same scene.
 static const SceneSpec DEFAULT_SCENE_PRESETS[SCENE_PRESETS] = {
@@ -36,6 +36,9 @@ static const SceneSpec DEFAULT_SCENE_PRESETS[SCENE_PRESETS] = {
     { .triangle_budget = 15000,  .seed = 1, .blocks_x = 2, .blocks_z = 2, .block_size = 18.0f, .street_width = 8.0f, .ground_cell = 8.0f },   // [chosen]
     { .triangle_budget = 60000,  .seed = 1, .blocks_x = 4, .blocks_z = 4, .block_size = 18.0f, .street_width = 8.0f, .ground_cell = 4.0f },   // [chosen]
     { .triangle_budget = 120000, .seed = 1, .blocks_x = 6, .blocks_z = 6, .block_size = 18.0f, .street_width = 8.0f, .ground_cell = 4.0f },   // [chosen] the PS2-scale target
+    // Movement course: a 200 m flat floor (block_size plus ground()'s 40 m margin each side), ramps, wall-jump walls and
+    // mantle ledges. Seed only jitters the colours; the layout is fixed in generate.c.
+    { .triangle_budget = 4000,   .seed = 1, .blocks_x = 1, .blocks_z = 1, .block_size = 120.0f, .street_width = 0.0f, .ground_cell = 10.0f, .layout = SCENE_MOVEMENT },  // [chosen]
 };
 #define DEFAULT_SCENE_PRESET 3   // [chosen]
 

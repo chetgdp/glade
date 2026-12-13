@@ -14,6 +14,7 @@ void load_scene_preset(Scene *s, int preset) {
   s->trace.preset = preset;
   s->spec = DEFAULT_SCENE_PRESETS[preset];
   generate_world(s);
+  collide_build(s);
   bvh_build(&s->bvh, s->world.tris, s->world.tri_count);
   bvh_upload(&s->bvh, s->world.tris, s->world.tri_count);
   init_world_meshes(s);
