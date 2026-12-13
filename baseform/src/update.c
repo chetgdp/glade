@@ -2,6 +2,7 @@
 // frame input sampling, Source mouse mapping, and the 64 Hz movement simulation.
 #include "game.h"
 #include "coremath/cm_math.h"
+#include <stddef.h>
 
 static int ptr_locked(void) {
   return EM_ASM_INT({ return (document.pointerLockElement === Module.canvas) ? 1 : 0; });
@@ -374,6 +375,13 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
           s->slide.t += dt;
           float mu = s->slide.t < s->slide.delay ? p->slide_friction : s->slide.late_friction;
           source_friction(&pl->vel, mu * p->sv_friction, p->sv_stopspeed, dt);
+          // Gravity along the slope: its horizontal part is g * n.y * n_h, pointing downhill.
+          Vector3 gn = { 0.0f, 1.0f, 0.0f };
+          if (ground_probe(s, &gn)) {
+            float k = p->gravity * gn.y * dt;
+            pl->vel.x += gn.x * k;
+            pl->vel.z += gn.z * k;
+          }
           if (hspeed(pl->vel) < p->crouch_speed) { m->sliding = 0; m->crouching = 1; }
         } else {
           float wishspeed = has_wish ? (m->crouching ? p->crouch_speed : p->move_speed + p->sprint_speed) : 0.0f;
@@ -395,6 +403,7 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
         s->air.jumps++;
         m->stamina -= 1.0f;
         s->dash.active = 0;
+        s->air.wall_fatigue = 0.0f;                             // air jump between wall jumps restores full wall-jump height (Deadlock behaviour per user)
         jumped = 1;
       }
     }
@@ -434,7 +443,7 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
   if (jumped) m->grounded = 0;
   else if (hit_ground) m->grounded = 1;
   else if (pl->vel.y > 0.01f) m->grounded = 0;
-  else if (was) m->grounded = ground_probe(s);
+  else if (was) m->grounded = ground_probe(s, NULL);
   else m->grounded = 0;
 
   if (!was && m->grounded) {

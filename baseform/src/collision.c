@@ -392,7 +392,8 @@ int move_body(Scene *s, Vector3 delta) {
 
 // Still standing? Probe COLL_PROBE down; the near triangles are correctable with a vertical move
 // only, `dy = -gap / n.y`, so a slope cannot shove the body sideways or make it creep.
-int ground_probe(Scene *s) {
+// With gn set, report the walkable normal under the body and leave the body where it is.
+int ground_probe(Scene *s, Vector3 *gn) {
     float r = s->buildings.player_radius;
     Vector3 f = s->player.feet;
     f.y -= COLL_PROBE;
@@ -413,6 +414,7 @@ int ground_probe(Scene *s) {
                         capsule_tri(f, s->player.eye_h, r, t, &n, &gap, NULL);
                         if (n.y <= COLL_GROUND || gap >= 0.0f) continue;
                         f.y -= gap / n.y;
+                        if (gn) *gn = n;
                         ground = 1;
                         hit = 1;
                     }
@@ -427,6 +429,7 @@ int ground_probe(Scene *s) {
                 capsule_tri(f, s->player.eye_h, r, t, &n, &gap, NULL);
                 if (n.y <= COLL_GROUND || gap >= 0.0f) continue;
                 f.y -= gap / n.y;
+                if (gn) *gn = n;
                 ground = 1;
                 hit = 1;
             }
@@ -434,7 +437,7 @@ int ground_probe(Scene *s) {
         if (!hit) break;
     }
     if (f.y < 0.0f) { f.y = 0.0f; ground = 1; }
-    if (ground) s->player.feet.y = f.y;   // only the height changes
+    if (ground && !gn) s->player.feet.y = f.y;   // only the height changes
     return ground;
 }
 

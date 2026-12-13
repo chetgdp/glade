@@ -18,12 +18,12 @@ static const MoveParams DEFAULT_MOVE_PARAMS = {
     .dash_jump_open = 0.30f, .dash_jump_close = 0.55f,
     .dash_jump_hspeed = 813.0f * HU, .dash_jump_vspeed = 425.0f * HU,
     .dash_jump_air_control = 1.3f, .dash_jump_air_control_time = 0.25f,
-    .slide_min_speed = 350.0f * HU, .slide_friction = 0.1875f,
+    .slide_min_speed = 376.0f * HU, .slide_friction = 0.1875f,
     .slide_late_friction_dash = 3.1875f, .slide_late_friction_dashjump = 0.6875f,
     .slide_delay_dash = 1.0f, .slide_delay_land = 0.75f, .slide_delay_mantle = 0.75f, .slide_delay_walk = 0.6f,
     .stand_eye_h = 1.7f, .crouch_eye_h = 1.1f, .eye_h_rate = 6.0f,
     .down_dash_ticks = 28, .down_dash_cost = 0.5f, .down_dash_speed = 8.0f / 0.47f,
-    .wall_reach = 0.3f, .wall_jump_cost = 0.5f, .wall_fatigue_time = 1.25f, .wall_fatigue_min = 0.5f,
+    .wall_reach = 0.3f, .wall_jump_cost = 0.5f, .wall_fatigue_time = 1.25f, .wall_fatigue_min = 0.8f,
     .wall_launch_speed = 295.0f * HU,
     .mantle_max_h = 160.0f * HU, .mantle_reach = 0.6f, .mantle_glide_speed = 550.0f * HU,
 };
@@ -40,7 +40,7 @@ static const SceneSpec DEFAULT_SCENE_PRESETS[SCENE_PRESETS] = {
     // mantle ledges. Seed only jitters the colours; the layout is fixed in generate.c.
     { .triangle_budget = 4000,   .seed = 1, .blocks_x = 1, .blocks_z = 1, .block_size = 120.0f, .street_width = 0.0f, .ground_cell = 10.0f, .layout = SCENE_MOVEMENT },  // [chosen]
 };
-#define DEFAULT_SCENE_PRESET 3   // [chosen]
+#define DEFAULT_SCENE_PRESET 4   // [chosen]
 
 // Flat albedo palette: few, saturated hues, so colour bounce reads once the tracer lands.
 static const Color DEFAULT_PALETTE[] = {
@@ -62,7 +62,7 @@ static const Lighting DEFAULT_LIGHTING = {
     .ray_step = 0,              // [chosen] 1 ray per pixel
     .bounce = 1,
     .bounce_div = 1,            // [chosen] full res: the bounce target matches the framebuffer
-    .blur_mode = 2,             // [chosen] 0 off, 1 distance blur, 2 a-trous, 3 SVGF, 4 a-trous + face stop; the N key cycles it
+    .blur_mode = 4,             // [chosen] 0 off, 1 distance blur, 2 a-trous, 3 SVGF, 4 a-trous + face stop; the N key cycles it
     .blur_radius_px = 8,        // [chosen] hid the grain at 64 rays in raylib_3D_test (4 half-res texels)
     .atrous_passes = 5,         // [chosen] step sizes 1, 2, 4, 8, 16 half-res texels
     .atrous_sigma_n = 64.0f,    // [chosen] dots below ~0.9 reject; a crease keeps its edge
