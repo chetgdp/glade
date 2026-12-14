@@ -164,8 +164,9 @@ static void start_slide(Scene *s, enum SlideFrom from) {
     default:                s->slide.delay = p->slide_delay_walk; break;
   }
   // Late penalty is documented only for grounded dash and dash jump; other sources use the dash value [chosen].
-  s->slide.late_friction = (from == SLIDE_FROM_LAND && s->air.from_dash_jump)
+  s->slide.late_friction = (from == SLIDE_FROM_LAND && (s->air.from_dash_jump || s->air.dash_land_t > 0.0f))
                          ? p->slide_late_friction_dashjump : p->slide_late_friction_dash;
+  s->air.dash_land_t = 0.0f;
   s->move.sliding = 1;
   s->move.crouching = 0;
 }
@@ -364,7 +365,7 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
       int on_slope = ground_probe(s, &gn) && gn.y < 0.999f;
       if (crouch_down) {
         if (!m->sliding && !m->crouch_stored && !s->dash.active && ((on_slope && hspeed(pl->vel) > 0.0f) || hspeed(pl->vel) > p->slide_min_speed))
-          start_slide(s, SLIDE_FROM_WALK);
+          start_slide(s, s->air.dash_land_t > 0.0f ? SLIDE_FROM_LAND : SLIDE_FROM_WALK);
         if (!m->sliding) m->crouching = 1;
       } else {
         m->sliding = m->crouching = m->crouch_stored = 0;
@@ -455,8 +456,10 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
     if (s->dash.active && !s->dash.ground) s->dash.active = 0;
     // Slide storage: Ctrl held in the air slides on landing when fast enough.
     if (crouch_down && !m->crouch_stored && hspeed(pl->vel) > p->slide_min_speed) start_slide(s, SLIDE_FROM_LAND);
+    s->air.dash_land_t = s->air.from_dash_jump && !m->sliding ? 0.25f : 0.0f;  // [chosen] 0.25 s Ctrl grace after landing
     s->air.from_dash_jump = 0;
   }
+  if (m->grounded && s->air.dash_land_t > 0.0f) s->air.dash_land_t -= dt;
 
   // Jump pad: standing on it launches along the pad's arrow.
   int pad = pad_under(s);

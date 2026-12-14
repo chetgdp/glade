@@ -158,6 +158,7 @@ typedef struct Air {
     int last_crouch_tick;   // first tap of a down dash
     int from_dash_jump;     // this airtime started with a dash jump
     float air_control_t;    // seconds left of dash-jump air control
+    float dash_land_t;      // seconds left after a dash-jump landing in which Ctrl still gives the dash-jump slide
 } Air;
 
 typedef struct Slide {

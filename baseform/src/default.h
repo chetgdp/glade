@@ -9,8 +9,8 @@
 static const MoveParams DEFAULT_MOVE_PARAMS = {
     .tick_dt = 1.0f / 64.0f,
     .move_speed = 6.7f, .sprint_speed = 1.8f, .crouch_speed = 4.8f,
-    .sv_friction = 4.0f, .sv_stopspeed = 100.0f * HU, .sv_accelerate = 10.0f, .sv_airaccelerate = 10.0f,
-    .air_speed_cap = 30.0f * HU, .air_drag = 0.0f,
+    .sv_friction = 4.0f, .sv_stopspeed = 100.0f * HU, .sv_accelerate = 10.0f, .sv_airaccelerate = 20.0f,
+    .air_speed_cap = 40.0f * HU, .air_drag = 0.0f,
     .jump_speed = 295.0f * HU, .jump_height = 60.0f * HU, .gravity = 0.0f,   // gravity set in init_movement
     .stamina_max = 3.0f, .stamina_cooldown = 4.5f,
     .ground_dash_time = 0.68f, .air_dash_time = 0.47f,
