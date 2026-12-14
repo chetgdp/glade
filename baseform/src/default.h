@@ -22,7 +22,7 @@ static const MoveParams DEFAULT_MOVE_PARAMS = {
     .slide_late_friction_dash = 3.1875f, .slide_late_friction_dashjump = 0.6875f,
     .slide_delay_dash = 1.0f, .slide_delay_land = 0.75f, .slide_delay_mantle = 0.75f, .slide_delay_walk = 0.6f,
     .stand_eye_h = 1.7f, .crouch_eye_h = 1.1f, .eye_h_rate = 6.0f,
-    .down_dash_ticks = 28, .down_dash_cost = 0.5f, .down_dash_speed = 8.0f / 0.47f,
+    .down_dash_window = 28.0f / 64.0f, .down_dash_cost = 0.5f, .down_dash_speed = 8.0f / 0.47f,
     .wall_reach = 0.3f, .wall_jump_cost = 0.5f, .wall_fatigue_time = 1.25f, .wall_fatigue_min = 0.8f,
     .wall_launch_speed = 295.0f * HU,
     .mantle_max_h = 160.0f * HU, .mantle_reach = 0.6f, .mantle_glide_speed = 550.0f * HU,

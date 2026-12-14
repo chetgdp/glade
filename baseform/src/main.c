@@ -84,6 +84,7 @@ static void frame(void) {
   if (IsKeyPressed(KEY_N)) { s->light.blur_mode = (s->light.blur_mode + 1) % 5; reset = 1; }
   if (IsKeyPressed(KEY_R)) { s->light.ray_step = (s->light.ray_step + 1) % BOUNCE_RAY_STEPS; reset = 1; }
   if (IsKeyPressed(KEY_K)) { s->light.bounce_shadow_stride = s->light.bounce_shadow_stride >= 32 ? 1 : s->light.bounce_shadow_stride * 2; reset = 1; }
+  if (IsKeyPressed(KEY_U)) { s->params.tick_dt = s->params.tick_dt == 1.0f / 64.0f ? 1.0f / 128.0f : s->params.tick_dt == 1.0f / 128.0f ? 1.0f / 32.0f : 1.0f / 64.0f; s->move.accum = 0.0f; }
   if (IsKeyPressed(KEY_G)) { s->light.noise_mode = (s->light.noise_mode + 1) % 3; reset = 1; }
   if (IsKeyPressed(KEY_P)) { s->light.path_trace = !s->light.path_trace; reset = 1; }
   if (IsKeyPressed(KEY_V)) { s->light.vgi = !s->light.vgi; vgi_reset(s); reset = 1; }
@@ -152,19 +153,21 @@ static void frame(void) {
     s->player.pitch = pitch_deg * (PI / 180.0f);
   }
 
-  // Fixed 64 Hz movement ticks. Key edges wait for the next tick, so none are lost
-  // on frames that run zero ticks.
+  // Fixed-rate movement ticks (32, 64 or 128 Hz; powers of 2 keep dt exact in binary).
+  // Key edges wait for the next tick, so none are lost on frames that run zero ticks.
+  // The catch-up cap is 0.125 s of sim time at any rate.
   float tick = s->params.tick_dt;
+  int max_ticks = (int)(0.125f / tick);
   s->move.accum += s->input.dt;
   int n = 0;
-  while (s->move.accum >= tick && n < 8) {
+  while (s->move.accum >= tick && n < max_ticks) {
     move_tick(s, s->input.keys, s->input.pressed);
     s->input.pressed = 0;
     s->input.released = 0;
     s->move.accum -= tick;
     n++;
   }
-  if (n == 8) s->move.accum = 0.0f;
+  if (n == max_ticks) s->move.accum = 0.0f;
 
   Vector3 eye = Vector3Lerp(s->player.prev_eye, eye_of(&s->player), s->move.accum / tick);
   Vector3 fwd = look_dir(s->player.yaw, s->player.pitch);
@@ -177,11 +180,13 @@ static void frame(void) {
   };
 
   float vp[3] = { eye.x, eye.y, eye.z };
-  // The pill is the collision capsule at the simulated feet, not the interpolated eye, so its
-  // shadow and mirror line up with the body the collision actually moves.
+  // The pill follows the interpolated eye so it moves at frame rate like the camera; the sim
+  // feet only advance at 64 Hz and made the shadow step on strafes. Render-only.
+  Vector3 cur_eye = eye_of(&s->player);
+  Vector3 feet = { s->player.feet.x + eye.x - cur_eye.x, s->player.feet.y + eye.y - cur_eye.y, s->player.feet.z + eye.z - cur_eye.z };
   float pill_r = s->buildings.player_radius;
-  float pill_a[4] = { s->player.feet.x, s->player.feet.y + pill_r, s->player.feet.z, pill_r };
-  float pill_b[4] = { s->player.feet.x, s->player.feet.y + s->player.eye_h, s->player.feet.z, 0.0f };
+  float pill_a[4] = { feet.x, feet.y + pill_r, feet.z, pill_r };
+  float pill_b[4] = { feet.x, feet.y + s->player.eye_h, feet.z, 0.0f };
   float pill_col[3] = { 0.72f, 0.78f, 0.86f };
   SetShaderValue(s->gpu.sh_sky, s->gpu.view_loc_sky, vp, SHADER_UNIFORM_VEC3);
   for (int p = 0; p < 4; p++) {

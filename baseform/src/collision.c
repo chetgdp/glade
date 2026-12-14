@@ -484,3 +484,30 @@ float capsule_box(Vector3 feet, float eye_h, float r, const Building *b, Vector3
     *n = ns[m];
     return -(ex[m] + r);
 }
+
+// Nearest steep face (|n.y| < 0.7) within reach of the capsule, over every convex solid, so ramp
+// sides and other non-box shapes take wall jumps too. Returns the gap, or reach+1 when none.
+float wall_probe(const Scene *s, float reach, Vector3 *n) {
+    float r = s->buildings.player_radius, best = reach + 1.0f;
+    Vector3 f = s->player.feet;
+    float e = r + reach;
+    int ix0 = 0, ix1 = -1, iz0 = 0, iz1 = -1;
+    int grid = grid_ready(s);
+    if (grid) grid_span(&s->coll, f.x - e, f.x + e, f.z - e, f.z + e, &ix0, &ix1, &iz0, &iz1);
+    int count = grid ? 0 : s->world.solid_count;
+    for (int iz = iz0; iz <= iz1; iz++)
+        for (int ix = ix0; ix <= ix1; ix++) {
+            int ci = iz * s->coll.ncx + ix;
+            for (int k = s->coll.cell[ci]; k < s->coll.cell[ci + 1]; k++) {
+                Vector3 ni;
+                float gap = capsule_convex(f, s->player.eye_h, r, &s->world.solids[s->coll.items[k]], &ni);
+                if (gap <= reach && fabsf(ni.y) < 0.7f && gap < best) { best = gap; *n = ni; }
+            }
+        }
+    for (int i = 0; i < count; i++) {
+        Vector3 ni;
+        float gap = capsule_convex(f, s->player.eye_h, r, &s->world.solids[i], &ni);
+        if (gap <= reach && fabsf(ni.y) < 0.7f && gap < best) { best = gap; *n = ni; }
+    }
+    return best;
+}

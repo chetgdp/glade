@@ -210,12 +210,8 @@ static int mantle_try(Scene *s, Vector3 fwd) {
 static int wall_jump(Scene *s, Vector3 wish) {
   const MoveParams *p = &s->params;
   Player *pl = &s->player;
-  float best = 1e9f; Vector3 n = { 0, 0, 0 };
-  for (int i = 0; i < s->buildings.count; i++) {
-    Vector3 ni;
-    float gap = capsule_box(pl->feet, pl->eye_h, s->buildings.player_radius, &s->buildings.items[i], &ni);
-    if (gap <= p->wall_reach && fabsf(ni.y) < 0.7f && gap < best) { best = gap; n = ni; }
-  }
+  Vector3 n = { 0, 0, 0 };
+  float best = wall_probe(s, p->wall_reach, &n);
   if (best > p->wall_reach) return 0;
   float nl = sqrtf(n.x * n.x + n.z * n.z);
   if (nl < 1e-4f) return 0;
@@ -415,7 +411,7 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
       }
     }
     if (pressed & BIND_CROUCH) {
-      if (m->tick - s->air.last_crouch_tick <= p->down_dash_ticks && s->air.down_dashes < 1 &&
+      if ((float)(m->tick - s->air.last_crouch_tick) * p->tick_dt <= p->down_dash_window && s->air.down_dashes < 1 &&
           m->stamina >= p->down_dash_cost) {
         pl->vel = (Vector3){ 0.0f, -p->down_dash_speed, 0.0f };
         s->air.down_dashes++;

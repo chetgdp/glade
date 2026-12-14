@@ -113,7 +113,7 @@ typedef struct MoveParams {
     float crouch_eye_h;          // [chosen] 1.1 m
     float eye_h_rate;            // [chosen] 6 m/s crouch transition
     // down dash
-    int   down_dash_ticks;       // [doc] second tap within 28 ticks = 0.44 s (wiki Dashing)
+    float down_dash_window;      // [doc] second tap within 28 ticks at 64 Hz = 0.4375 s (wiki Dashing)
     float down_dash_cost;        // [doc] 0.5 stamina, once per jump
     float down_dash_speed;       // [chosen] = air_dash_speed
     // wall jump (velocity is set, not bounced: no restitution)

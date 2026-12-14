@@ -29,6 +29,7 @@ float capsule_box(Vector3 feet, float eye_h, float r, const Building *b, Vector3
 void resolve_body(const Scene *s, Vector3 *feet, float eye_h, Vector3 *vel, int *ground);
 int move_body(Scene *s, Vector3 delta);
 int ground_probe(Scene *s, Vector3 *gn);
+float wall_probe(const Scene *s, float reach, Vector3 *n);
 int body_free(const Scene *s, Vector3 feet, float eye_h);
 
 // generate.c: fills s->world.tris (allocated on first call, reused after) and s->buildings from s->spec.

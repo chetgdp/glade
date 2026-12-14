@@ -73,7 +73,7 @@ void draw_hud(const Scene *s) {
                       s->world.face_count, s->bvh.node_count, s->bvh.depth, s->bvh.build_ms,
                       s->world.model_count, s->cars.count), 10, 166, 20, tc);
   static const char *mode_name[] = { "BVH", "brute force", "off" };
-  DrawText(TextFormat("[1-5] scene %d  [T] shadows: %s%s", s->trace.preset + 1, mode_name[s->trace.mode],
+  DrawText(TextFormat("[1-5] scene %d  [U] tick %d Hz  [T] shadows: %s%s", s->trace.preset + 1, (int)(1.0f / s->params.tick_dt + 0.5f), mode_name[s->trace.mode],
                       s->world.tri_count > BRUTE_FORCE_MAX_TRIS ? "  (brute force <= 1024 tris)" : ""),
            10, 190, 20, tc);
   static const char *blur_name[] = { "off", "distance", "a-trous", "svgf", "a-trous+face" };
