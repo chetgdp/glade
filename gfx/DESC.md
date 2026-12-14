@@ -1,8 +1,12 @@
 # gfx
-Directory in the glade repo. Graphics notes and small exercises (Metal first). `NoGraphicsAPI/` is a local clone, ignored by git. Other projects are sibling directories in glade.
+Directory in the glade repo. Graphics notes and small exercises. `NoGraphicsAPI/` is a local clone, ignored by git. Other projects are sibling directories in glade.
 
 ## Goal
 Get good at GPUs for graphics and inference. Target style: low poly, medium detail, simple textures, high quality PBR lighting. Fast iteration over language purity (see README.md: Rust dropped for gamedev).
+
+## Path
+1. Learn: C with raylib, and WebGL2. Fast builds, and the sibling projects in glade already use this stack.
+2. Goal: Metal and Vulkan, possibly through NoGraphicsAPI, for compute and modern GPU features that WebGL2 lacks.
 
 ## Sources
 1. Aaltonen blog, "No Graphics API" (#raster-pipelines in TODO). Skimmed; user already aligned with its argument from own experience.
@@ -22,9 +26,9 @@ Get good at GPUs for graphics and inference. Target style: low poly, medium deta
 ## Answers so far
 - WebGL vs WebGPU: WebGL2 has no compute. WebGPU has compute but is about 10 years behind native (Vulkan 1 level). Neither has ray tracing.
 - raylib has no WebGPU backend because rlgl copies the old OpenGL state machine; emulating it on WebGPU costs speed. raylib on NoGraphicsAPI means rewriting rlgl and losing the web target.
-- Lighting-heavy low-poly style needs compute. Candidate path: own small renderer on Metal or NoGraphicsAPI (M5 and win1 4070), sharing compute work with inkflo (#37).
+- Lighting-heavy low-poly style needs compute in the long run. Goal path: own small renderer on Metal or NoGraphicsAPI (M5 and win1 4070), sharing compute work with inkflo (#37). WebGL2 fragment shaders cover the learning stage (see raytrace_ps2_test).
 
 ## Open
-- Build NoGraphicsAPI examples on the Mac.
-- Read NoGraphicsAPI docs/ and src/.
+- Draw a triangle by hand in C with raylib, then in raw WebGL2.
+- Later: build NoGraphicsAPI examples on the Mac; read its docs/ and src/.
 - Untested link to #37: Metal parallel encoder could cut barriers over nano's 3646 dispatches per token.

@@ -70,7 +70,7 @@ def proj_fish(p, s, d=3.2, k=1.55):
 
 PANELS = [
     ("ortho",  "Orthographic", "parallel rays, no depth cue"),
-    ("iso",    "Isometric",    "orthographic, camera at 30 deg"),
+    ("iso",    "Isometric",    "orthographic, camera 35.26 deg down"),
     ("oblique","Oblique",      "front face true, depth at 45 deg"),
     ("persp",  "Perspective",  "camera at a point, divide by depth"),
     ("fish",   "Fish-eye",     "angular field, edges stretch outward"),

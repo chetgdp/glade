@@ -1,4 +1,5 @@
 # Glade
+*this document is maintained by AI*
 
 Monorepo for graphics experimentation. Working on developing a style:
 
