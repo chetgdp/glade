@@ -104,6 +104,11 @@ void sample_input(Scene *s) {
     if (IsKeyPressed(map[i].key)) s->input.pressed |= map[i].bind;    // cleared by the first movement tick
     if (IsKeyReleased(map[i].key)) s->input.released |= map[i].bind;
   }
+  if (s->input.pointer_locked) {
+    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) keys |= BIND_ATTACK;
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) s->input.pressed |= BIND_ATTACK;
+    if (IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) keys |= BIND_AIM;
+  }
   s->input.keys = keys;
 }
 
@@ -473,6 +478,199 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
   }
 }
 
+// The knife keeps the 128 bpm beat: thrown on beat 1, it comes back on beat 5 after a wall or a
+// miss, on beat 3 after a body hit, and on the next beat after a crit, which also skips the
+// cooldown (Cyberpunk's Juggler).
+
+// Fraction along a->a+d where the segment first enters the convex volume bounded by the
+// planes dot(n, x) <= d; above 1 for none.
+static float seg_planes(Vector3 a, Vector3 dv, const Vector3 *n, const float *d, int nf) {
+  float t0 = 0.0f, t1 = 1.0f;
+  for (int i = 0; i < nf; i++) {
+    float dist = Vector3DotProduct(n[i], a) - d[i];
+    float den = Vector3DotProduct(n[i], dv);
+    if (den == 0.0f) { if (dist > 0.0f) return 2.0f; continue; }
+    float t = -dist / den;
+    if (den < 0.0f) { if (t > t0) t0 = t; } else if (t < t1) t1 = t;
+    if (t0 > t1) return 2.0f;
+  }
+  return t0;
+}
+
+// Body and crit pyramid of the enemy along a->b; *crit says which part was entered first.
+static float enemy_hit(const Enemy *e, Vector3 a, Vector3 b, int *crit) {
+  *crit = 0;
+  if (!e->live) return 2.0f;
+  Vector3 dv = Vector3Subtract(b, a);
+  float h = ENEMY_HALF, x = e->feet.x, y = e->feet.y, z = e->feet.z;
+  float top = y + ENEMY_BODY_H, apex = top + ENEMY_CRIT_H;
+  const Vector3 bn[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+  const float bd[6] = { x + h, -(x - h), top, -y, z + h, -(z - h) };
+  float fb = seg_planes(a, dv, bn, bd, 6);
+  // Side planes pass through the apex; normal (H, h, 0) for the +x side, and so on.
+  float H = ENEMY_CRIT_H;
+  const Vector3 pn[5] = { { H, h, 0 }, { -H, h, 0 }, { 0, h, H }, { 0, h, -H }, { 0, -1, 0 } };
+  float pd[5];
+  for (int i = 0; i < 4; i++) pd[i] = pn[i].x * x + pn[i].y * apex + pn[i].z * z;
+  pd[4] = -top;
+  float fp = seg_planes(a, dv, pn, pd, 5);
+  if (fp < fb) { *crit = fp <= 1.0f; return fp; }
+  return fb;
+}
+
+// [chosen] user-placed point at NDC (0.65, 0.89) on 16:9, 90h-at-4:3 fov:
+// right = 0.65*0.6*1.333, up = 0.89*0.6*0.75
+static Vector3 knife_at(const Player *pl, float r, float u) {
+  float cp = cr_cosf(pl->pitch), sp = cr_sinf(pl->pitch);
+  float sy = cr_sinf(pl->yaw), cy = cr_cosf(pl->yaw);
+  Vector3 fwd = { sy * cp, sp, -cy * cp };
+  Vector3 right = { cy, 0.0f, sy };
+  Vector3 up = { -sy * sp, cp, cy * sp };
+  return Vector3Add(eye_of(pl), Vector3Add(Vector3Scale(fwd, 0.6f),
+         Vector3Add(Vector3Scale(right, r), Vector3Scale(up, u))));
+}
+
+static Vector3 knife_hand(const Player *pl) { return knife_at(pl, 0.52f, 0.40f); }
+
+// [chosen] melee guard: low centre of view; the stab wind-up sits between guard and the aim point.
+#define KNIFE_GUARD_R 0.08f
+#define KNIFE_GUARD_U -0.14f
+#define KNIFE_WINDUP_R 0.32f
+#define KNIFE_WINDUP_U 0.20f
+
+static void enemy_damage(Enemy *e, int base, int crit) {
+  e->last_dmg = crit ? 2 * base : base;
+  e->hp -= e->last_dmg;
+  if (e->hp <= 0) e->hp = ENEMY_HP;
+  e->hit_t = 0.125f;  // [chosen] s of white flash
+}
+
+// A melee hit lands on the press-release tick: swipe fans five rays across 90 degrees, stab casts one.
+static void knife_melee(Scene *s, Vector3 eye, int stab) {
+  const Player *pl = &s->player;
+  float cp = cr_cosf(pl->pitch), sp = cr_sinf(pl->pitch);
+  int n = stab ? 1 : 5;
+  for (int i = 0; i < n; i++) {
+    float yaw = pl->yaw + (stab ? 0.0f : (float)(i - 2) * (PI / 8.0f));
+    Vector3 fwd = { cr_sinf(yaw) * cp, sp, -cr_cosf(yaw) * cp };
+    Vector3 to = Vector3Add(eye, Vector3Scale(fwd, stab ? KNIFE_STAB_REACH : KNIFE_SWIPE_REACH));
+    int crit;
+    float fe = enemy_hit(&s->enemy, eye, to, &crit);
+    if (fe <= 1.0f && fe < segment_hit(s, eye, to)) {
+      enemy_damage(&s->enemy, stab ? KNIFE_DMG_STAB : KNIFE_DMG_SWIPE, crit);
+      return;
+    }
+  }
+}
+
+static void knife_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed) {
+  const MoveParams *p = &s->params;
+  Knife *k = &s->knife;
+  float dt = p->tick_dt;
+  k->prev_pos = k->pos;
+  if (s->enemy.hit_t > 0.0f) s->enemy.hit_t -= dt;
+  if (k->state == KNIFE_AWAY || k->state == KNIFE_READY) {
+    // The held knife points at whatever the crosshair is on, so the aim point comes from a ray.
+    Player *pl = &s->player;
+    float cp = cr_cosf(pl->pitch);
+    Vector3 fwd = { cr_sinf(pl->yaw) * cp, cr_sinf(pl->pitch), -cr_cosf(pl->yaw) * cp };
+    Vector3 eye = eye_of(pl);
+    Vector3 far = Vector3Add(eye, Vector3Scale(fwd, 100.0f));  // [chosen] aim ray length, m
+    int crit;
+    float f = fminf(segment_hit(s, eye, far), enemy_hit(&s->enemy, eye, far, &crit));
+    Vector3 aim = Vector3Lerp(eye, far, f <= 1.0f ? f : 1.0f);
+    float w = k->state == KNIFE_READY ? fminf(k->hold_t / p->beat, 1.0f) : 0.0f;
+    w = w * w * (3.0f - 2.0f * w);
+    if (k->state == KNIFE_READY && (down & BIND_AIM)) k->pos = knife_hand(pl);
+    else k->pos = knife_at(pl, KNIFE_GUARD_R + (KNIFE_WINDUP_R - KNIFE_GUARD_R) * w,
+                           KNIFE_GUARD_U + (KNIFE_WINDUP_U - KNIFE_GUARD_U) * w);
+    if (k->melee) {
+      // Swipe: a quarter beat cutting right to left across the guard. Stab: half a beat thrusting from the wind-up.
+      // A swipe leaves the knife READY so it can be spammed; its motion clock runs here.
+      if (k->state == KNIFE_READY) k->t += dt;
+      float u = k->t / ((k->melee == 1 ? 0.25f : 0.5f) * p->beat);
+      if (u >= 1.0f && k->state == KNIFE_READY) k->melee = 0;
+      if (u < 1.0f) {
+        float out = cr_sinf(u * PI);
+        if (k->melee == 1) {
+          k->pos = knife_at(pl, 0.45f - 0.9f * u, KNIFE_GUARD_U + 0.06f * out);  // [chosen] sweep width
+          k->pos = Vector3Add(k->pos, Vector3Scale(fwd, 0.3f * out));
+        } else {
+          k->pos = Vector3Add(knife_at(pl, KNIFE_WINDUP_R, KNIFE_WINDUP_U), Vector3Scale(fwd, 1.2f * out));
+        }
+      }
+    }
+    int busy = k->state == KNIFE_READY && k->melee;  // a swipe must finish before the next input counts
+    Vector3 d = Vector3Subtract(aim, k->pos);
+    float len = Vector3Length(d);
+    if (len > 1e-5f) k->dir = Vector3Scale(d, 1.0f / len);
+    if (k->state == KNIFE_READY && (down & BIND_AIM)) {
+      k->hold_t = 0.0f;
+    } else if (k->state == KNIFE_READY && !busy && (down & BIND_ATTACK)) {
+      if (pressed & BIND_ATTACK) k->hold_t = 0.0f;
+      k->hold_t += dt;
+    } else if (k->state == KNIFE_READY && k->hold_t > 0.0f) {
+      int stab = k->hold_t >= p->beat;
+      k->hold_t = 0.0f;
+      knife_melee(s, eye, stab);
+      k->melee = (unsigned char)(1 + stab);
+      k->t = 0.0f;
+      if (!stab) return;
+      k->back = 0.5f * p->beat;
+      k->crit = 0;
+      k->state = KNIFE_AWAY;
+      return;
+    }
+  }
+  if (k->state == KNIFE_READY) {
+    if (k->melee || !((down & BIND_AIM) && (pressed & BIND_ATTACK))) return;
+    k->melee = 0;
+    k->prev_pos = k->pos;
+    k->t = 0.0f;
+    k->back = 4.0f * p->beat;
+    k->crit = 0;
+    k->state = KNIFE_FLYING;
+    return;
+  }
+  k->t += dt;
+  if (k->state == KNIFE_FLYING) {
+    float step = p->knife_speed * dt;
+    Vector3 to = { k->pos.x + k->dir.x * step, k->pos.y + k->dir.y * step, k->pos.z + k->dir.z * step };
+    int crit;
+    float fw = segment_hit(s, k->pos, to), fe = enemy_hit(&s->enemy, k->pos, to, &crit);
+    float f = fminf(fw, fe);
+    if (f <= 1.0f) {
+      k->pos = (Vector3){ k->pos.x + k->dir.x * step * f, k->pos.y + k->dir.y * step * f, k->pos.z + k->dir.z * step * f };
+      k->state = KNIFE_STUCK;
+      // Counted from the hit, which is beat 1: wall back on 4, body on 3, crit on 2.
+      k->crit = (unsigned char)(fe < fw && crit);
+      if (fe < fw) enemy_damage(&s->enemy, KNIFE_DMG_THROW, crit);
+      k->back = k->t + (fe < fw ? (crit ? 1.0f : 2.0f) : 3.0f) * p->beat;
+    } else {
+      k->pos = to;
+    }
+  }
+  // The return flight lands on the beat, so it leaves one beat earlier, or at once if the knife
+  // stuck later than that.
+  if ((k->state == KNIFE_FLYING || k->state == KNIFE_STUCK) && k->t >= k->back - p->beat) {
+    k->state = KNIFE_RETURNING;
+    k->from = k->pos;
+    k->ret_t0 = k->t - dt;
+  }
+  if (k->state == KNIFE_RETURNING) {
+    float u = (k->t - k->ret_t0) / (k->back - k->ret_t0);
+    if (u > 1.0f) u = 1.0f;
+    float e = u * u;  // [chosen] eases out of the wall, then snaps into the hand
+    Vector3 np = Vector3Lerp(k->from, knife_hand(&s->player), e);
+    Vector3 d = Vector3Subtract(np, k->pos);
+    float len = Vector3Length(d);
+    if (len > 1e-5f) k->dir = Vector3Scale(d, 1.0f / len);
+    k->pos = np;
+    if (u >= 1.0f) k->state = KNIFE_AWAY;
+  }
+  if (k->state == KNIFE_AWAY && (k->crit || k->t >= k->back + p->knife_cooldown_beats * p->beat)) k->state = KNIFE_READY;
+}
+
 void move_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed) {
   const MoveParams *p = &s->params;
   MoveState *m = &s->move;
@@ -508,4 +706,5 @@ void move_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed) {
     default:          walk_tick(s, down, pressed, wish, has_wish, fwd); break;
   }
   m->stamina = p->stamina_max;
+  knife_tick(s, down, pressed);
 }

@@ -28,6 +28,8 @@ int GetScreenHeight(void) { return 0; }
 bool IsKeyDown(int key) { (void)key; return false; }
 bool IsKeyPressed(int key) { (void)key; return false; }
 bool IsKeyReleased(int key) { (void)key; return false; }
+bool IsMouseButtonPressed(int button) { (void)button; return false; }
+bool IsMouseButtonDown(int button) { (void)button; return false; }
 #endif
 
 #define SCRIPT_PERIOD 2000

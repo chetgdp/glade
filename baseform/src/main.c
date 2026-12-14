@@ -36,8 +36,55 @@ void load_scene_preset(Scene *s, int preset) {
   p->pitch = 0.10f;
   p->prev_eye = eye_of(p);
   s->move.grounded = 1;
+  s->knife = (Knife){ 0 };
+  s->enemy = (Enemy){ .feet = { 0.0f, 0.0f, -12.0f }, .live = s->spec.layout == SCENE_MOVEMENT, .hp = ENEMY_HP };
   s->move.mode = MODE_WALK;
   if (s->trace.mode == TRACE_BRUTE && s->world.tri_count > BRUTE_FORCE_MAX_TRIS) s->trace.mode = TRACE_BVH;
+}
+
+// Unlit red target: box body, pyramid crit zone on top.
+static void draw_enemy(const Scene *s) {
+  const Enemy *e = &s->enemy;
+  if (!e->live) return;
+  float h = ENEMY_HALF, top = e->feet.y + ENEMY_BODY_H;
+  int flash = e->hit_t > 0.0f;
+  DrawCube((Vector3){ e->feet.x, e->feet.y + ENEMY_BODY_H * 0.5f, e->feet.z }, 2.0f * h, ENEMY_BODY_H, 2.0f * h, flash ? WHITE : (Color){ 200, 0, 0, 255 });
+  Vector3 a = { e->feet.x, top + ENEMY_CRIT_H, e->feet.z };
+  Vector3 c[4] = { { e->feet.x - h, top, e->feet.z - h }, { e->feet.x + h, top, e->feet.z - h },
+                   { e->feet.x + h, top, e->feet.z + h }, { e->feet.x - h, top, e->feet.z + h } };
+  Color pc = flash ? WHITE : (Color){ 255, 40, 40, 255 };
+  for (int i = 0; i < 4; i++) DrawTriangle3D(a, c[(i + 1) & 3], c[i], pc);
+}
+
+// Unlit tetrahedron, tip at the knife position, base trailing along the throw direction.
+static void draw_knife(const Scene *s) {
+  const Knife *k = &s->knife;
+  if (Vector3Length(k->dir) < 1e-5f) return;  // never thrown yet
+  Vector3 tip = Vector3Lerp(k->prev_pos, k->pos, s->move.accum / s->params.tick_dt);
+  Vector3 d = k->dir;
+  Vector3 u = fabsf(d.y) < 0.9f ? (Vector3){ 0, 1, 0 } : (Vector3){ 1, 0, 0 };
+  Vector3 r = Vector3Normalize(Vector3CrossProduct(d, u));
+  u = Vector3CrossProduct(r, d);
+  if (k->state == KNIFE_RETURNING) {
+    // [chosen] two full rolls per beat while it flies back
+    float a = (k->t - k->ret_t0) / s->params.beat * 4.0f * PI;
+    Vector3 r2 = Vector3Add(Vector3Scale(r, cosf(a)), Vector3Scale(u, sinf(a)));
+    u = Vector3CrossProduct(r2, d);
+    r = r2;
+  }
+  Vector3 base = Vector3Subtract(tip, Vector3Scale(d, 0.25f));
+  float w = 0.07f;
+  Vector3 b0 = Vector3Add(base, Vector3Scale(u, w));
+  Vector3 b1 = Vector3Add(base, Vector3Add(Vector3Scale(u, -0.5f * w), Vector3Scale(r, 0.866f * w)));
+  Vector3 b2 = Vector3Add(base, Vector3Add(Vector3Scale(u, -0.5f * w), Vector3Scale(r, -0.866f * w)));
+  Color c = { 0, 255, 0, 255 };
+  rlDisableBackfaceCulling();
+  DrawTriangle3D(tip, b0, b1, c);
+  DrawTriangle3D(tip, b1, b2, c);
+  DrawTriangle3D(tip, b2, b0, c);
+  DrawTriangle3D(b0, b2, b1, c);
+  rlDrawRenderBatchActive();
+  rlEnableBackfaceCulling();
 }
 
 // Sky box then the world, into whichever target is bound. Both passes take the same jittered
@@ -60,6 +107,8 @@ static Matrix draw_scene(Scene *s, Camera3D cam, int half) {
     if (s->gpu.refl_map.id) rlEnableTexture(s->gpu.refl_map.id); else rlDisableTexture();
     rlActiveTextureSlot(0);
     draw_world(s, cam, half ? LIT_COMPOSITE : LIT_INLINE);
+    draw_knife(s);
+    draw_enemy(s);
   EndMode3D();
   return vp;
 }

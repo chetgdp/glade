@@ -26,6 +26,7 @@ static const MoveParams DEFAULT_MOVE_PARAMS = {
     .wall_reach = 0.3f, .wall_jump_cost = 0.5f, .wall_fatigue_time = 1.25f, .wall_fatigue_min = 0.8f,
     .wall_launch_speed = 295.0f * HU,
     .mantle_max_h = 160.0f * HU, .mantle_reach = 0.6f, .mantle_glide_speed = 550.0f * HU,
+    .beat = 0.46875f, .knife_speed = 40.0f, .knife_cooldown_beats = 1.0f,
 };
 
 // Town layouts for the 1-4 keys, then the movement course on 5. The generator walks the blocks in a fixed order and stops when

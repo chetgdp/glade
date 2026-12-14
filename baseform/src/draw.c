@@ -121,6 +121,10 @@ void draw_hud(const Scene *s) {
   const char *spd = TextFormat("%.0f u/s", sqrtf(s->player.vel.x * s->player.vel.x +
                                                  s->player.vel.z * s->player.vel.z) / HU);
   DrawText(spd, w / 2 - MeasureText(spd, 20) / 2, y + bh + 8, 20, (Color){ 255, 255, 255, 220 });
+  if (s->enemy.live) {
+    const char *hp = TextFormat("enemy %d hp  -%d", s->enemy.hp, s->enemy.last_dmg);
+    DrawText(hp, w / 2 - MeasureText(hp, 20) / 2, y + bh + 32, 20, (Color){ 255, 80, 80, 220 });
+  }
 }
 
 // Largest fragment source: common + defines + trace + the bigger body; each array carries one NUL.

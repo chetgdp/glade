@@ -511,3 +511,40 @@ float wall_probe(const Scene *s, float reach, Vector3 *n) {
     }
     return best;
 }
+
+// Fraction along a->b where the segment first enters a solid, clipped against each face plane;
+// above 1 when it hits nothing.
+static float seg_convex(Vector3 a, Vector3 d, const Convex *c) {
+    float t0 = 0.0f, t1 = 1.0f;
+    for (int i = 0; i < c->nf; i++) {
+        float dist = Vector3DotProduct(c->n[i], a) - c->d[i];
+        float den = Vector3DotProduct(c->n[i], d);
+        if (den == 0.0f) { if (dist > 0.0f) return 2.0f; continue; }
+        float t = -dist / den;
+        if (den < 0.0f) { if (t > t0) t0 = t; } else if (t < t1) t1 = t;
+        if (t0 > t1) return 2.0f;
+    }
+    return t0;
+}
+
+float segment_hit(const Scene *s, Vector3 a, Vector3 b) {
+    Vector3 d = Vector3Subtract(b, a);
+    float best = 2.0f;
+    int ix0 = 0, ix1 = -1, iz0 = 0, iz1 = -1;
+    int grid = grid_ready(s);
+    if (grid) grid_span(&s->coll, fminf(a.x, b.x), fmaxf(a.x, b.x), fminf(a.z, b.z), fmaxf(a.z, b.z), &ix0, &ix1, &iz0, &iz1);
+    int count = grid ? 0 : s->world.solid_count;
+    for (int iz = iz0; iz <= iz1; iz++)
+        for (int ix = ix0; ix <= ix1; ix++) {
+            int ci = iz * s->coll.ncx + ix;
+            for (int k = s->coll.cell[ci]; k < s->coll.cell[ci + 1]; k++) {
+                float f = seg_convex(a, d, &s->world.solids[s->coll.items[k]]);
+                if (f < best) best = f;
+            }
+        }
+    for (int i = 0; i < count; i++) {
+        float f = seg_convex(a, d, &s->world.solids[i]);
+        if (f < best) best = f;
+    }
+    return best;
+}

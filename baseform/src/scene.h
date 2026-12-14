@@ -18,7 +18,9 @@ enum KEYBINDS {
     BIND_RIGHT     = 1u << 3,  // D
     BIND_JUMP      = 1u << 4,  // Space: jump, air jump, wall jump, hold = mantle
     BIND_DASH      = 1u << 5,  // Left Shift: dash; Shift then Space in the window = dash-jump
-    BIND_CROUCH    = 1u << 6   // Left Ctrl: crouch, hold = slide, double tap in air = down dash
+    BIND_CROUCH    = 1u << 6,  // Left Ctrl: crouch, hold = slide, double tap in air = down dash
+    BIND_ATTACK    = 1u << 7,  // left mouse: tap = swipe, hold a beat then release = stab; throws while aiming
+    BIND_AIM       = 1u << 8   // right mouse held: aim the throw
 };
 
 typedef struct Player {
@@ -126,6 +128,10 @@ typedef struct MoveParams {
     float mantle_max_h;          // [doc] 160 u ledge height (wiki Mantling, EMantle128 bucket)
     float mantle_reach;          // [chosen] 0.6 m from the body to the ledge
     float mantle_glide_speed;    // [doc] ~550 u/s out of a Mantle Glide (wiki Mantle Glide)
+    // knife
+    float beat;                  // [chosen] 60/128 s: 128 bpm, a whole number of ticks at 32, 64 and 128 Hz
+    float knife_speed;           // [chosen] m/s, straight line, no drop
+    float knife_cooldown_beats;  // [chosen] wait after the knife is back before the next throw
 } MoveParams;
 
 enum MoveMode { MODE_WALK, MODE_MANTLE };
@@ -166,6 +172,39 @@ typedef struct Slide {
     float delay;            // seconds before the late friction penalty
     float late_friction;
 } Slide;
+
+enum KnifeState { KNIFE_READY, KNIFE_FLYING, KNIFE_STUCK, KNIFE_RETURNING, KNIFE_AWAY };
+
+typedef struct Knife {
+    enum KnifeState state;
+    Vector3 pos, prev_pos;  // tip; prev_pos is the previous tick, for render interpolation
+    Vector3 dir;            // unit; fixed at the throw, faces the flight while returning
+    Vector3 from;           // where the return flight started
+    float t;                // seconds since the throw
+    float back;             // t at which it is back in hand; counted from the hit: wall 4, body 3, crit 2
+    float ret_t0;           // t at which the return flight started
+    float hold_t;           // seconds the attack button has been held, -1 when up
+    unsigned char crit;     // Juggler: a crit hit skips the cooldown
+    unsigned char melee;    // 0 none, 1 swipe, 2 stab; the knife stays in hand
+} Knife;
+#define KNIFE_SWIPE_REACH 2.0f   // [chosen] m
+#define KNIFE_STAB_REACH 2.5f    // [chosen] m
+#define KNIFE_DMG_SWIPE 20       // [chosen] a crit doubles every hit
+#define KNIFE_DMG_STAB 40        // [chosen]
+#define KNIFE_DMG_THROW 25       // [chosen]
+
+// Static target on the movement course: red box body with a pyramid crit zone on top.
+typedef struct Enemy {
+    Vector3 feet;
+    unsigned char live;     // only the movement course has one
+    int hp;                 // refills when it reaches 0
+    int last_dmg;           // shown under the crosshair
+    float hit_t;            // seconds left on the hit flash
+} Enemy;
+#define ENEMY_HP 100        // [chosen]
+#define ENEMY_HALF 0.25f    // [chosen] m, half width of body and pyramid base
+#define ENEMY_BODY_H 1.4f   // [chosen] m
+#define ENEMY_CRIT_H 0.4f   // [chosen] m, pyramid height
 
 typedef struct Mantle {
     Vector3 start, target, dir;
@@ -834,6 +873,8 @@ typedef struct Scene {
     Dash dash;
     Air air;
     Slide slide;
+    Knife knife;
+    Enemy enemy;
     Mantle mantle;
     Buildings buildings;
     CollGrid coll;          // triangle collision grid, built from world.tris on scene load
