@@ -1038,6 +1038,10 @@ static void init_lit_program(Scene *s, struct Lit *l, const char *vs, const char
   l->obj_dyn_loc = GetShaderLocation(sh, "u_obj_dyn");
   l->obj_count_loc = GetShaderLocation(sh, "u_obj_count");
   l->obj_tri_base_loc = GetShaderLocation(sh, "u_obj_tri_base");
+  // -1 in the depth programs, which do not include trace.fs.
+  l->pill_a_loc = GetShaderLocation(sh, "u_pill_a");
+  l->pill_b_loc = GetShaderLocation(sh, "u_pill_b");
+  l->pill_col_loc = GetShaderLocation(sh, "u_pill_col");
   int ogu = OBJ_GEO_UNIT, odu = OBJ_DYN_UNIT;
   SetShaderValue(sh, l->obj_geo_loc, &ogu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, l->obj_dyn_loc, &odu, SHADER_UNIFORM_SAMPLER2D);

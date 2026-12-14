@@ -4,6 +4,7 @@
 #include "coremath/cm_math.h"
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define TAU 6.28318530718f
 
@@ -19,6 +20,9 @@ typedef struct Gen {
   unsigned char emit;     // emissive strength stamped into the next faces' vertex alpha
   float *face_refl;       // one reflection factor per flat face (work list item 8)
   float refl;             // factor stamped into the next faces
+  Convex *solids;         // the scene's convex collision solids, grown as shapes are emitted
+  int nsolids, cap_solids;
+  int collide;            // 0 while an object-space mesh (a moving car) must not be a world solid
 } Gen;
 
 static Gen gen;
@@ -47,6 +51,116 @@ static void add_collider(float x, float y, float z, float sx, float sy, float sz
   b->center = (Vector3){ x, y, z };
   b->size = (Vector3){ sx, sy, sz };
   b->color = c;
+}
+
+// ---- convex collision solids ----
+// A shape is emitted twice: its render triangles and one convex hull built from the same face loops.
+// The capsule test reads the hull, so a face split into triangles is still one plane and no diagonal
+// can catch the body. Face corners arrive in the render quad's a, b, c, d order; the polygon loop is
+// a, b, d, c, which is the order that makes every quad's normal point outward.
+typedef struct Hull {
+  Vector3 v[CONV_MAX_VERTS];
+  int nv;
+  unsigned char idx[CONV_MAX_FACES * CONV_MAX_FACE_VERTS];
+  int first[CONV_MAX_FACES];
+  int count[CONV_MAX_FACES];
+  int nf;
+  int full;
+} Hull;
+
+static void hull_reset(Hull *h) {
+  h->nv = 0;
+  h->nf = 0;
+  h->full = 0;
+}
+
+static int hull_vert(Hull *h, Vector3 p) {
+  for (int i = 0; i < h->nv; i++)
+    if (h->v[i].x == p.x && h->v[i].y == p.y && h->v[i].z == p.z) return i;
+  if (h->nv >= CONV_MAX_VERTS) { h->full = 1; return 0; }
+  h->v[h->nv] = p;
+  return h->nv++;
+}
+
+static void hull_loop(Hull *h, const Vector3 *v, int n) {
+  if (h->full) return;
+  if (h->nf >= CONV_MAX_FACES || n > CONV_MAX_FACE_VERTS) { h->full = 1; return; }
+  int first = h->nf * CONV_MAX_FACE_VERTS;
+  for (int i = 0; i < n; i++) {
+    int k = hull_vert(h, v[i]);
+    if (h->full) return;
+    h->idx[first + i] = (unsigned char)k;
+  }
+  h->first[h->nf] = first;
+  h->count[h->nf] = n;
+  h->nf++;
+}
+
+// The render quad's a, b, c, d corners as one outward polygon loop.
+static void hull_quad(Hull *h, Vector3 a, Vector3 b, Vector3 c, Vector3 d) {
+  Vector3 v[4] = { a, b, d, c };
+  hull_loop(h, v, 4);
+}
+
+static void hull_tri(Hull *h, Vector3 a, Vector3 b, Vector3 c) {
+  Vector3 v[3] = { a, b, c };
+  hull_loop(h, v, 3);
+}
+
+// Axis-aligned box: the same six outward faces the box builder emits.
+static void hull_box(Hull *h, Vector3 c, Vector3 s) {
+  float x0 = c.x - s.x * 0.5f, x1 = c.x + s.x * 0.5f;
+  float y0 = c.y - s.y * 0.5f, y1 = c.y + s.y * 0.5f;
+  float z0 = c.z - s.z * 0.5f, z1 = c.z + s.z * 0.5f;
+  hull_quad(h, (Vector3){ x0, y0, z1 }, (Vector3){ x1, y0, z1 }, (Vector3){ x0, y1, z1 }, (Vector3){ x1, y1, z1 });
+  hull_quad(h, (Vector3){ x0, y0, z0 }, (Vector3){ x0, y1, z0 }, (Vector3){ x1, y0, z0 }, (Vector3){ x1, y1, z0 });
+  hull_quad(h, (Vector3){ x0, y1, z0 }, (Vector3){ x0, y1, z1 }, (Vector3){ x1, y1, z0 }, (Vector3){ x1, y1, z1 });
+  hull_quad(h, (Vector3){ x1, y0, z0 }, (Vector3){ x1, y1, z0 }, (Vector3){ x1, y0, z1 }, (Vector3){ x1, y1, z1 });
+  hull_quad(h, (Vector3){ x0, y0, z0 }, (Vector3){ x0, y0, z1 }, (Vector3){ x0, y1, z0 }, (Vector3){ x0, y1, z1 });
+  hull_quad(h, (Vector3){ x0, y0, z0 }, (Vector3){ x1, y0, z0 }, (Vector3){ x0, y0, z1 }, (Vector3){ x1, y0, z1 });
+}
+
+// Turn the hull into one Convex. The render budget bounds it too, so a shape the budget dropped
+// never becomes an invisible collider.
+static void hull_emit(Hull *h) {
+  if (!gen.collide || gen.full || gen.n >= gen.cap || h->full || h->nf < 4 || h->nv < 4) return;
+  if (gen.nsolids == gen.cap_solids) {
+    int cap = gen.cap_solids ? gen.cap_solids * 2 : 512;
+    Convex *grown = realloc(gen.solids, sizeof(Convex) * (size_t)cap);
+    if (!grown) return;
+    gen.solids = grown;
+    gen.cap_solids = cap;
+  }
+  Convex *c = &gen.solids[gen.nsolids];
+  memset(c, 0, sizeof *c);
+  Vector3 lo = { 1e30f, 1e30f, 1e30f }, hi = { -1e30f, -1e30f, -1e30f };
+  for (int i = 0; i < h->nv; i++) {
+    c->v[i] = h->v[i];
+    lo.x = fminf(lo.x, h->v[i].x);
+    lo.y = fminf(lo.y, h->v[i].y);
+    lo.z = fminf(lo.z, h->v[i].z);
+    hi.x = fmaxf(hi.x, h->v[i].x);
+    hi.y = fmaxf(hi.y, h->v[i].y);
+    hi.z = fmaxf(hi.z, h->v[i].z);
+  }
+  for (int f = 0; f < h->nf; f++) {
+    c->face[f].first = (unsigned char)h->first[f];
+    c->face[f].count = (unsigned char)h->count[f];
+    for (int i = 0; i < h->count[f]; i++) c->idx[h->first[f] + i] = h->idx[h->first[f] + i];
+    Vector3 a = c->v[c->idx[h->first[f]]];
+    Vector3 b = c->v[c->idx[h->first[f] + 1]];
+    Vector3 d = c->v[c->idx[h->first[f] + 2]];
+    Vector3 n = Vector3CrossProduct(Vector3Subtract(b, a), Vector3Subtract(d, a));
+    float len = Vector3Length(n);
+    n = len > 1e-9f ? Vector3Scale(n, 1.0f / len) : (Vector3){ 0.0f, 1.0f, 0.0f };
+    c->n[f] = n;
+    c->d[f] = Vector3DotProduct(n, a);
+  }
+  c->nv = (unsigned char)h->nv;
+  c->nf = (unsigned char)h->nf;
+  c->lo = lo;
+  c->hi = hi;
+  gen.nsolids++;
 }
 
 static int fits(int n) {
@@ -149,6 +263,10 @@ static void box(Vector3 c, Vector3 s, Color col) {
   quad((Vector3){ x1, y0, z0 }, (Vector3){ x1, y1, z0 }, (Vector3){ x1, y0, z1 }, (Vector3){ x1, y1, z1 }, col);
   quad((Vector3){ x0, y0, z0 }, (Vector3){ x0, y0, z1 }, (Vector3){ x0, y1, z0 }, (Vector3){ x0, y1, z1 }, col);
   quad((Vector3){ x0, y0, z0 }, (Vector3){ x1, y0, z0 }, (Vector3){ x0, y0, z1 }, (Vector3){ x1, y0, z1 }, col);
+  Hull h;
+  hull_reset(&h);
+  hull_box(&h, c, s);
+  hull_emit(&h);
 }
 
 static void gable(Vector3 c, float w, float d, float h, Color col) {
@@ -159,12 +277,25 @@ static void gable(Vector3 c, float w, float d, float h, Color col) {
   quad((Vector3){ x0, y, z0 }, (Vector3){ x0, yr, zc }, (Vector3){ x1, y, z0 }, (Vector3){ x1, yr, zc }, col);
   tri((Vector3){ x0, y, z0 }, (Vector3){ x0, y, z1 }, (Vector3){ x0, yr, zc }, col);
   tri((Vector3){ x1, y, z0 }, (Vector3){ x1, yr, zc }, (Vector3){ x1, y, z1 }, col);
+  // The roof is a closed tent: the same slopes and ends plus the floor over the wall below.
+  Hull hv;
+  hull_reset(&hv);
+  hull_quad(&hv, (Vector3){ x0, y, z1 }, (Vector3){ x1, y, z1 }, (Vector3){ x1, yr, zc }, (Vector3){ x0, yr, zc });
+  hull_quad(&hv, (Vector3){ x0, y, z0 }, (Vector3){ x0, yr, zc }, (Vector3){ x1, y, z0 }, (Vector3){ x1, yr, zc });
+  hull_tri(&hv, (Vector3){ x0, y, z0 }, (Vector3){ x0, y, z1 }, (Vector3){ x0, yr, zc });
+  hull_tri(&hv, (Vector3){ x1, y, z0 }, (Vector3){ x1, yr, zc }, (Vector3){ x1, y, z1 });
+  hull_quad(&hv, (Vector3){ x0, y, z0 }, (Vector3){ x1, y, z0 }, (Vector3){ x0, y, z1 }, (Vector3){ x1, y, z1 });
+  hull_emit(&hv);
 }
 
 // Vertical n-sided prism, caps included.
 static void cylinder(int n, Vector3 base, float r, float h, Color col) {
   if (n < 3 || !fits(4 * n)) return;
   Vector3 top = { base.x, base.y + h, base.z };
+  Hull hv;
+  hull_reset(&hv);
+  Vector3 cap_top[CONV_MAX_FACE_VERTS], cap_bot[CONV_MAX_FACE_VERTS];
+  int solid = gen.n < gen.cap && n <= CONV_MAX_FACE_VERTS;
   for (int i = 0; i < n; i++) {
     float a0 = TAU * (float)i / (float)n, a1 = TAU * (float)(i + 1) / (float)n;
     Vector3 b0 = { base.x + r * cr_cosf(a0), base.y, base.z + r * cr_sinf(a0) };
@@ -173,6 +304,14 @@ static void cylinder(int n, Vector3 base, float r, float h, Color col) {
     quad(b0, t0, b1, t1, col);
     tri(top, t1, t0, col);
     tri(base, b0, b1, col);
+    if (solid) { hull_quad(&hv, b0, t0, b1, t1); cap_top[i] = t0; cap_bot[i] = b0; }
+  }
+  if (solid) {
+    Vector3 rev[CONV_MAX_FACE_VERTS];
+    for (int i = 0; i < n; i++) rev[i] = cap_top[n - 1 - i];
+    hull_loop(&hv, rev, n);
+    hull_loop(&hv, cap_bot, n);
+    hull_emit(&hv);
   }
 }
 
@@ -180,13 +319,19 @@ static void cylinder(int n, Vector3 base, float r, float h, Color col) {
 static void cone(int n, Vector3 base, float r, float h, Color col) {
   if (n < 3 || !fits(2 * n)) return;
   Vector3 apex = { base.x, base.y + h, base.z };
+  Hull hv;
+  hull_reset(&hv);
+  Vector3 cap[CONV_MAX_FACE_VERTS];
+  int solid = gen.n < gen.cap && n <= CONV_MAX_FACE_VERTS;
   for (int i = 0; i < n; i++) {
     float a0 = TAU * (float)i / (float)n, a1 = TAU * (float)(i + 1) / (float)n;
     Vector3 p0 = { base.x + r * cr_cosf(a0), base.y, base.z + r * cr_sinf(a0) };
     Vector3 p1 = { base.x + r * cr_cosf(a1), base.y, base.z + r * cr_sinf(a1) };
     tri(p0, apex, p1, col);
     tri(base, p0, p1, col);
+    if (solid) { hull_tri(&hv, p0, apex, p1); cap[i] = p0; }
   }
+  if (solid) { hull_loop(&hv, cap, n); hull_emit(&hv); }
 }
 
 // Ground grid: the only ground, emitted before every other face.
@@ -209,6 +354,13 @@ static void ground(const SceneSpec *sp) {
     }
   }
   refl_faces(0.0f);
+  // The floor is one convex slab under the whole grid, so every cell's capsule meets the same floor
+  // plane the render cells draw without carrying a solid per cell.
+  Hull h;
+  hull_reset(&h);
+  hull_box(&h, (Vector3){ (float)(i0 + i1) * 0.5f * cell, -0.5f, (float)(k0 + k1) * 0.5f * cell },
+           (Vector3){ (float)(i1 - i0) * cell, 1.0f, (float)(k1 - k0) * cell });
+  hull_emit(&h);
 }
 
 static void building(float x, float z, float w, float d) {
@@ -356,6 +508,16 @@ static void arch(float x, float z) {
     quad(i0b, i1b, o0b, o1b, c);
     quad(o0f, o0b, o1f, o1b, c);
     quad(i0f, i1f, i0b, i1b, c);
+    // One convex block per arc segment, closed by the two radial end faces the render omits.
+    Hull h;
+    hull_reset(&h);
+    hull_quad(&h, i0f, o0f, i1f, o1f);
+    hull_quad(&h, i0b, i1b, o0b, o1b);
+    hull_quad(&h, o0f, o0b, o1f, o1b);
+    hull_quad(&h, i0f, i1f, i0b, i1b);
+    hull_quad(&h, i0f, i0b, o0b, o0f);
+    hull_quad(&h, i1f, o1f, o1b, i1b);
+    hull_emit(&h);
   }
 }
 
@@ -530,6 +692,7 @@ static void cars_generate(Scene *s) {
   gen.face_refl = s->world.face_refl;
   gen.emit = 0;
   gen.refl = 0.0f;
+  gen.collide = 0;   // object space: a car's boxes are never world solids
   gen.faces = s->world.face_count;   // car face ids continue the town's, so the maps stay one texture
   cs->count = 7;   // every route below
   static const struct { int axis; float street, dir, phase; } route[MAX_CARS] = {
@@ -576,6 +739,15 @@ static void ramp(float x, float zl, float w, float h, float deg, Color col) {
   quad((Vector3){ x0, 0, zh }, (Vector3){ x0, h, zh }, (Vector3){ x1, 0, zh }, (Vector3){ x1, h, zh }, col);
   tri((Vector3){ x1, 0, zh }, (Vector3){ x1, h, zh }, (Vector3){ x1, 0, zl }, col);
   tri((Vector3){ x0, 0, zh }, (Vector3){ x0, 0, zl }, (Vector3){ x0, h, zh }, col);
+  // One wedge: the slope is one plane all the way across, so its capsule never meets a diagonal.
+  Hull hh;
+  hull_reset(&hh);
+  hull_quad(&hh, (Vector3){ x0, h, zh }, (Vector3){ x0, 0, zl }, (Vector3){ x1, h, zh }, (Vector3){ x1, 0, zl });
+  hull_quad(&hh, (Vector3){ x0, 0, zh }, (Vector3){ x0, h, zh }, (Vector3){ x1, 0, zh }, (Vector3){ x1, h, zh });
+  hull_tri(&hh, (Vector3){ x1, 0, zh }, (Vector3){ x1, h, zh }, (Vector3){ x1, 0, zl });
+  hull_tri(&hh, (Vector3){ x0, 0, zh }, (Vector3){ x0, 0, zl }, (Vector3){ x0, h, zh });
+  hull_quad(&hh, (Vector3){ x0, 0, zh }, (Vector3){ x1, 0, zh }, (Vector3){ x0, 0, zl }, (Vector3){ x1, 0, zl });
+  hull_emit(&hh);
 }
 
 // Solid box with its collider, standing on y0.
@@ -644,8 +816,13 @@ void generate_world(Scene *s) {
   if (gen.rng == 0) gen.rng = 1;
   gen.full = 0;
   gen.faces = 0;
+  gen.solids = s->world.solids;
+  gen.nsolids = 0;
+  gen.cap_solids = s->world.solid_cap;
+  gen.collide = 1;
   s->world.tri_count = 0;
   s->world.face_count = 0;
+  s->world.solid_count = 0;
   s->buildings.count = 0;
   if (!gen.tris || !gen.face_refl) return;
 
@@ -655,6 +832,9 @@ void generate_world(Scene *s) {
     movement_course();
     s->world.tri_count = gen.n;
     s->world.face_count = gen.faces;
+    s->world.solids = gen.solids;
+    s->world.solid_count = gen.nsolids;
+    s->world.solid_cap = gen.cap_solids;
     cars_generate(s);
     return;
   }
@@ -693,5 +873,8 @@ void generate_world(Scene *s) {
 
   s->world.tri_count = gen.n;
   s->world.face_count = gen.faces;
+  s->world.solids = gen.solids;
+  s->world.solid_count = gen.nsolids;
+  s->world.solid_cap = gen.cap_solids;
   cars_generate(s);   // work list item 10: separate object-space meshes, after the town's counts
 }

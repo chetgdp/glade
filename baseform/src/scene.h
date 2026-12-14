@@ -373,6 +373,8 @@ struct Lit {
     int ray_max_loc;                          // u_ray_max: bounce ray distance cap, 0 = uncapped
     // Work list item 10: -1 in every program compiled without LIT_OBJECTS.
     int obj_geo_loc, obj_dyn_loc, obj_count_loc, obj_tri_base_loc;
+    // The player's capsule, traced by every program that includes trace.fs (see trace.fs).
+    int pill_a_loc, pill_b_loc, pill_col_loc;
 };
 
 // Per-vertex bounce light (work list item 1). The scene is static and the bounce is view
@@ -448,6 +450,7 @@ typedef struct Ris {
         int origin, cell, dim;               // the town cell space of the proposal grid
         int nodes, tris, trace_mode, tri_count;   // the candidate stage's shadow rays
         int obj_geo, obj_dyn, obj_count, obj_tri_base;  // its object walk (LIT_OBJECTS only, else -1)
+        int pill_a, pill_b, pill_col;   // the player's capsule, traced by the candidate stage
     } loc[3];                   // one per stage: uniform locations are per-program
     struct RisLoc loc_obj;      // the object-aware candidate stage's locations
     RenderTexture2D gen_tex;
@@ -634,13 +637,33 @@ typedef struct Buildings {
     float player_radius;    // sphere around the eye; keeps the 0.1 near plane out of walls
 } Buildings;
 
-// Collision solids are the world triangles, so a ramp is a real slope. A uniform grid in XZ keeps
-// one capsule query to the few cells its radius touches: cell[] holds the first item of each cell,
-// cell[ncells] the end, and items[] indexes World.tris. A triangle spanning several cells is
-// listed in each of them.
+// One convex collision solid: a closed vertex hull whose faces are convex polygon loops, in the
+// outward CCW order of the render quads. The capsule test sees the whole solid, so a face split into
+// render triangles never leaves an internal edge to catch on. Every shape builder emits one.
+#define CONV_MAX_VERTS 16
+#define CONV_MAX_FACES 12
+#define CONV_MAX_FACE_VERTS 8
+
+typedef struct ConvFace {
+    unsigned char first, count;   // corners in Convex.idx
+} ConvFace;
+
+typedef struct Convex {
+    Vector3 v[CONV_MAX_VERTS];
+    unsigned char idx[CONV_MAX_FACES * CONV_MAX_FACE_VERTS];
+    ConvFace face[CONV_MAX_FACES];
+    Vector3 n[CONV_MAX_FACES];   // face plane normal, outward
+    float d[CONV_MAX_FACES];     // face plane offset: dot(n, v) for any corner
+    Vector3 lo, hi;              // world AABB, the grid's broadphase
+    unsigned char nv, nf;
+} Convex;
+
+// Collision solids are convex, so a ramp is a real slope. A uniform grid in XZ keeps one capsule
+// query to the few cells its radius touches: cell[] holds the first item of each cell, cell[ncells]
+// the end, and items[] indexes World.solids. A solid spanning several cells is listed in each of them.
 typedef struct CollGrid {
     int *cell;              // heap, ncells + 1 offsets into items
-    int *items;             // heap, triangle indices bucketed by cell
+    int *items;             // heap, convex solid indices bucketed by cell
     int ncells;
     int ncx, ncz;           // cells across x and z
     float x0, z0;           // outer corner of cell (0, 0)
@@ -666,6 +689,9 @@ typedef struct World {
     int tri_count;
     int face_count;         // flat faces: a quad counts once here, its two triangles in tri_count
     float *face_refl;       // heap, one per flat face: the share of its shading that is the mirror ray
+    Convex *solids;         // heap, one convex collision solid per generated shape
+    int solid_count;
+    int solid_cap;
     Model models[(MAX_TRIANGLES + MESH_CHUNK_TRIS - 1) / MESH_CHUNK_TRIS];
     int model_count;
 } World;

@@ -363,8 +363,11 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
       if (crouch_down && m->crouching) m->crouch_stored = 1;
       m->sliding = 0;
     } else {
+      // Ramp contact normal; a crouch on a walkable slope starts a slide at any speed above 0 (Deadlock rule per user).
+      Vector3 gn = { 0.0f, 1.0f, 0.0f };
+      int on_slope = ground_probe(s, &gn) && gn.y < 0.999f;
       if (crouch_down) {
-        if (!m->sliding && !m->crouch_stored && !s->dash.active && hspeed(pl->vel) > p->slide_min_speed)
+        if (!m->sliding && !m->crouch_stored && !s->dash.active && ((on_slope && hspeed(pl->vel) > 0.0f) || hspeed(pl->vel) > p->slide_min_speed))
           start_slide(s, SLIDE_FROM_WALK);
         if (!m->sliding) m->crouching = 1;
       } else {
@@ -373,23 +376,27 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
       if (!s->dash.active) {
         if (m->sliding) {
           s->slide.t += dt;
-          float mu = s->slide.t < s->slide.delay ? p->slide_friction : s->slide.late_friction;
+          int downhill = on_slope && pl->vel.x * gn.x + pl->vel.z * gn.z > 0.0f;
+          float mu = (downhill || s->slide.t < s->slide.delay) ? p->slide_friction : s->slide.late_friction;
           source_friction(&pl->vel, mu * p->sv_friction, p->sv_stopspeed, dt);
           // Gravity along the slope: its horizontal part is g * n.y * n_h, pointing downhill.
-          Vector3 gn = { 0.0f, 1.0f, 0.0f };
-          if (ground_probe(s, &gn)) {
+          if (on_slope) {
             float k = p->gravity * gn.y * dt;
             pl->vel.x += gn.x * k;
             pl->vel.z += gn.z * k;
           }
-          if (hspeed(pl->vel) < p->crouch_speed) { m->sliding = 0; m->crouching = 1; }
+          if (!on_slope && hspeed(pl->vel) < p->crouch_speed) { m->sliding = 0; m->crouching = 1; }
         } else {
           float wishspeed = has_wish ? (m->crouching ? p->crouch_speed : p->move_speed + p->sprint_speed) : 0.0f;
+          // Uphill walk keeps full speed up to 35 deg, then falls linearly to 0 at the 45.6 deg walkable limit (n.y 0.7).
+          if (on_slope && wish.x * gn.x + wish.z * gn.z < 0.0f)
+            wishspeed *= fminf(fmaxf((gn.y - 0.7f) / (0.81915f - 0.7f), 0.0f), 1.0f);
           source_friction(&pl->vel, p->sv_friction, p->sv_stopspeed, dt);
           source_accelerate(&pl->vel, wish, wishspeed, p->sv_accelerate, dt);
         }
       }
-      pl->vel.y = 0.0f;
+      // Follow the ramp so the collision clip does not eat horizontal speed on slopes.
+      pl->vel.y = on_slope ? -(gn.x * pl->vel.x + gn.z * pl->vel.z) / gn.y : 0.0f;
     }
   }
 

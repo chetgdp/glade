@@ -85,6 +85,9 @@ static void ris_locs(Shader sh, struct RisLoc *l) {
   l->obj_dyn = GetShaderLocation(sh, "u_obj_dyn");
   l->obj_count = GetShaderLocation(sh, "u_obj_count");
   l->obj_tri_base = GetShaderLocation(sh, "u_obj_tri_base");
+  l->pill_a = GetShaderLocation(sh, "u_pill_a");
+  l->pill_b = GetShaderLocation(sh, "u_pill_b");
+  l->pill_col = GetShaderLocation(sh, "u_pill_col");
 }
 
 // One set of uniform names across the three stages; a stage that compiles one out reads -1 and
@@ -221,6 +224,15 @@ static void ris_uniforms(Scene *s, Shader sh, struct RisLoc *l, Matrix inv_vp, V
   SetShaderValue(sh, l->dim, dim, SHADER_UNIFORM_IVEC2);
   SetShaderValue(sh, l->trace_mode, &mode, SHADER_UNIFORM_INT);
   SetShaderValue(sh, l->tri_count, &s->world.tri_count, SHADER_UNIFORM_INT);
+  // The candidate stage's shadow rays meet the player's capsule, so its weights and the screen's
+  // own shadow ray agree on what the body occludes.
+  float r = s->buildings.player_radius;
+  float pa[4] = { s->player.feet.x, s->player.feet.y + r, s->player.feet.z, r };
+  float pb[4] = { s->player.feet.x, s->player.feet.y + s->player.eye_h, s->player.feet.z, 0.0f };
+  float pc[3] = { 0.72f, 0.78f, 0.86f };
+  SetShaderValue(sh, l->pill_a, pa, SHADER_UNIFORM_VEC4);
+  SetShaderValue(sh, l->pill_b, pb, SHADER_UNIFORM_VEC4);
+  SetShaderValue(sh, l->pill_col, pc, SHADER_UNIFORM_VEC3);
 }
 
 // Build this frame's reservoir and hand the stage the mode selects to the screen pass. vp is the

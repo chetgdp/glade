@@ -7,6 +7,14 @@ extern void ensure_half_face(Scene *s, int on);
 extern void blur_half_target(Scene *s);
 extern Texture2D denoise_half_target(Scene *s);
 
+// Every program that includes trace.fs carries the player's capsule; the depth programs have no
+// such uniform and SetShaderValue ignores their -1 location.
+static void set_pill(struct Lit *l, const float a[4], const float b[4], const float c[3]) {
+  SetShaderValue(l->sh, l->pill_a_loc, a, SHADER_UNIFORM_VEC4);
+  SetShaderValue(l->sh, l->pill_b_loc, b, SHADER_UNIFORM_VEC4);
+  SetShaderValue(l->sh, l->pill_col_loc, c, SHADER_UNIFORM_VEC3);
+}
+
 void load_scene_preset(Scene *s, int preset) {
   svgf_reset(s);
   taa_reset(s);
@@ -169,23 +177,39 @@ static void frame(void) {
   };
 
   float vp[3] = { eye.x, eye.y, eye.z };
+  // The pill is the collision capsule at the simulated feet, not the interpolated eye, so its
+  // shadow and mirror line up with the body the collision actually moves.
+  float pill_r = s->buildings.player_radius;
+  float pill_a[4] = { s->player.feet.x, s->player.feet.y + pill_r, s->player.feet.z, pill_r };
+  float pill_b[4] = { s->player.feet.x, s->player.feet.y + s->player.eye_h, s->player.feet.z, 0.0f };
+  float pill_col[3] = { 0.72f, 0.78f, 0.86f };
   SetShaderValue(s->gpu.sh_sky, s->gpu.view_loc_sky, vp, SHADER_UNIFORM_VEC3);
   for (int p = 0; p < 4; p++) {
     SetShaderValue(s->gpu.lit[p].sh, s->gpu.lit[p].view_loc, vp, SHADER_UNIFORM_VEC3);
     SetShaderValue(s->gpu.lit_path[p].sh, s->gpu.lit_path[p].view_loc, vp, SHADER_UNIFORM_VEC3);
+    set_pill(&s->gpu.lit[p], pill_a, pill_b, pill_col);
+    set_pill(&s->gpu.lit_path[p], pill_a, pill_b, pill_col);
   }
   SetShaderValue(s->gpu.lit_vgi.sh, s->gpu.lit_vgi.view_loc, vp, SHADER_UNIFORM_VEC3);
   SetShaderValue(s->gpu.lit_face.sh, s->gpu.lit_face.view_loc, vp, SHADER_UNIFORM_VEC3);
   SetShaderValue(s->gpu.lit_path_face.sh, s->gpu.lit_path_face.view_loc, vp, SHADER_UNIFORM_VEC3);
+  set_pill(&s->gpu.lit_vgi, pill_a, pill_b, pill_col);
+  set_pill(&s->gpu.lit_face, pill_a, pill_b, pill_col);
+  set_pill(&s->gpu.lit_path_face, pill_a, pill_b, pill_col);
   if (s->light.lights) {
     SetShaderValue(s->gpu.sh_sky_night, s->gpu.view_loc_sky_night, vp, SHADER_UNIFORM_VEC3);
     for (int p = 0; p < 4; p++) {
       SetShaderValue(s->gpu.lit_night[p].sh, s->gpu.lit_night[p].view_loc, vp, SHADER_UNIFORM_VEC3);
       SetShaderValue(s->gpu.lit_path_night[p].sh, s->gpu.lit_path_night[p].view_loc, vp, SHADER_UNIFORM_VEC3);
+      set_pill(&s->gpu.lit_night[p], pill_a, pill_b, pill_col);
+      set_pill(&s->gpu.lit_path_night[p], pill_a, pill_b, pill_col);
     }
     SetShaderValue(s->gpu.lit_vgi_night.sh, s->gpu.lit_vgi_night.view_loc, vp, SHADER_UNIFORM_VEC3);
     SetShaderValue(s->gpu.lit_face_night.sh, s->gpu.lit_face_night.view_loc, vp, SHADER_UNIFORM_VEC3);
     SetShaderValue(s->gpu.lit_path_face_night.sh, s->gpu.lit_path_face_night.view_loc, vp, SHADER_UNIFORM_VEC3);
+    set_pill(&s->gpu.lit_vgi_night, pill_a, pill_b, pill_col);
+    set_pill(&s->gpu.lit_face_night, pill_a, pill_b, pill_col);
+    set_pill(&s->gpu.lit_path_face_night, pill_a, pill_b, pill_col);
   }
   // Work list item 10: the object-aware set is a second compile of every world program, so it
   // needs the same per-frame camera the static set gets above; otherwise viewPos stays 0 and the
@@ -197,6 +221,10 @@ static void frame(void) {
       SetShaderValue(s->gpu.lit_path_obj[p].sh, s->gpu.lit_path_obj[p].view_loc, vp, SHADER_UNIFORM_VEC3);
       SetShaderValue(s->gpu.lit_night_obj[p].sh, s->gpu.lit_night_obj[p].view_loc, vp, SHADER_UNIFORM_VEC3);
       SetShaderValue(s->gpu.lit_path_night_obj[p].sh, s->gpu.lit_path_night_obj[p].view_loc, vp, SHADER_UNIFORM_VEC3);
+      set_pill(&s->gpu.lit_obj[p], pill_a, pill_b, pill_col);
+      set_pill(&s->gpu.lit_path_obj[p], pill_a, pill_b, pill_col);
+      set_pill(&s->gpu.lit_night_obj[p], pill_a, pill_b, pill_col);
+      set_pill(&s->gpu.lit_path_night_obj[p], pill_a, pill_b, pill_col);
     }
     SetShaderValue(s->gpu.lit_face_obj.sh, s->gpu.lit_face_obj.view_loc, vp, SHADER_UNIFORM_VEC3);
     SetShaderValue(s->gpu.lit_path_face_obj.sh, s->gpu.lit_path_face_obj.view_loc, vp, SHADER_UNIFORM_VEC3);
@@ -204,6 +232,12 @@ static void frame(void) {
     SetShaderValue(s->gpu.lit_path_face_night_obj.sh, s->gpu.lit_path_face_night_obj.view_loc, vp, SHADER_UNIFORM_VEC3);
     SetShaderValue(s->gpu.lit_vgi_obj.sh, s->gpu.lit_vgi_obj.view_loc, vp, SHADER_UNIFORM_VEC3);
     SetShaderValue(s->gpu.lit_vgi_night_obj.sh, s->gpu.lit_vgi_night_obj.view_loc, vp, SHADER_UNIFORM_VEC3);
+    set_pill(&s->gpu.lit_face_obj, pill_a, pill_b, pill_col);
+    set_pill(&s->gpu.lit_path_face_obj, pill_a, pill_b, pill_col);
+    set_pill(&s->gpu.lit_face_night_obj, pill_a, pill_b, pill_col);
+    set_pill(&s->gpu.lit_path_face_night_obj, pill_a, pill_b, pill_col);
+    set_pill(&s->gpu.lit_vgi_obj, pill_a, pill_b, pill_col);
+    set_pill(&s->gpu.lit_vgi_night_obj, pill_a, pill_b, pill_col);
   }
   // Work list item 8: the mirror programs exist only after the first M toggle.
   if (s->gpu.refl_ready) {
@@ -221,7 +255,10 @@ static void frame(void) {
       rp[n++] = &s->gpu.lit_inline_refl_night_obj;
       rp[n++] = &s->gpu.lit_vgi_refl_night_obj;
     }
-    for (int i = 0; i < n; i++) SetShaderValue(rp[i]->sh, rp[i]->view_loc, vp, SHADER_UNIFORM_VEC3);
+    for (int i = 0; i < n; i++) {
+      SetShaderValue(rp[i]->sh, rp[i]->view_loc, vp, SHADER_UNIFORM_VEC3);
+      set_pill(rp[i], pill_a, pill_b, pill_col);
+    }
   }
   // Work list item 9: the reservoir screen programs read the camera for the fog and the face
   // orientation, and the mirror variant for its reflection direction. They were missing from every
@@ -235,7 +272,10 @@ static void frame(void) {
       rp[3] = &s->gpu.lit_refl_ris_obj;
       n = 4;
     }
-    for (int i = 0; i < n; i++) SetShaderValue(rp[i]->sh, rp[i]->view_loc, vp, SHADER_UNIFORM_VEC3);
+    for (int i = 0; i < n; i++) {
+      SetShaderValue(rp[i]->sh, rp[i]->view_loc, vp, SHADER_UNIFORM_VEC3);
+      set_pill(rp[i], pill_a, pill_b, pill_col);
+    }
   }
   // Work list item 10: one frame of driving before anything is drawn; the top-level tree and the
   // instance records are rebuilt here. Off, this is a single branch.

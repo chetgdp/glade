@@ -29,6 +29,61 @@ float triT(int j, vec3 ro, vec3 rd) {
 
 bool hitTri(int j, vec3 ro, vec3 rd) { return triT(j, ro, rd) > 0.0; }
 
+// The player's capsule: the collision capsule's axis endpoints and radius, traced as one convex
+// primitive so it casts a shadow and shows in a mirror ray. It is never rasterised, so the first
+// person view has no model of it; a ray that starts inside it (the eye's own bounce ray) is a miss,
+// which keeps the camera from seeing the inside of its own body. One flat albedo, no material.
+uniform vec4 u_pill_a;    // bottom sphere centre, w = radius; radius 0 disables the capsule
+uniform vec4 u_pill_b;    // top sphere centre
+uniform vec3 u_pill_col;  // display-space albedo
+bool g_pill_hit = false;
+vec3 g_pill_n = vec3(0.0, 1.0, 0.0);
+
+vec3 pillNormal(vec3 p) {
+    vec3 ba = u_pill_b.xyz - u_pill_a.xyz;
+    float bl = max(dot(ba, ba), 1e-8);
+    float u = clamp(dot(p - u_pill_a.xyz, ba) / bl, 0.0, 1.0);
+    return normalize(p - (u_pill_a.xyz + ba * u));
+}
+
+// Entry distance along rd, or -1. Entry only: a ray already inside the capsule returns -1, and no
+// exit is reported, so the camera's rays never start on the capsule's inner wall.
+float pillT(vec3 ro, vec3 rd) {
+    float r = u_pill_a.w;
+    if (r <= 0.0) return -1.0;
+    vec3 ba = u_pill_b.xyz - u_pill_a.xyz;
+    float bl = dot(ba, ba);
+    float u0 = bl > 1e-8 ? clamp(dot(ro - u_pill_a.xyz, ba) / bl, 0.0, 1.0) : 0.0;
+    vec3 q = u_pill_a.xyz + ba * u0;
+    if (dot(ro - q, ro - q) < r * r) return -1.0;
+    // Cylinder body between the cap centres.
+    vec3 oc = ro - u_pill_a.xyz;
+    float inv = bl > 1e-8 ? 1.0 / bl : 0.0;
+    vec3 dp = rd - ba * (dot(rd, ba) * inv);
+    vec3 op = oc - ba * (dot(oc, ba) * inv);
+    float A = dot(dp, dp), B = 2.0 * dot(op, dp), C = dot(op, op) - r * r;
+    float best = 1e30;
+    if (A > 1e-12) {
+        float disc = B * B - 4.0 * A * C;
+        if (disc >= 0.0) {
+            float t = (-B - sqrt(disc)) / (2.0 * A);
+            float y = dot(oc + rd * t, ba) * inv;
+            if (t > 1e-4 && y >= 0.0 && y <= 1.0) best = t;
+        }
+    }
+    // The two cap spheres.
+    for (int i = 0; i < 2; i++) {
+        vec3 d = ro - (i == 0 ? u_pill_a.xyz : u_pill_b.xyz);
+        float b = dot(d, rd);
+        float disc = b * b - (dot(d, d) - r * r);
+        if (disc >= 0.0) {
+            float t = -b - sqrt(disc);
+            if (t > 1e-4 && t < best) best = t;
+        }
+    }
+    return best < 1e29 ? best : -1.0;
+}
+
 
 #ifdef LIT_OBJECTS
 // Work list item 10: the moving cars. The static object texture holds every car's node entries
@@ -64,6 +119,7 @@ vec3 obj_rot_normal(int i, vec3 n) {
 #endif
 
 vec3 tri_albedo(int j) {
+    if (g_pill_hit) return u_pill_col;
 #ifdef LIT_OBJECTS
     if (g_obj_inst >= 0) return obj_albedo(g_obj_tri);
 #endif
@@ -71,6 +127,7 @@ vec3 tri_albedo(int j) {
 }
 
 vec3 tri_normal(int j) {
+    if (g_pill_hit) return g_pill_n;
 #ifdef LIT_OBJECTS
     if (g_obj_inst >= 0)
         return obj_rot_normal(g_obj_inst, normalize(cross(obj_tri(g_obj_tri, 1).xyz, obj_tri(g_obj_tri, 2).xyz)));
@@ -289,6 +346,7 @@ int closest_hit_objects(int best, inout float t_hit, vec3 ro, vec3 rd) {
 // count > 0: leaf, ref = first triangle. count == 0: inner, ref = its entry. Entry 0 is the root.
 // Leaves are tested as soon as their box is hit; only inner children go on the stack.
 bool occluded(vec3 ro, vec3 rd) {
+    if (pillT(ro, rd) > 0.0) return true;
 #ifdef LIT_OBJECTS
     // The cars are boxes in the same world; one hidden car is enough to shadow the point.
     if (obj_occluded(ro, rd)) return true;
@@ -326,12 +384,9 @@ bool occluded(vec3 ro, vec3 rd) {
     return false;
 }
 
-// Nearest triangle along rd (leaf order index), or -1 with t_hit = 1e30. BVH only.
-// tmax bounds the search: the walk starts with it as its nearest-hit distance, so a node entry
-// past it is pruned, and a surface past it is not a hit at all (work list item 7's ray cap).
-// 0 means uncapped, the expression every caller traced before the cap existed.
-int closest_hit(vec3 ro, vec3 rd, out float t_hit, float tmax) {
-    t_hit = tmax > 0.0 ? tmax : 1e30;
+// Nearest world triangle along rd (leaf order index), or -1. t_hit bounds the search: a node
+// entry past it is pruned, and a surface past it is not a hit at all (work list item 7's ray cap).
+int closest_world(vec3 ro, vec3 rd, inout float t_hit) {
     int best = -1;
     vec3 inv = safe_inv(rd);
     // No entry distances on the stack: a second per-thread array cost ~5 ms of occupancy, more than
@@ -382,4 +437,23 @@ int closest_hit(vec3 ro, vec3 rd, out float t_hit, float tmax) {
 #else
     return best;
 #endif
+}
+
+// Nearest surface along rd: the world and its objects, plus the player's capsule. The capsule is
+// compared first, and the walk prunes everything past it, so a triangle or an object only wins when
+// it is nearer. tmax bounds the search; 0 is uncapped.
+int closest_hit(vec3 ro, vec3 rd, out float t_hit, float tmax) {
+    t_hit = tmax > 0.0 ? tmax : 1e30;
+    g_pill_hit = false;
+    float tp = pillT(ro, rd);
+    bool pill = tp > 0.0 && tp < t_hit;
+    if (pill) t_hit = tp;
+    int j = closest_world(ro, rd, t_hit);
+    if (j >= 0) return j;
+    if (pill) {
+        g_pill_hit = true;
+        g_pill_n = pillNormal(ro + rd * t_hit);
+        return 0;
+    }
+    return -1;
 }

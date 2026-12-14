@@ -1,40 +1,41 @@
 // collision.c
-// The player capsule against the world's triangles.
+// The player capsule against the world's convex solids.
 // The capsule axis runs from feet + r to the eye, radius r = 0.4: the top sphere keeps the 0.1 m
 // near plane out of walls and the bottom sphere rests on the floor, so the standing eye is eye_h
-// above that surface. A ramp triangle gives a tilted contact normal, so the body follows the slope;
-// a contact facing up by more than 0.7 in y is ground, a 50 degree ramp is not and slides.
+// above that surface. A solid is one closed convex hull with polygon faces, so a ramp face is a single
+// plane and a face split into render triangles cannot catch the capsule on its diagonal. The closest
+// feature of the whole solid gives the contact normal: a plane normal inside a face, a rounded radial
+// normal on an edge or a corner. A contact facing up by more than 0.7 in y is ground, a 50 degree ramp
+// is not and slides.
 //
-// The map can hold 120k triangles, so a uniform XZ grid buckets them; one query touches only the
-// cells the body overlaps. Sub-steps stay under half the radius, shorter than the band in which
-// the capsule can feel a face, so nothing can pass through a triangle between tests.
+// The map can hold 120k triangles and one solid per shape, so a uniform XZ grid buckets the solids;
+// one query touches only the cells the body overlaps. Sub-steps stay under half the radius, shorter than
+// the band in which the capsule can feel a face, so nothing can pass through a solid between tests.
 #include "game.h"
 #include <stdlib.h>
 #include <string.h>
 
-#define COLL_CELL 4.0f        // [chosen] m; the 3x3 cells a body touches still hold only tens of triangles
+#define COLL_CELL 4.0f        // [chosen] m; the 3x3 cells a body touches still hold only tens of solids
 #define COLL_PROBE 0.2f       // [chosen] m a grounded body may step down: 40 deg at 8.5 m/s drops 0.11 m per tick
 #define COLL_GROUND 0.7f      // contact normal y above this is walkable (30 deg ramp = 0.87, 50 deg = 0.64)
 #define COLL_PASSES 4         // corners and two walls at once
 #define COLL_MAX_CELLS 4000000
 
-// ---- uniform grid over the triangles ----
+// ---- uniform grid over the solids ----
 
 static int grid_ready(const Scene *s) {
     return s->coll.cell && s->coll.items && s->coll.ncells > 0;
 }
 
-// Cells a triangle's XZ bounds touch, clamped into the grid.
-static void tri_span(const CollGrid *g, const Tri *t, int *ix0, int *ix1, int *iz0, int *iz1) {
-    float lox = fminf(t->a.x, fminf(t->b.x, t->c.x)), hix = fmaxf(t->a.x, fmaxf(t->b.x, t->c.x));
-    float loz = fminf(t->a.z, fminf(t->b.z, t->c.z)), hiz = fmaxf(t->a.z, fmaxf(t->b.z, t->c.z));
-    int a = (int)floorf((lox - g->x0) / g->cell_size), b = (int)floorf((hix - g->x0) / g->cell_size);
-    int c = (int)floorf((loz - g->z0) / g->cell_size), d = (int)floorf((hiz - g->z0) / g->cell_size);
+// Cells a solid's XZ bounds touch, clamped into the grid.
+static void solid_span(const CollGrid *g, const Convex *c, int *ix0, int *ix1, int *iz0, int *iz1) {
+    int a = (int)floorf((c->lo.x - g->x0) / g->cell_size), b = (int)floorf((c->hi.x - g->x0) / g->cell_size);
+    int e = (int)floorf((c->lo.z - g->z0) / g->cell_size), d = (int)floorf((c->hi.z - g->z0) / g->cell_size);
     if (a < 0) a = 0;
-    if (c < 0) c = 0;
+    if (e < 0) e = 0;
     if (b >= g->ncx) b = g->ncx - 1;
     if (d >= g->ncz) d = g->ncz - 1;
-    *ix0 = a; *ix1 = b; *iz0 = c; *iz1 = d;
+    *ix0 = a; *ix1 = b; *iz0 = e; *iz1 = d;
 }
 
 // Cells overlapping an XZ box; ix1 < ix0 means the box misses the grid.
@@ -59,16 +60,16 @@ void collide_build(Scene *s) {
     const World *w = &s->world;
     g->ncells = 0;
     g->ncx = g->ncz = 0;
-    int n = w->tri_count;
-    if (n <= 0 || !w->tris) return;
+    int n = w->solid_count;
+    if (n <= 0 || !w->solids) return;
 
     float lox = 1e30f, hix = -1e30f, loz = 1e30f, hiz = -1e30f;
     for (int i = 0; i < n; i++) {
-        const Tri *t = &w->tris[i];
-        lox = fminf(lox, fminf(t->a.x, fminf(t->b.x, t->c.x)));
-        hix = fmaxf(hix, fmaxf(t->a.x, fmaxf(t->b.x, t->c.x)));
-        loz = fminf(loz, fminf(t->a.z, fminf(t->b.z, t->c.z)));
-        hiz = fmaxf(hiz, fmaxf(t->a.z, fmaxf(t->b.z, t->c.z)));
+        const Convex *c = &w->solids[i];
+        lox = fminf(lox, c->lo.x);
+        hix = fmaxf(hix, c->hi.x);
+        loz = fminf(loz, c->lo.z);
+        hiz = fmaxf(hiz, c->hi.z);
     }
     if (!(hix >= lox) || !(hiz >= loz)) return;
 
@@ -93,7 +94,7 @@ void collide_build(Scene *s) {
 
     for (int i = 0; i < n; i++) {
         int a, b, c, d;
-        tri_span(g, &w->tris[i], &a, &b, &c, &d);
+        solid_span(g, &w->solids[i], &a, &b, &c, &d);
         for (int z = c; z <= d; z++)
             for (int x = a; x <= b; x++) cell[z * g->ncx + x]++;
     }
@@ -112,7 +113,7 @@ void collide_build(Scene *s) {
     memcpy(cur, cell, sizeof(int) * (size_t)cells);
     for (int i = 0; i < n; i++) {
         int a, b, c, d;
-        tri_span(g, &w->tris[i], &a, &b, &c, &d);
+        solid_span(g, &w->solids[i], &a, &b, &c, &d);
         for (int z = c; z <= d; z++)
             for (int x = a; x <= b; x++) g->items[cur[z * g->ncx + x]++] = i;
     }
@@ -120,7 +121,7 @@ void collide_build(Scene *s) {
     g->ncells = cells;
 }
 
-// ---- capsule vs triangle ----
+// ---- capsule vs convex solid ----
 
 // Closest point on triangle abc to p (Ericson, Real-Time Collision Detection 5.1.5).
 static Vector3 closest_on_tri(Vector3 p, Vector3 a, Vector3 b, Vector3 c) {
@@ -191,56 +192,96 @@ static float dist2(Vector3 a, Vector3 b) {
     return Vector3DotProduct(d, d);
 }
 
-// Gap between the capsule surface and one triangle (negative = overlap). *n points from the
-// triangle to the capsule; *pn is the face normal, oriented toward the body. For a vertical axis
-// outside the triangle the closest feature is an endpoint or an edge, so no contact is missed.
-static void capsule_tri(Vector3 feet, float eye_h, float r, const Tri *t, Vector3 *n, float *gap,
-                        Vector3 *pn) {
-    // The face normal, oriented toward the body: an internal mesh edge must use this instead of
-    // the feature normal, or two coplanar triangles shove the body along their shared diagonal.
-    Vector3 face = Vector3CrossProduct(Vector3Subtract(t->b, t->a), Vector3Subtract(t->c, t->a));
-    float flen = Vector3Length(face);
-    if (flen > 1e-9f) face = Vector3Scale(face, 1.0f / flen);
+// Closest points between the axis segment p..q and triangle abc. The endpoints and the three edges
+// cover every closest pair; a segment crossing the face itself is a deep contact and is resolved by the
+// solids' own half-spaces, so the disjoint case below never needs a crossing test.
+static float seg_tri(Vector3 p, Vector3 q, Vector3 a, Vector3 b, Vector3 c, Vector3 *ps, Vector3 *pt) {
+    Vector3 s = p, t = closest_on_tri(p, a, b, c);
+    float best = dist2(s, t);
+    Vector3 tq = closest_on_tri(q, a, b, c);
+    float d = dist2(q, tq);
+    if (d < best) { best = d; s = q; t = tq; }
+    Vector3 e[3][2] = { { a, b }, { b, c }, { c, a } };
+    for (int i = 0; i < 3; i++) {
+        Vector3 c1, c2;
+        d = seg_seg_closest(p, q, e[i][0], e[i][1], &c1, &c2);
+        if (d < best) { best = d; s = c1; t = c2; }
+    }
+    *ps = s;
+    *pt = t;
+    return best;
+}
+
+// Gap between the capsule surface and one convex solid (negative = overlap). *n points from the solid
+// to the capsule. A segment inside the solid leaves along the face plane it is closest to exiting; a
+// segment outside takes the nearest point of the boundary, whose plane normal is automatic when the point
+// lies inside a face and whose radial normal is automatic on an edge or a corner.
+static float capsule_convex(Vector3 feet, float eye_h, float r, const Convex *c, Vector3 *n) {
     float y0 = feet.y + r, y1 = feet.y + eye_h;
     if (y1 < y0) y1 = y0;
     Vector3 A = { feet.x, y0, feet.z }, B = { feet.x, y1, feet.z };
 
-    // Axis endpoints against the triangle.
-    Vector3 best_s = A, best_t = closest_on_tri(A, t->a, t->b, t->c);
-    float best = dist2(A, best_t);
-    Vector3 q = closest_on_tri(B, t->a, t->b, t->c);
-    float d = dist2(B, q);
-    if (d < best) { best = d; best_s = B; best_t = q; }
-
-    // Each triangle edge against the axis.
-    Vector3 e0, e1;
-    d = seg_seg_closest(A, B, t->a, t->b, &e0, &e1);
-    if (d < best) { best = d; best_s = e0; best_t = e1; }
-    d = seg_seg_closest(A, B, t->b, t->c, &e0, &e1);
-    if (d < best) { best = d; best_s = e0; best_t = e1; }
-    d = seg_seg_closest(A, B, t->c, t->a, &e0, &e1);
-    if (d < best) { best = d; best_s = e0; best_t = e1; }
-
-    Vector3 mid = Vector3Scale(Vector3Add(A, B), 0.5f);
-    if (Vector3DotProduct(Vector3Subtract(mid, t->a), face) < 0.0f) face = Vector3Scale(face, -1.0f);
-    if (pn) *pn = face;
-
-    if (best > 1e-12f) {
-        float dist = sqrtf(best);
-        *n = Vector3Scale(Vector3Subtract(best_s, best_t), 1.0f / dist);
-        *gap = dist - r;
-    } else {
-        // The axis lies on the triangle: leave along the face normal, toward the body.
-        *n = face;
-        *gap = -r;
+    // Clip the axis against the half-spaces (inside = dot(p, n) <= d). Both endpoints outside one
+    // plane put the whole segment outside the solid; otherwise the clipped range is the part inside.
+    float t0 = 0.0f, t1 = 1.0f;
+    int inside = 1;
+    for (int i = 0; i < c->nf; i++) {
+        float da = Vector3DotProduct(A, c->n[i]) - c->d[i];
+        float db = Vector3DotProduct(B, c->n[i]) - c->d[i];
+        if (da > 0.0f && db > 0.0f) { inside = 0; break; }
+        if (da <= 0.0f && db <= 0.0f) continue;
+        float t = da / (da - db);
+        if (da > 0.0f) { if (t > t0) t0 = t; }
+        else { if (t < t1) t1 = t; }
     }
+    if (inside && t0 <= t1) {
+        // The axis crosses the solid. Depth to a plane is its offset minus the deepest clipped point,
+        // so the smallest depth is the shallowest exit and one push clears the capsule there.
+        float best = 1e30f;
+        Vector3 bn = { 0.0f, 1.0f, 0.0f };
+        Vector3 pa = Vector3Add(A, Vector3Scale(Vector3Subtract(B, A), t0));
+        Vector3 pb = Vector3Add(A, Vector3Scale(Vector3Subtract(B, A), t1));
+        for (int i = 0; i < c->nf; i++) {
+            float da = Vector3DotProduct(pa, c->n[i]) - c->d[i];
+            float db = Vector3DotProduct(pb, c->n[i]) - c->d[i];
+            float depth = -(da > db ? da : db);
+            if (depth < best) { best = depth; bn = c->n[i]; }
+        }
+        *n = bn;
+        return -(best + r);
+    }
+
+    // Outside: the nearest point on any face polygon. Its fan triangles cover the same area, so the
+    // nearest of them is the nearest point of the face.
+    float best = 1e30f;
+    Vector3 bn = { 0.0f, 1.0f, 0.0f };
+    for (int f = 0; f < c->nf; f++) {
+        const ConvFace *cf = &c->face[f];
+        int i0 = c->idx[cf->first];
+        for (int k = 1; k + 1 < cf->count; k++) {
+            int i1 = c->idx[cf->first + k], i2 = c->idx[cf->first + k + 1];
+            Vector3 ps, pt;
+            float d = seg_tri(A, B, c->v[i0], c->v[i1], c->v[i2], &ps, &pt);
+            if (d < best) {
+                best = d;
+                if (d > 1e-12f) {
+                    Vector3 g = Vector3Subtract(ps, pt);
+                    bn = Vector3Scale(g, 1.0f / sqrtf(d));
+                } else {
+                    bn = c->n[f];
+                }
+            }
+        }
+    }
+    *n = bn;
+    return sqrtf(best) - r;
 }
 
-// Cheap vertical reject before the narrow phase.
-static int tri_near_y(const Tri *t, float ylo, float yhi) {
-    float a = fminf(t->a.y, fminf(t->b.y, t->c.y));
-    float b = fmaxf(t->a.y, fmaxf(t->b.y, t->c.y));
-    return b >= ylo && a <= yhi;
+// Cheap AABB reject before the narrow phase: the grid bounds the cells, not the solids inside them.
+static int solid_near(const Convex *c, float x, float z, float r, float ylo, float yhi) {
+    return c->hi.y >= ylo && c->lo.y <= yhi &&
+           c->lo.x <= x + r && c->hi.x >= x - r &&
+           c->lo.z <= z + r && c->hi.z >= z - r;
 }
 
 // ---- body resolution ----
@@ -271,27 +312,25 @@ static void push_out(Vector3 *feet, Vector3 n, float gap, Vector3 *vel, int *gro
         if (n.y > COLL_GROUND) *ground = 1;
     }
     if (vel) {
-        clip_vel(vel, n);
-        // A steep face may stop the body but must not launch it: otherwise holding forward turns
-        // the tangential clip into a steady climb up a 50 degree ramp.
-        if (n.y > 0.2f && n.y <= COLL_GROUND && vel->y > 0.0f) vel->y = 0.0f;
+        if (n.y > 0.2f && n.y <= COLL_GROUND && nh2 > 0.09f) {
+            // A steep face acts as a wall: remove only the horizontal push into it and keep vel.y, so
+            // gravity drags the body down the face and a held forward key cannot pin it in place.
+            float nh = sqrtf(nh2), hx = n.x / nh, hz = n.z / nh, vn = vel->x * hx + vel->z * hz;
+            if (vn < 0.0f) { vel->x -= hx * vn; vel->z -= hz * vn; }
+        } else {
+            clip_vel(vel, n);
+        }
     }
 }
 
-// Push the body out of the triangles it overlaps. Removes the velocity component into each contact
+// Push the body out of the solids it overlaps. Removes the velocity component into each contact
 // (so walls and slopes slide) and sets *ground when a contact faces up.
 #define COLL_MAX_CONTACTS 256
-
-typedef struct Contact {
-    const Tri *t;
-    Vector3 pn;             // face normal, toward the body
-    int internal;           // another contact shares this plane: an internal mesh seam
-} Contact;
 
 void resolve_body(const Scene *s, Vector3 *feet, float eye_h, Vector3 *vel, int *ground) {
     float r = s->buildings.player_radius;
     for (int pass = 0; pass < COLL_PASSES; pass++) {
-        Contact cs[COLL_MAX_CONTACTS];
+        const Convex *cs[COLL_MAX_CONTACTS];
         int nc = 0;
         if (grid_ready(s)) {
             int ix0, ix1, iz0, iz1;
@@ -301,43 +340,31 @@ void resolve_body(const Scene *s, Vector3 *feet, float eye_h, Vector3 *vel, int 
                 for (int ix = ix0; ix <= ix1; ix++) {
                     int ci = iz * s->coll.ncx + ix;
                     for (int k = s->coll.cell[ci]; k < s->coll.cell[ci + 1]; k++) {
-                        const Tri *t = &s->world.tris[s->coll.items[k]];
-                        if (!tri_near_y(t, feet->y - r, feet->y + eye_h + r)) continue;
-                        Vector3 n, pn;
-                        float gap;
-                        capsule_tri(*feet, eye_h, r, t, &n, &gap, &pn);
-                        if (gap < 0.0f && nc < COLL_MAX_CONTACTS)
-                            cs[nc++] = (Contact){ t, pn, 0 };
+                        const Convex *c = &s->world.solids[s->coll.items[k]];
+                        if (!solid_near(c, feet->x, feet->z, r, feet->y - r, feet->y + eye_h + r)) continue;
+                        Vector3 n;
+                        if (capsule_convex(*feet, eye_h, r, c, &n) < 0.0f && nc < COLL_MAX_CONTACTS) {
+                            cs[nc++] = c;
+                        }
                     }
                 }
             }
         } else {
             // No grid (allocation failure): brute force is still correct, just slow.
-            for (int i = 0; i < s->world.tri_count && nc < COLL_MAX_CONTACTS; i++) {
-                const Tri *t = &s->world.tris[i];
-                if (!tri_near_y(t, feet->y - r, feet->y + eye_h + r)) continue;
-                Vector3 n, pn;
-                float gap;
-                capsule_tri(*feet, eye_h, r, t, &n, &gap, &pn);
-                if (gap < 0.0f) cs[nc++] = (Contact){ t, pn, 0 };
+            for (int i = 0; i < s->world.solid_count && nc < COLL_MAX_CONTACTS; i++) {
+                const Convex *c = &s->world.solids[i];
+                if (!solid_near(c, feet->x, feet->z, r, feet->y - r, feet->y + eye_h + r)) continue;
+                Vector3 n;
+                if (capsule_convex(*feet, eye_h, r, c, &n) < 0.0f) cs[nc++] = c;
             }
         }
         if (nc == 0) break;
-        for (int i = 0; i < nc; i++) {
-            for (int j = 0; j < nc; j++) {
-                if (i == j) continue;
-                if (Vector3DotProduct(cs[i].pn, cs[j].pn) > 0.9995f) { cs[i].internal = 1; break; }
-            }
-        }
         int hit = 0;
         for (int i = 0; i < nc; i++) {
-            // Re-query at the current position so earlier pushes are accounted for, then use the
-            // face normal when the contact is an internal seam.
-            Vector3 n, pn;
-            float gap;
-            capsule_tri(*feet, eye_h, r, cs[i].t, &n, &gap, &pn);
+            // Re-query at the current position so earlier pushes are accounted for.
+            Vector3 n;
+            float gap = capsule_convex(*feet, eye_h, r, cs[i], &n);
             if (gap >= 0.0f) continue;
-            if (cs[i].internal) n = pn;
             push_out(feet, n, gap, vel, ground);
             hit = 1;
         }
@@ -350,7 +377,7 @@ void resolve_body(const Scene *s, Vector3 *feet, float eye_h, Vector3 *vel, int 
     }
 }
 
-// Is a standing body at feet clear of every triangle? Used to validate a mantle target.
+// Is a standing body at feet clear of every solid? Used to validate a mantle target.
 int body_free(const Scene *s, Vector3 feet, float eye_h) {
     if (feet.y < -1e-3f) return 0;
     float r = s->buildings.player_radius;
@@ -361,12 +388,10 @@ int body_free(const Scene *s, Vector3 feet, float eye_h) {
         for (int ix = ix0; ix <= ix1; ix++) {
             int ci = iz * s->coll.ncx + ix;
             for (int k = s->coll.cell[ci]; k < s->coll.cell[ci + 1]; k++) {
-                const Tri *t = &s->world.tris[s->coll.items[k]];
-                if (!tri_near_y(t, feet.y - r, feet.y + eye_h + r)) continue;
+                const Convex *c = &s->world.solids[s->coll.items[k]];
+                if (!solid_near(c, feet.x, feet.z, r, feet.y - r, feet.y + eye_h + r)) continue;
                 Vector3 n;
-                float gap;
-                capsule_tri(feet, eye_h, r, t, &n, &gap, NULL);
-                if (gap < -1e-3f) return 0;
+                if (capsule_convex(feet, eye_h, r, c, &n) < -1e-3f) return 0;
             }
         }
     }
@@ -390,7 +415,7 @@ int move_body(Scene *s, Vector3 delta) {
     return ground;
 }
 
-// Still standing? Probe COLL_PROBE down; the near triangles are correctable with a vertical move
+// Still standing? Probe COLL_PROBE down; the near solids are correctable with a vertical move
 // only, `dy = -gap / n.y`, so a slope cannot shove the body sideways or make it creep.
 // With gn set, report the walkable normal under the body and leave the body where it is.
 int ground_probe(Scene *s, Vector3 *gn) {
@@ -407,11 +432,10 @@ int ground_probe(Scene *s, Vector3 *gn) {
                 for (int ix = ix0; ix <= ix1; ix++) {
                     int ci = iz * s->coll.ncx + ix;
                     for (int k = s->coll.cell[ci]; k < s->coll.cell[ci + 1]; k++) {
-                        const Tri *t = &s->world.tris[s->coll.items[k]];
-                        if (!tri_near_y(t, f.y - r, f.y + s->player.eye_h + r)) continue;
+                        const Convex *c = &s->world.solids[s->coll.items[k]];
+                        if (!solid_near(c, f.x, f.z, r, f.y - r, f.y + s->player.eye_h + r)) continue;
                         Vector3 n;
-                        float gap;
-                        capsule_tri(f, s->player.eye_h, r, t, &n, &gap, NULL);
+                        float gap = capsule_convex(f, s->player.eye_h, r, c, &n);
                         if (n.y <= COLL_GROUND || gap >= 0.0f) continue;
                         f.y -= gap / n.y;
                         if (gn) *gn = n;
@@ -421,12 +445,11 @@ int ground_probe(Scene *s, Vector3 *gn) {
                 }
             }
         } else {
-            for (int i = 0; i < s->world.tri_count; i++) {
-                const Tri *t = &s->world.tris[i];
-                if (!tri_near_y(t, f.y - r, f.y + s->player.eye_h + r)) continue;
+            for (int i = 0; i < s->world.solid_count; i++) {
+                const Convex *c = &s->world.solids[i];
+                if (!solid_near(c, f.x, f.z, r, f.y - r, f.y + s->player.eye_h + r)) continue;
                 Vector3 n;
-                float gap;
-                capsule_tri(f, s->player.eye_h, r, t, &n, &gap, NULL);
+                float gap = capsule_convex(f, s->player.eye_h, r, c, &n);
                 if (n.y <= COLL_GROUND || gap >= 0.0f) continue;
                 f.y -= gap / n.y;
                 if (gn) *gn = n;
