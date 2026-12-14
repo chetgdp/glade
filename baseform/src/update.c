@@ -157,21 +157,21 @@ static void on_land(Scene *s) {
   s->air.wall_fatigue = 0.0f;               // doc: fatigue resets on landing
   s->air.last_crouch_tick = -100000;
   s->air.air_control_t = 0.0f;
+  s->air.wall_hold_t = 0.0f;
 }
 
-static void start_slide(Scene *s, enum SlideFrom from) {
-  const MoveParams *p = &s->params;
-  s->slide.t = 0.0f;
-  switch (from) {
-    case SLIDE_FROM_DASH:   s->slide.delay = p->slide_delay_dash; break;
-    case SLIDE_FROM_LAND:   s->slide.delay = p->slide_delay_land; break;
-    case SLIDE_FROM_MANTLE: s->slide.delay = p->slide_delay_mantle; break;
-    default:                s->slide.delay = p->slide_delay_walk; break;
+// Raises horizontal speed to slide_speed along the current motion, or along dir from a standstill.
+static void start_slide(Scene *s, Vector3 dir) {
+  Player *pl = &s->player;
+  float h = hspeed(pl->vel);
+  float v = s->params.slide_speed;
+  if (h > 1e-3f) {
+    if (h < v) { pl->vel.x *= v / h; pl->vel.z *= v / h; }
+  } else {
+    pl->vel.x = dir.x * v;
+    pl->vel.z = dir.z * v;
   }
-  // Late penalty is documented only for grounded dash and dash jump; other sources use the dash value [chosen].
-  s->slide.late_friction = (from == SLIDE_FROM_LAND && (s->air.from_dash_jump || s->air.dash_land_t > 0.0f))
-                         ? p->slide_late_friction_dashjump : p->slide_late_friction_dash;
-  s->air.dash_land_t = 0.0f;
+  s->slide.t = 0.0f;
   s->move.sliding = 1;
   s->move.crouching = 0;
 }
@@ -236,6 +236,7 @@ static int wall_jump(Scene *s, Vector3 wish) {
   pl->vel = (Vector3){ pl->vel.x + h.x * speed, up, pl->vel.z + h.z * speed };
   s->air.wall_jumps++;
   s->air.wall_fatigue = p->wall_fatigue_time;
+  s->air.wall_hold_t = 0.0f;
   s->dash.active = 0;
   return 1;
 }
@@ -264,7 +265,7 @@ static void mantle_tick(Scene *s, enum KEYBINDS down) {
   s->air.from_dash_jump = 0;
   if (down & BIND_CROUCH) {                                // Mantle Glide
     pl->vel = Vector3Scale(mt->dir, fmaxf(p->mantle_glide_speed, hspeed(pl->vel)));
-    start_slide(s, SLIDE_FROM_MANTLE);
+    start_slide(s, mt->dir);
   }
 }
 
@@ -333,7 +334,7 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
       s->dash.active = 0;
       pl->vel.x = s->dash.dir.x * p->ground_dash_speed;
       pl->vel.z = s->dash.dir.z * p->ground_dash_speed;
-      start_slide(s, SLIDE_FROM_DASH);
+      start_slide(s, s->dash.dir);
     }
     if (s->dash.active) {
       pl->vel.x = s->dash.dir.x * p->ground_dash_speed;
@@ -362,32 +363,40 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
       jumped = 1;
       jump_press = 0;
       s->air.from_dash_jump = 0;
+      if (m->sliding) {
+        float h = sqrtf(pl->vel.x * pl->vel.x + pl->vel.z * pl->vel.z);
+        float t = fmaxf(p->slide_jump_hspeed, m->slide_chain ? h + p->slide_chain_gain : h);
+        if (h > 0.0f && t > h) { float k = t / h; pl->vel.x *= k; pl->vel.z *= k; }
+        m->slide_chain = 1; m->slide_chain_t = 0.0f;
+      }
       if (crouch_down && m->crouching) m->crouch_stored = 1;
       m->sliding = 0;
     } else {
-      // Ramp contact normal; a crouch on a walkable slope starts a slide at any speed above 0 (Deadlock rule per user).
       Vector3 gn = { 0.0f, 1.0f, 0.0f };
       int on_slope = ground_probe(s, &gn) && gn.y < 0.999f;
       if (crouch_down) {
-        if (!m->sliding && !m->crouch_stored && !s->dash.active && ((on_slope && hspeed(pl->vel) > 0.0f) || hspeed(pl->vel) > p->slide_min_speed))
-          start_slide(s, s->air.dash_land_t > 0.0f ? SLIDE_FROM_LAND : SLIDE_FROM_WALK);
+        if (!m->sliding && !m->crouch_stored && !s->dash.active) start_slide(s, has_wish ? wish : fwd);
         if (!m->sliding) m->crouching = 1;
       } else {
         m->sliding = m->crouching = m->crouch_stored = 0;
       }
+      if (!m->sliding && m->slide_chain && (m->slide_chain_t += dt) > p->slide_chain_window) m->slide_chain = 0;
       if (!s->dash.active) {
         if (m->sliding) {
           s->slide.t += dt;
-          int downhill = on_slope && pl->vel.x * gn.x + pl->vel.z * gn.z > 0.0f;
-          float mu = (downhill || s->slide.t < s->slide.delay) ? p->slide_friction : s->slide.late_friction;
-          source_friction(&pl->vel, mu * p->sv_friction, p->sv_stopspeed, dt);
           // Gravity along the slope: its horizontal part is g * n.y * n_h, pointing downhill.
           if (on_slope) {
             float k = p->gravity * gn.y * dt;
             pl->vel.x += gn.x * k;
             pl->vel.z += gn.z * k;
           }
-          if (!on_slope && hspeed(pl->vel) < p->crouch_speed) { m->sliding = 0; m->crouching = 1; }
+          // A/D bends the slide path; the slide itself never gains speed (user rule: gain only in the air).
+          if (has_wish) {
+            float h0 = sqrtf(pl->vel.x * pl->vel.x + pl->vel.z * pl->vel.z);
+            source_air_accelerate(&pl->vel, wish, p->move_speed + p->sprint_speed, p->sv_airaccelerate, p->air_speed_cap, dt);
+            float h1 = sqrtf(pl->vel.x * pl->vel.x + pl->vel.z * pl->vel.z);
+            if (h1 > 0.0f) { pl->vel.x *= h0 / h1; pl->vel.z *= h0 / h1; }
+          }
         } else {
           float wishspeed = has_wish ? (m->crouching ? p->crouch_speed : p->move_speed + p->sprint_speed) : 0.0f;
           // Uphill walk keeps full speed up to 35 deg, then falls linearly to 0 at the 45.6 deg walkable limit (n.y 0.7).
@@ -438,6 +447,17 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
     } else {
       vy_avg = pl->vel.y;
     }
+    // Wall hold: falling while pushing into a wall pins the height for wall_hold_beats, then caps the fall speed.
+    if (!air_dashing && has_wish && pl->vel.y <= 0.0f) {
+      Vector3 n = { 0, 0, 0 };
+      float nl = 0.0f;
+      if (wall_probe(s, p->wall_reach, &n) <= p->wall_reach) nl = sqrtf(n.x * n.x + n.z * n.z);
+      if (nl > 1e-4f && wish.x * n.x + wish.z * n.z < 0.0f) {
+        s->air.wall_hold_t += dt;
+        pl->vel.y = s->air.wall_hold_t <= p->wall_hold_beats * p->beat ? 0.0f : fmaxf(pl->vel.y, -p->wall_slip_speed);
+        vy_avg = pl->vel.y;
+      }
+    }
     if (!s->dash.active) {
       float accel = p->sv_airaccelerate * (s->air.air_control_t > 0.0f ? p->dash_jump_air_control : 1.0f);
       source_air_accelerate(&pl->vel, wish, has_wish ? p->move_speed + p->sprint_speed : 0.0f, accel, p->air_speed_cap, dt);
@@ -459,12 +479,9 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
     pl->vel.y = 0.0f;
     on_land(s);
     if (s->dash.active && !s->dash.ground) s->dash.active = 0;
-    // Slide storage: Ctrl held in the air slides on landing when fast enough.
-    if (crouch_down && !m->crouch_stored && hspeed(pl->vel) > p->slide_min_speed) start_slide(s, SLIDE_FROM_LAND);
-    s->air.dash_land_t = s->air.from_dash_jump && !m->sliding ? 0.25f : 0.0f;  // [chosen] 0.25 s Ctrl grace after landing
+    if (crouch_down && !m->crouch_stored) start_slide(s, has_wish ? wish : fwd);
     s->air.from_dash_jump = 0;
   }
-  if (m->grounded && s->air.dash_land_t > 0.0f) s->air.dash_land_t -= dt;
 
   // Jump pad: standing on it launches along the pad's arrow.
   int pad = pad_under(s);

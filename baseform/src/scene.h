@@ -103,14 +103,10 @@ typedef struct MoveParams {
     float dash_jump_air_control; // [doc] +30% air control (Valve 03-06-2026)
     float dash_jump_air_control_time; // [doc] 0.25 s
     // slide
-    float slide_min_speed;       // [doc] 350 u/s = 8.9 m/s on flat ground (wiki Sliding)
-    float slide_friction;        // [doc] 0.1875 (wiki Sliding); used as a multiplier on sv_friction [chosen form]
-    float slide_late_friction_dash;     // [doc] ~3.1875 late penalty from grounded dash (wiki Sliding, Altimor)
-    float slide_late_friction_dashjump; // [doc] ~0.6875 late penalty after a dash jump
-    float slide_delay_dash;      // [doc] 1.00 s before the late penalty, from grounded dash
-    float slide_delay_land;      // [doc] 0.75 s from landing
-    float slide_delay_mantle;    // [doc] 0.75 s from mantling
-    float slide_delay_walk;      // [doc] 0.60 s from walk/run
+    float slide_speed;           // [chosen] 300 u/s floor at slide start; the slide has no friction (ULTRAKILL rule per user)
+    float slide_jump_hspeed;     // [chosen] 550 u/s floor on jumping out of a slide (mini dash jump per user)
+    float slide_chain_gain;      // [user] +50 u/s per chained slide jump
+    float slide_chain_window;    // [user] half beat (0.234375 s) on the ground to start the next slide, so Ctrl need not land on the exact tick
     float stand_eye_h;           // 1.7 m, the spawn eye height
     float crouch_eye_h;          // [chosen] 1.1 m
     float eye_h_rate;            // [chosen] 6 m/s crouch transition
@@ -123,6 +119,8 @@ typedef struct MoveParams {
     float wall_jump_cost;        // [doc] 0 for the first per airtime, 0.5 after (wiki Wall Jumping)
     float wall_fatigue_time;     // [doc] 1.25 s
     float wall_fatigue_min;      // [chosen] vertical scale at full fatigue
+    float wall_hold_beats;       // [chosen] beats a wall hold keeps the player at a fixed height
+    float wall_slip_speed;       // [chosen] m/s fall speed cap once the hold ends
     float wall_launch_speed;     // [chosen] vertical speed; horizontal = input (into-wall part removed) * this, so away input is 45 deg up
     // mantle
     float mantle_max_h;          // [doc] 160 u ledge height (wiki Mantling, EMantle128 bucket)
@@ -135,13 +133,14 @@ typedef struct MoveParams {
 } MoveParams;
 
 enum MoveMode { MODE_WALK, MODE_MANTLE };
-enum SlideFrom { SLIDE_FROM_WALK, SLIDE_FROM_LAND, SLIDE_FROM_DASH, SLIDE_FROM_MANTLE };
 
 typedef struct MoveState {
     enum MoveMode mode;
     int grounded;
     int crouching;
     int sliding;
+    int slide_chain;        // last jump left a slide; ends after slide_chain_window on the ground without sliding
+    float slide_chain_t;
     int crouch_stored;      // Ctrl held before going airborne or dashing: no slide until released (wiki Crouch Storage)
     float stamina;          // bars
     int tick;               // 64 Hz movement tick counter
@@ -164,13 +163,11 @@ typedef struct Air {
     int last_crouch_tick;   // first tap of a down dash
     int from_dash_jump;     // this airtime started with a dash jump
     float air_control_t;    // seconds left of dash-jump air control
-    float dash_land_t;      // seconds left after a dash-jump landing in which Ctrl still gives the dash-jump slide
+    float wall_hold_t;      // seconds spent holding a wall since the last landing or wall jump
 } Air;
 
 typedef struct Slide {
     float t;
-    float delay;            // seconds before the late friction penalty
-    float late_friction;
 } Slide;
 
 enum KnifeState { KNIFE_READY, KNIFE_FLYING, KNIFE_STUCK, KNIFE_RETURNING, KNIFE_AWAY };
