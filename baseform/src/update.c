@@ -721,7 +721,7 @@ static void knife_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed) {
       k->state = KNIFE_STUCK;
       // Counted from the hit, which is beat 1: wall back on 4, body on 3, crit on 2.
       k->crit = (unsigned char)(fe < fw && crit);
-      if (e && fe < fw) enemy_damage(e, crit ? KNIFE_DMG_THROW_CRIT : KNIFE_DMG_THROW, 0);   // a throw crit is a flat 100
+      if (e && fe < fw) enemy_damage(e, KNIFE_DMG_THROW, crit);
       k->back = k->t + (fe < fw ? (crit ? 1.0f : 2.0f) : 3.0f) * p->beat;
     } else {
       k->pos = to;
