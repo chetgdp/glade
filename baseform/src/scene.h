@@ -189,6 +189,7 @@ typedef struct Knife {
 #define KNIFE_DMG_SWIPE 20       // [chosen] a crit doubles every hit
 #define KNIFE_DMG_STAB 40        // [chosen]
 #define KNIFE_DMG_THROW 25       // [chosen]
+#define KNIFE_DMG_THROW_CRIT 100 // [chosen] a thrown knife that crits does this much, not the doubled 25
 
 // Follower enemy, toggled on with Q: red box body with a pyramid crit zone on top. It walks toward
 // the player along the ground and disappears when its HP reaches 0.
