@@ -144,6 +144,10 @@ static const VerticalSpec DEFAULT_VERTICAL = {
     .lane_light = 8.0f,         // [derived] a third of a lamp head: it only has to mark the gap edge
     .light_warm = { 248, 230, 150, 255 },      // [chosen] the lamp heads' warm glow
     .light_lane = { 214, 176, 74, 255 },       // [chosen] the palette's ochre, so the roof edges read apart from the court
+    // Night fade, driven by the sun elevation: 0.05 is 18:18 at dusk and 06:42 at dawn, -0.20 is
+    // 19:16 and 05:44, so the fade takes about an hour of sky time (a minute of play) each way.
+    .lamp_el_on = 0.05f,        // [chosen] just before sunset (18:30), when the sky starts to warm
+    .lamp_el_full = -0.20f,     // [chosen] past the stars' own fade band (-0.12 to -0.35): full by deep dusk
 };
 #define DEFAULT_SCENE_PRESET 1   // [chosen] index of the movement course, scene 2
 

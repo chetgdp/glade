@@ -105,6 +105,20 @@ void sky_frame(Scene *s, float dt, int dir) {
     for (int i = 0; i < 3; i++) y->block.key[i] *= DEFAULT_SUN_BRIGHT[y->sun_step];
 }
 
+// The vertical arena's lights follow the cycle: off while the sun is above lamp_el_on, fully on
+// below lamp_el_full, and a smoothstep between, so dusk fades them in and dawn fades them out. Every
+// other scene keeps the L toggle alone. L in the arena overrides: forced on, forced off, then back
+// to the cycle.
+float lights_level(const Scene *s) {
+  if (s->spec.layout != SCENE_VERTICAL) return s->light.lights ? 1.0f : 0.0f;
+  if (s->light.lamp_override == 1) return 1.0f;
+  if (s->light.lamp_override == 2) return 0.0f;
+  const VerticalSpec *v = &DEFAULT_VERTICAL;
+  return 1.0f - sst(v->lamp_el_full, v->lamp_el_on, s->sky.el);
+}
+
+int lights_on(const Scene *s) { return lights_level(s) > 0.0f; }
+
 // common.fs reads the block by std140 offsets; the C mirror has to land on the same bytes.
 _Static_assert(sizeof(SkyBlock) == 272, "SkyBlock must match the std140 Sky block in common.fs");
 _Static_assert(offsetof(SkyBlock, sun_disc) == 112 && offsetof(SkyBlock, star_col) == 256,

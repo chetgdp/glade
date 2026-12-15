@@ -241,8 +241,8 @@ void vgi_draw_depth(Scene *s) {
 // the corner index its first vertex has in the corner map.
 void vgi_draw_world(Scene *s) {
   struct Lit *l;
-  if (reflections_on(s)) l = s->light.lights ? &s->gpu.lit_vgi_refl_night : &s->gpu.lit_vgi_refl;
-  else l = s->light.lights ? &s->gpu.lit_vgi_night : &s->gpu.lit_vgi;
+  if (reflections_on(s)) l = lights_on(s) ? &s->gpu.lit_vgi_refl_night : &s->gpu.lit_vgi_refl;
+  else l = lights_on(s) ? &s->gpu.lit_vgi_night : &s->gpu.lit_vgi;
   Shader sh = l->sh;
   for (int i = 0; i < s->world.model_count; i++) {
     int base = i * MESH_CHUNK_TRIS * 3;

@@ -92,6 +92,8 @@ int reflections_on(const Scene *s);    // 1 while the M toggle can actually draw
 void blue_noise_build(unsigned char *out8, unsigned char *out_rgba);  // legacy byte map + two packed 16-bit rank maps
 
 // main.c
+float lights_level(const Scene *s);  // 0..1: the arena's night fade (with its L override), else the L toggle
+int lights_on(const Scene *s);       // the light-grid programs draw this frame
 void load_scene_preset(Scene *s, int preset);  // generate, build, upload, mesh, respawn
 
 // perf.c

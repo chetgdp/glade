@@ -151,7 +151,12 @@ static void frame(void) {
   if (IsKeyPressed(KEY_V)) { s->light.vgi = !s->light.vgi; vgi_reset(s); reset = 1; }
   // Work list item 3: the light grid (lamps and windows). The sky and the key light belong to the
   // day-night cycle in both sets, and the lamps never reach the per-vertex sweep, so it keeps going.
-  if (IsKeyPressed(KEY_L)) { s->light.lights = !s->light.lights; reset = 1; }
+  if (IsKeyPressed(KEY_L)) {
+    // The arena: cycle auto (the day-night fade), forced on, forced off.
+    if (s->spec.layout == SCENE_VERTICAL) s->light.lamp_override = (s->light.lamp_override + 1) % 3;
+    else s->light.lights = !s->light.lights;
+    reset = 1;
+  }
   // Day-night cycle: J pauses it, , and . scrub back and forward while held. A scrub moves the key
   // light faster than the temporal histories can follow, so they restart on every scrubbed frame;
   // the per-vertex sweep blends toward the new key on its own (vgi_frame).
@@ -265,7 +270,7 @@ static void frame(void) {
   set_pill(&s->gpu.lit_vgi, pill_a, pill_b, pill_col);
   set_pill(&s->gpu.lit_face, pill_a, pill_b, pill_col);
   set_pill(&s->gpu.lit_path_face, pill_a, pill_b, pill_col);
-  if (s->light.lights) {
+  if (lights_on(s)) {
     for (int p = 0; p < 4; p++) {
       SetShaderValue(s->gpu.lit_night[p].sh, s->gpu.lit_night[p].view_loc, vp, SHADER_UNIFORM_VEC3);
       SetShaderValue(s->gpu.lit_path_night[p].sh, s->gpu.lit_path_night[p].view_loc, vp, SHADER_UNIFORM_VEC3);
@@ -308,7 +313,7 @@ static void frame(void) {
   // pass even when the bounce itself has nothing to trace (bounce off, brute force). A per-vertex
   // sweep owns the screen and draws no aux plane, so the reservoir modes fall back to the grid
   // while V is on; the HUD's star marks that.
-  int ris_want = s->light.lights && s->light.light_sampling > 0 && !s->light.vgi && s->gpu.ris.ready &&
+  int ris_want = lights_on(s) && s->light.light_sampling > 0 && !s->light.vgi && s->gpu.ris.ready &&
                  s->trace.mode != TRACE_BRUTE;   // brute force has no room for one light, let alone 473
   s->gpu.ris.ran = 0;
   // Work list item 1 replaces the per-pixel bounce outright: no half target, no filter, one slice
@@ -361,7 +366,7 @@ static void frame(void) {
   // Work list item 3: only the pass that reaches the screen reads the light grid, and the bounce
   // filters borrow the same two texture units for their own planes, so it is bound here, after
   // them, and nowhere else.
-  if (s->light.lights) light_bind(s);
+  if (lights_on(s)) light_bind(s);
   // Work list item 5: one jittered frame into its own target, resolved into the history; work list
   // item 12 adds mode 2 (same frame, better resolve) and mode 3 (a 4x MSAA frame, no jitter, only
   // the shading accumulated). A resolve that failed to compile falls back to mode 1 rather than

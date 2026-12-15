@@ -316,6 +316,7 @@ typedef struct Lighting {
     // per cell, and the shading pass samples each with a shadow ray. The sky and the key light come
     // from the day-night cycle in both sets, so the toggle only switches the lamps and windows.
     int lights;             // 1 = light grid (lamps and windows); the L key flips it
+    int lamp_override;      // the vertical arena: 0 follow the day-night cycle, 1 forced on, 2 forced off (L cycles)
     float light_gain;       // [chosen] linear multiplier on the grid's irradiance
     float light_emit;       // [chosen] an emissive face's albedo times this is its emitted radiance
     float light_cell;       // [chosen] light grid cell size, m
@@ -476,6 +477,9 @@ typedef struct VerticalSpec {
     float lane_from_gap;    // m, roof-lane lights sit this far back from the gap edge they mark
     float pillar_light, bridge_light, lane_light;   // emitted radiance * block area, as lamp_intensity
     Color light_warm, light_lane;
+    // Night fade: the lights follow the sun's elevation (Sky.el) on their own.
+    float lamp_el_on;       // sun elevation where the lights start to come on at dusk (and are fully off after dawn)
+    float lamp_el_full;     // sun elevation where they are fully on; the fade is a smoothstep between the two
 } VerticalSpec;
 
 // Brute force tests every triangle per ray; above this count one frame could stall the GPU

@@ -62,6 +62,14 @@ static const char taa_msaa_fs[] = {
 , 0 };
 
 // Profiler readout, crosshair and stamina bars. Blue while the dash-jump window is open; red after a missed dash-jump.
+// The HUD's lamp state: on or off, and in the arena also whether it follows the cycle.
+static const char *lamps_label(const Scene *s) {
+  if (s->spec.layout != SCENE_VERTICAL) return s->light.lights ? "on" : "off";
+  if (s->light.lamp_override == 1) return "on (forced)";
+  if (s->light.lamp_override == 2) return "off (forced)";
+  return lights_level(s) > 0.0f ? "auto on" : "auto off";
+}
+
 void draw_hud(const Scene *s) {
   int w = s->input.width, h = s->input.height;
   perf_draw(&s->perf);
@@ -93,7 +101,7 @@ void draw_hud(const Scene *s) {
   DrawText(TextFormat("[K] shadow 1/%d  [P] path %s%d  [V] vgi %s %dk  [L] lamps %s %dl/%dw  [Y] %s%s",
                       s->light.bounce_shadow_stride, s->light.path_trace ? "on" : "off",
                       s->light.path_max_bounces, s->light.vgi ? "on" : "off", s->gpu.vgi.slots / 1000,
-                      s->light.lights ? "on" : "off", s->gpu.light_grid.lamps, s->gpu.light_grid.windows,
+                      lamps_label(s), s->gpu.light_grid.lamps, s->gpu.light_grid.windows,
                       samp_name[s->light.light_sampling],
                       (s->light.light_sampling > 0 && !s->gpu.ris.ran) ? "*" : ""),
            10, 238, 20, tc);
@@ -767,12 +775,12 @@ static struct Lit *lit_prog(Scene *s, enum LitPass pass) {
   // Work list item 9: the reservoir chain not only changed the shading maths but was the only
   // pass in the frame to run it, so the screen program is the RIS variant whenever it did.
   if (pass == LIT_COMPOSITE && s->gpu.ris.ran) return &s->gpu.lit_ris;
-  if (s->light.lights) return s->light.path_trace ? &s->gpu.lit_path_night[pass] : &s->gpu.lit_night[pass];
+  if (lights_on(s)) return s->light.path_trace ? &s->gpu.lit_path_night[pass] : &s->gpu.lit_night[pass];
   return s->light.path_trace ? &s->gpu.lit_path[pass] : &s->gpu.lit[pass];
 }
 
 static struct Lit *lit_face_prog(Scene *s) {
-  if (s->light.lights) return s->light.path_trace ? &s->gpu.lit_path_face_night : &s->gpu.lit_face_night;
+  if (lights_on(s)) return s->light.path_trace ? &s->gpu.lit_path_face_night : &s->gpu.lit_face_night;
   return s->light.path_trace ? &s->gpu.lit_path_face : &s->gpu.lit_face;
 }
 
@@ -786,9 +794,9 @@ int reflections_on(const Scene *s) { return s->light.reflections && s->gpu.refl_
 static struct Lit *refl_prog(Scene *s, enum LitPass pass) {
   if (pass == LIT_COMPOSITE) {
     if (s->gpu.ris.ran) return &s->gpu.lit_refl_ris;
-    return s->light.lights ? &s->gpu.lit_refl_night : &s->gpu.lit_refl;
+    return lights_on(s) ? &s->gpu.lit_refl_night : &s->gpu.lit_refl;
   }
-  return s->light.lights ? &s->gpu.lit_inline_refl_night : &s->gpu.lit_inline_refl;
+  return lights_on(s) ? &s->gpu.lit_inline_refl_night : &s->gpu.lit_inline_refl;
 }
 
 
@@ -941,9 +949,13 @@ static void init_lit_program(Scene *s, struct Lit *l, const char *vs, const char
   SetShaderValue(sh, GetShaderLocation(sh, "u_nodes"), &nu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, GetShaderLocation(sh, "u_tris"), &tu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, GetShaderLocation(sh, "u_sky_gain"), &s->light.sky_gain, SHADER_UNIFORM_FLOAT);
-  float light_gain = s->light.light_gain;
+  // The arena's night fade scales both the lights' irradiance and the glow of their blocks; it is 1
+  // in every other scene and whenever the lights are forced on.
+  float fade = lights_level(s);
+  float light_gain = s->light.light_gain * fade;
+  float light_emit = s->light.light_emit * fade;
   SetShaderValue(sh, GetShaderLocation(sh, "u_light_gain"), &light_gain, SHADER_UNIFORM_FLOAT);
-  SetShaderValue(sh, GetShaderLocation(sh, "u_light_emit"), &s->light.light_emit, SHADER_UNIFORM_FLOAT);
+  SetShaderValue(sh, GetShaderLocation(sh, "u_light_emit"), &light_emit, SHADER_UNIFORM_FLOAT);
   SetShaderValue(sh, GetShaderLocation(sh, "u_exposure"), &s->light.exposure, SHADER_UNIFORM_FLOAT);
   SetShaderValue(sh, GetShaderLocation(sh, "u_blue"), &bu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, GetShaderLocation(sh, "u_blue2"), &ou, SHADER_UNIFORM_SAMPLER2D);
@@ -1177,7 +1189,7 @@ void bind_trace_data(Scene *s) {
   float full[2] = { (float)GetRenderWidth(), (float)GetRenderHeight() };
   // Only the set the L toggle selects draws this frame; the other set holds its own copies of every
   // per-frame value, and a toggle flips this before the first frame that uses the new set.
-  if (s->light.lights) {
+  if (lights_on(s)) {
     for (int p = 0; p < 4; p++) {
       bind_lit(s, &s->gpu.lit_night[p], mode, full);
       bind_lit(s, &s->gpu.lit_path_night[p], mode, full);
