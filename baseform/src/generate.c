@@ -1,5 +1,6 @@
 // generate.c
-// Procedural low-poly town: render triangles plus one AABB collider per solid.
+// Procedural low-poly town, the movement course and the jade agora: render triangles, one convex
+// solid per shape, and AABB ledges for the mantle.
 #include "game.h"
 #include "coremath/cm_math.h"
 #include <stdint.h>
@@ -334,22 +335,48 @@ static void cone(int n, Vector3 base, float r, float h, Color col) {
   if (solid) { hull_loop(&hv, cap, n); hull_emit(&hv); }
 }
 
+// Scene 6's ground reads its plan: paved streets, a gravel court, rammed earth everywhere else
+// (the field included), darker outside the rampart. Cell centres decide; the cells are 16 m.
+// The cong court's centre x: east of the stem, past the stoa and an 8 m lane. Its z is fixed.
+#define AGORA_COURT_Z (-48.0f)
+static float agora_court_x(void) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  return 0.5f * a->street_w + 4.0f + a->stoa_w + 8.0f + a->court_half + a->wall_t;
+}
+
+static Color agora_ground(float x, float z, int odd) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float sw = 0.5f * a->street_w, cz = a->stem_n - sw;
+  int stem = fabsf(x) < sw && z > a->stem_n && z < a->stem_s + 8.0f;
+  int cross = fabsf(z - cz) < sw && fabsf(x) < a->cross_half;
+  int court = fabsf(x - agora_court_x()) < a->court_half && fabsf(z - AGORA_COURT_Z) < a->court_half;
+  int outside = fabsf(x) > a->rampart_x || z > a->rampart_s || z < a->rampart_n;
+  if (stem || cross) return odd ? (Color){ 214, 208, 188, 255 } : (Color){ 190, 184, 166, 255 };
+  if (court) return odd ? (Color){ 176, 180, 164, 255 } : (Color){ 164, 170, 154, 255 };
+  if (outside) return odd ? (Color){ 140, 124, 96, 255 } : (Color){ 132, 118, 92, 255 };
+  return odd ? (Color){ 184, 164, 126, 255 } : (Color){ 174, 156, 120, 255 };
+}
+
 // Ground grid: the only ground, emitted before every other face.
 static void ground(const SceneSpec *sp) {
   float pitch = sp->block_size + sp->street_width;
   float ex = 0.5f * (float)sp->blocks_x * pitch + 40.0f;
   float ez = 0.5f * (float)sp->blocks_z * pitch + 40.0f;
   float cell = sp->ground_cell;
-  int i0 = (int)floorf(-ex / cell), i1 = (int)ceilf(ex / cell);
+  // The agora's stem street is centred on x = 0, so its cells shift half a cell in x to put the
+  // street's kerbs on cell edges; its cross street already sits on z cell edges.
+  float ox = sp->layout == SCENE_AGORA ? 0.5f * cell : 0.0f;
+  int i0 = (int)floorf((-ex - ox) / cell), i1 = (int)ceilf((ex - ox) / cell);
   int k0 = (int)floorf(-ez / cell), k1 = (int)ceilf(ez / cell);
   // Work list item 8: the street is wet, so every ground cell is a weak mirror. It is the largest
   // reflective surface in frame, which is what makes the toggle read at the spawn view.
   refl_faces(gen.light->refl_ground);
   for (int i = i0; i < i1; i++) {
     for (int k = k0; k < k1; k++) {
-      float x0 = (float)i * cell, x1 = x0 + cell;
+      float x0 = (float)i * cell + ox, x1 = x0 + cell;
       float z0 = (float)k * cell, z1 = z0 + cell;
       Color base = ((i + k) & 1) ? STONE : (Color){ 182, 176, 160, 255 };
+      if (sp->layout == SCENE_AGORA) base = agora_ground(0.5f * (x0 + x1), 0.5f * (z0 + z1), (i + k) & 1);
       quad((Vector3){ x0, 0, z0 }, (Vector3){ x0, 0, z1 }, (Vector3){ x1, 0, z0 }, (Vector3){ x1, 0, z1 }, jit(base, 10));
     }
   }
@@ -358,7 +385,7 @@ static void ground(const SceneSpec *sp) {
   // plane the render cells draw without carrying a solid per cell.
   Hull h;
   hull_reset(&h);
-  hull_box(&h, (Vector3){ (float)(i0 + i1) * 0.5f * cell, -0.5f, (float)(k0 + k1) * 0.5f * cell },
+  hull_box(&h, (Vector3){ (float)(i0 + i1) * 0.5f * cell + ox, -0.5f, (float)(k0 + k1) * 0.5f * cell },
            (Vector3){ (float)(i1 - i0) * cell, 1.0f, (float)(k1 - k0) * cell });
   hull_emit(&h);
 }
@@ -794,6 +821,655 @@ static void movement_course(void) {
   }
 }
 
+// ---- Scene 6: the jade agora ----
+// A movement sandbox in Liangzhu cong and bi geometry. Plan axes: +x east, -z north; the spawn at
+// the origin looks north up the stem street, which ends in a T on the cross street in front of the
+// terrace. Every shape is a convex solid (or a set of them): a round bore or ring is cut into
+// wedges, and each wedge is one hull, so the capsule test meets the same faces the tracer draws.
+// Dimensions come from DEFAULT_AGORA; the notes behind them are in the synthesis on the box.
+//
+// Plan (x east, z south; metres):
+//   stem street      x -8..8, z 112..-112: south gate, spawn at its midpoint, stoa roof lanes either side
+//   cross street     z -112..-128, x -160..160: the stem ends on it (a T); bi gates at x +-136
+//   terrace          x -48..48, z -160..-224: three 3.2 m tiers, 亞 ramps, 回 altar, three tall cong
+//   cong court       x 28..94, z -15..-81: the great cong, the bi ring, tall cong (the ricochet core)
+//   field            west of the stem: open earth, the diagonal dam, bi stacks, a stoa on its edge
+//   Sanxingdui       south-east, on the 45 degree grid; courtyard (north-east), forum (north-west)
+//   rampart          x +-206, z 154, with water-gate passes; hills to the north
+
+static const Color JADE_PALE = { 214, 222, 196, 255 };
+static const Color JADE = { 176, 200, 168, 255 };
+static const Color JADE_DEEP = { 112, 148, 120, 255 };
+static const Color EARTH = { 186, 160, 120, 255 };     // rammed earth
+static const Color EARTH_RED = { 158, 78, 54, 255 };   // Yaoshan's red-earth core
+static const Color GRAVEL = { 168, 166, 156, 255 };
+static const Color BRONZE = { 176, 130, 72, 255 };     // fresh-cast bronze
+static const Color PATINA = { 92, 128, 106, 255 };     // buried bronze
+static const Color BORE = { 36, 40, 36, 255 };
+
+enum { DRAW_SIDES = 1, DRAW_BOTTOM = 2, DRAW_TOP = 4, DRAW_ALL = 7 };
+
+// One closed convex solid, built face by face. Each face loop is turned to face away from the
+// solid's centre (Newell normal, so a near-collinear first corner cannot flip it), drawn as one
+// flat fan with one face id, and becomes one plane of the hull.
+typedef struct Solid {
+  Hull h;
+  Vector3 c;
+  Color col;
+} Solid;
+
+static void solid_face(Solid *s, const Vector3 *in, int n, int draw) {
+  if (n < 3 || n > CONV_MAX_FACE_VERTS) { s->h.full = 1; return; }
+  Vector3 nr = { 0 }, ctr = { 0 };
+  for (int i = 0; i < n; i++) {
+    Vector3 a = in[i], b = in[(i + 1) % n];
+    nr.x += (a.y - b.y) * (a.z + b.z);
+    nr.y += (a.z - b.z) * (a.x + b.x);
+    nr.z += (a.x - b.x) * (a.y + b.y);
+    ctr = Vector3Add(ctr, a);
+  }
+  ctr = Vector3Scale(ctr, 1.0f / (float)n);
+  int flip = Vector3DotProduct(nr, Vector3Subtract(ctr, s->c)) < 0.0f;
+  Vector3 v[CONV_MAX_FACE_VERTS];
+  for (int i = 0; i < n; i++) v[i] = in[flip ? n - 1 - i : i];
+  if (draw) {
+    int f = gen.faces++;
+    for (int i = 1; i + 1 < n; i++) tri_face(v[0], v[i], v[i + 1], s->col, f);
+  }
+  hull_loop(&s->h, v, n);
+}
+
+// Two n-gons joined by n side quads. Either both are the same polygon moved (a prism), or the top is
+// the bottom scaled about one point, or a rectangle scaled along its own axes, so every side is flat.
+static void loft(const Vector3 *bot, const Vector3 *top, int n, Color col, int draw) {
+  if (n < 3 || n > 8 || !fits(2 * n + 2 * (n - 2))) return;
+  Vector3 c = { 0 };
+  for (int i = 0; i < n; i++) c = Vector3Add(c, Vector3Add(bot[i], top[i]));
+  Solid s = { .c = Vector3Scale(c, 0.5f / (float)n), .col = col };
+  hull_reset(&s.h);
+  for (int i = 0; i < n; i++) {
+    int j = (i + 1) % n;
+    Vector3 q[4] = { bot[i], bot[j], top[j], top[i] };
+    solid_face(&s, q, 4, draw & DRAW_SIDES);
+  }
+  solid_face(&s, bot, n, draw & DRAW_BOTTOM);
+  solid_face(&s, top, n, draw & DRAW_TOP);
+  hull_emit(&s.h);
+}
+
+static void extrude(const Vector3 *base, int n, Vector3 d, Color col, int draw) {
+  Vector3 top[8];
+  for (int i = 0; i < n && i < 8; i++) top[i] = Vector3Add(base[i], d);
+  loft(base, top, n, col, draw);
+}
+
+// A face on the ground is never seen, so it is not drawn; it stays a plane of the hull.
+static int draw_from(float y0) { return y0 > 0.01f ? DRAW_ALL : (DRAW_SIDES | DRAW_TOP); }
+
+// Rectangle about (cx, cz) with half sizes hu along (ux, uz) and hv across it.
+static void rect_at(Vector3 *p, float cx, float cz, float hu, float hv, float ux, float uz, float y) {
+  float vx = -uz, vz = ux;
+  p[0] = (Vector3){ cx - ux * hu - vx * hv, y, cz - uz * hu - vz * hv };
+  p[1] = (Vector3){ cx + ux * hu - vx * hv, y, cz + uz * hu - vz * hv };
+  p[2] = (Vector3){ cx + ux * hu + vx * hv, y, cz + uz * hu + vz * hv };
+  p[3] = (Vector3){ cx - ux * hu + vx * hv, y, cz - uz * hu + vz * hv };
+}
+
+// Truncated pyramid (覆斗, the upturned grain measure) on an oriented rectangle: bottom half sizes
+// (bu, bv), top (tu, tv). Equal sizes make a plain block.
+static void frustum(float cx, float cz, float ux, float uz, float bu, float bv, float tu, float tv,
+                    float y0, float y1, Color col) {
+  Vector3 b[4], t[4];
+  rect_at(b, cx, cz, bu, bv, ux, uz, y0);
+  rect_at(t, cx, cz, tu, tv, ux, uz, y1);
+  loft(b, t, 4, col, draw_from(y0));
+}
+
+// Axis-aligned block from x0..x1, y0..y1, z0..z1; mantle marks it as a ledge for the climb.
+static void block(float x0, float x1, float y0, float y1, float z0, float z1, Color col, int mantle) {
+  frustum(0.5f * (x0 + x1), 0.5f * (z0 + z1), 1.0f, 0.0f, 0.5f * (x1 - x0), 0.5f * (z1 - z0),
+          0.5f * (x1 - x0), 0.5f * (z1 - z0), y0, y1, col);
+  if (mantle) add_collider(0.5f * (x0 + x1), 0.5f * (y0 + y1), 0.5f * (z0 + z1), x1 - x0, y1 - y0, z1 - z0, col);
+}
+
+// Ramp rising along (dx, dz) from y0 at the low edge to y0 + h at the high edge; (cx, cz) is the
+// centre of its footprint. One wedge, so the slope is one plane from edge to edge.
+static void ramp_dir(float cx, float cz, float y0, float dx, float dz, float w, float len, float h, Color col) {
+  if (!fits(8)) return;
+  float px = -dz, pz = dx, hw = 0.5f * w, hl = 0.5f * len;
+#define RP(u, v, y) (Vector3){ cx + px * (u) + dx * (v), (y), cz + pz * (u) + dz * (v) }
+  Vector3 l0 = RP(-hw, -hl, y0), l1 = RP(hw, -hl, y0);
+  Vector3 b0 = RP(-hw, hl, y0), b1 = RP(hw, hl, y0);
+  Vector3 t0 = RP(-hw, hl, y0 + h), t1 = RP(hw, hl, y0 + h);
+#undef RP
+  Solid s = { .c = { cx + dx * hl * 0.33f, y0 + h * 0.33f, cz + dz * hl * 0.33f }, .col = col };
+  hull_reset(&s.h);
+  Vector3 slope[4] = { l0, l1, t1, t0 }, back[4] = { b0, b1, t1, t0 }, bot[4] = { l0, l1, b1, b0 };
+  Vector3 s0[3] = { l0, b0, t0 }, s1[3] = { l1, b1, t1 };
+  solid_face(&s, slope, 4, 1);
+  solid_face(&s, back, 4, 1);
+  solid_face(&s, s0, 3, 1);
+  solid_face(&s, s1, 3, 1);
+  solid_face(&s, bot, 4, 0);
+  hull_emit(&s.h);
+}
+
+// Horizontal ring of seg wedges between radii ri and ro, y0..y1, over the angles a0..a1 (radians,
+// x = cos, z = sin). ri = 0 makes pie wedges, a full disc.
+static void ring_h(float cx, float cz, float ri, float ro, float y0, float y1, int seg, float a0, float a1, Color col) {
+  for (int i = 0; i < seg && !gen.full; i++) {
+    float t0 = a0 + (a1 - a0) * (float)i / (float)seg, t1 = a0 + (a1 - a0) * (float)(i + 1) / (float)seg;
+    float c0 = cr_cosf(t0), s0 = cr_sinf(t0), c1 = cr_cosf(t1), s1 = cr_sinf(t1);
+    Vector3 p[4];
+    int n = 0;
+    if (ri > 0.0f) {
+      p[n++] = (Vector3){ cx + ri * c0, y0, cz + ri * s0 };
+      p[n++] = (Vector3){ cx + ri * c1, y0, cz + ri * s1 };
+    } else {
+      p[n++] = (Vector3){ cx, y0, cz };
+    }
+    p[n++] = (Vector3){ cx + ro * c1, y0, cz + ro * s1 };
+    p[n++] = (Vector3){ cx + ro * c0, y0, cz + ro * s0 };
+    extrude(p, n, (Vector3){ 0, y1 - y0, 0 }, col, draw_from(y0));
+  }
+}
+
+// Standing bi: a vertical ring in the plane across the street, centre (cx, cy, cz), facing along
+// (nx, nz), thickness t. Wedges wholly under the ground are skipped; the rest sink into it.
+static void bi_standing(float cx, float cy, float cz, float nx, float nz, float ri, float ro, float t, int seg, Color col) {
+  float ux = -nz, uz = nx;
+  for (int i = 0; i < seg && !gen.full; i++) {
+    float t0 = TAU * (float)i / (float)seg, t1 = TAU * (float)(i + 1) / (float)seg;
+    float c0 = cr_cosf(t0), s0 = cr_sinf(t0), c1 = cr_cosf(t1), s1 = cr_sinf(t1);
+    if (cy + ro * fmaxf(s0, s1) <= 0.0f) continue;
+    Vector3 p[4] = {
+      { cx + ux * ri * c0 - nx * t * 0.5f, cy + ri * s0, cz + uz * ri * c0 - nz * t * 0.5f },
+      { cx + ux * ri * c1 - nx * t * 0.5f, cy + ri * s1, cz + uz * ri * c1 - nz * t * 0.5f },
+      { cx + ux * ro * c1 - nx * t * 0.5f, cy + ro * s1, cz + uz * ro * c1 - nz * t * 0.5f },
+      { cx + ux * ro * c0 - nx * t * 0.5f, cy + ro * s0, cz + uz * ro * c0 - nz * t * 0.5f },
+    };
+    extrude(p, 4, (Vector3){ nx * t, 0, nz * t }, col, DRAW_ALL);
+  }
+}
+
+// Render-only box: the caller emits one hull for a whole stack of these.
+static void band(float x, float z, float w, float y0, float y1, Color col) {
+  int keep = gen.collide;
+  gen.collide = 0;
+  box((Vector3){ x, 0.5f * (y0 + y1), z }, (Vector3){ w, y1 - y0, w }, col);
+  gen.collide = keep;
+}
+
+// Tall cong: sections stacked rings, each a band and a recessed groove, narrowing toward the
+// bottom; a round collar and its dark bore on top. One tapered hull for the body, plus a ledge.
+static void cong_tall(float x, float y, float z, float w, float h, int sections, float taper, Color col) {
+  if (!fits(sections * 24 + 64)) return;
+  float wb = w * taper, hs = h / (float)sections;
+  for (int k = 0; k < sections; k++) {
+    float ws = wb + (w - wb) * ((float)k + 0.5f) / (float)sections;
+    float y0 = y + (float)k * hs;
+    band(x, z, ws, y0, y0 + hs * 0.84f, jit(col, 6));
+    if (k + 1 < sections) band(x, z, ws * 0.93f, y0 + hs * 0.84f, y0 + hs, jit(JADE_DEEP, 6));
+  }
+  Vector3 b[4], t[4];
+  rect_at(b, x, z, 0.5f * wb, 0.5f * wb, 1.0f, 0.0f, y);
+  rect_at(t, x, z, 0.5f * w, 0.5f * w, 1.0f, 0.0f, y + h);
+  loft(b, t, 4, col, 0);
+  refl_faces(gen.light->refl_jade);
+  cylinder(8, (Vector3){ x, y + h, z }, 0.44f * w, 0.4f * hs, jit(JADE_PALE, 4));
+  refl_faces(0.0f);
+  int keep = gen.collide;
+  gen.collide = 0;
+  cylinder(8, (Vector3){ x, y + h + 0.4f * hs, z }, 0.145f * w, 0.02f, BORE);
+  gen.collide = keep;
+  // The ledge reaches the collar's top: a mantle from a face lands on the collar, inside its circle.
+  add_collider(x, y + 0.5f * (h + 0.4f * hs), z, w, h + 0.4f * hs, w, col);
+}
+
+// One quadrant wedge of the great cong's wall: between angles ta and tb of the bore, out to the
+// square's edge at half width hw. The first and last wedge follow the slot lines instead of rays.
+static void cong_wedge_poly(Vector3 *p, float r, float hw, float g, float ta, float tb, int first, int last,
+                            float sx, float sz, float cx, float cz, float y) {
+  float ca = cr_cosf(ta), sa = cr_sinf(ta), cb = cr_cosf(tb), sb = cr_sinf(tb);
+  float pa = hw / fmaxf(fabsf(ca), fabsf(sa)), pb = hw / fmaxf(fabsf(cb), fabsf(sb));
+  float q[4][2] = {
+    { r * ca, r * sa },
+    { first ? hw : pa * ca, first ? g : pa * sa },
+    { last ? g : pb * cb, last ? hw : pb * sb },
+    { r * cb, r * sb },
+  };
+  for (int i = 0; i < 4; i++) p[i] = (Vector3){ cx + sx * q[i][0], y, cz + sz * q[i][1] };
+}
+
+// The great cong, after the Cong King: a square body round inside, four registers with recessed
+// joints between them, a vertical groove cut through the middle of each face, and a round collar
+// standing proud of the top. The bore is the climbing chimney.
+static void cong_great(float cx, float cz) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float w = a->cong_w, h = w * a->cong_h_ratio, r = 0.5f * w * a->cong_bore_ratio, g = 0.5f * a->slot_w;
+  float hw = 0.5f * w, th0 = cr_atanf(g / sqrtf(r * r - g * g)), th1 = 0.5f * PI - th0;
+  float edge[5] = { th0, 0.5f * (th0 + 0.25f * PI), 0.25f * PI, 0.5f * (0.25f * PI + th1), th1 };
+  int regs = 4;
+  float rh = h / (float)regs, joint = 0.16f;
+  refl_faces(gen.light->refl_jade);
+  for (int q = 0; q < 4; q++) {
+    float sx = (q & 1) ? -1.0f : 1.0f, sz = (q & 2) ? -1.0f : 1.0f;
+    for (int k = 0; k < regs; k++) {
+      Color col = jit((k & 1) ? JADE : JADE_PALE, 5);
+      for (int j = 0; j < 4; j++) {
+        Vector3 p[4];
+        float y0 = (float)k * rh, y1 = y0 + rh - (k + 1 < regs ? joint : 0.0f);
+        cong_wedge_poly(p, r, hw, g, edge[j], edge[j + 1], j == 0, j == 3, sx, sz, cx, cz, y0);
+        extrude(p, 4, (Vector3){ 0, y1 - y0, 0 }, col, draw_from(y0));
+        if (k + 1 < regs) {
+          cong_wedge_poly(p, r, hw - 0.2f, g, edge[j], edge[j + 1], j == 0, j == 3, sx, sz, cx, cz, y1);
+          extrude(p, 4, (Vector3){ 0, joint, 0 }, jit(JADE_DEEP, 5), DRAW_SIDES);
+        }
+      }
+    }
+    // A ledge per corner block for the climb onto the top from outside.
+    add_collider(cx + sx * 0.5f * (hw + g), 0.5f * h, cz + sz * 0.5f * (hw + g), hw - g, h, hw - g, JADE);
+  }
+  ring_h(cx, cz, r, 0.98f * hw, h, h + 0.7f, 16, 0.0f, TAU, jit(JADE_PALE, 4));
+  refl_faces(0.0f);
+}
+
+// Square ding (方鼎) on a stone plinth, the fire in its mouth one of the scene's lights.
+static void ding_plinth(float x, float z) {
+  if (!fits(100)) return;
+  float ph = 1.2f;
+  block(x - 0.8f, x + 0.8f, 0.0f, ph, z - 0.8f, z + 0.8f, jit(GRAVEL, 6), 1);
+  refl_faces(gen.light->refl_metal);
+  Color bc = jit(BRONZE, 8);
+  for (int sx = -1; sx <= 1; sx += 2)
+    for (int sz = -1; sz <= 1; sz += 2)
+      block(x + 0.32f * (float)sx - 0.06f, x + 0.32f * (float)sx + 0.06f, ph, ph + 0.35f,
+            z + 0.32f * (float)sz - 0.06f, z + 0.32f * (float)sz + 0.06f, bc, 0);
+  block(x - 0.45f, x + 0.45f, ph + 0.35f, ph + 0.95f, z - 0.45f, z + 0.45f, bc, 0);
+  block(x - 0.32f, x - 0.22f, ph + 0.95f, ph + 1.25f, z - 0.12f, z + 0.12f, bc, 0);
+  block(x + 0.22f, x + 0.32f, ph + 0.95f, ph + 1.25f, z - 0.12f, z + 0.12f, bc, 0);
+  refl_faces(0.0f);
+  float y = ph + 0.96f;
+  emit_faces(255);
+  quad((Vector3){ x - 0.36f, y, z - 0.36f }, (Vector3){ x - 0.36f, y, z + 0.36f },
+       (Vector3){ x + 0.36f, y, z - 0.36f }, (Vector3){ x + 0.36f, y, z + 0.36f }, WARM);
+  emit_faces(0);
+  Vector3 tint = light_tint(WARM);
+  float k = gen.light->lamp_intensity;
+  light_add((Vector3){ x, y + 0.6f, z }, (Vector3){ tint.x * k, tint.y * k, tint.z * k });
+  gen.lg->lamps++;
+}
+
+// A banded pier standing on y0: three cong rings drawn, one block of collision.
+static void pier(float x, float y0, float z, float w, float h) {
+  if (!fits(40)) return;
+  float s = h / 3.0f;
+  for (int k = 0; k < 3; k++) {
+    float y = y0 + (float)k * s;
+    band(x, z, w, y, y + s * 0.86f, jit(JADE_PALE, 6));
+    band(x, z, w * 0.9f, y + s * 0.86f, y + s, jit(JADE_DEEP, 6));
+  }
+  Vector3 b[4], t[4];
+  rect_at(b, x, z, 0.5f * w, 0.5f * w, 1.0f, 0.0f, y0);
+  rect_at(t, x, z, 0.5f * w, 0.5f * w, 1.0f, 0.0f, y0 + h);
+  loft(b, t, 4, JADE, 0);
+}
+
+// Stoa on y0 over x0..x1, z0..z1, running along x or z: two rows of banded piers under one roof
+// slab whose top is stoa_h above y0, a mantle from the floor; the slab is a running lane.
+static void stoa(float x0, float x1, float z0, float z1, int along_x, float y0) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float slab = 0.6f, ph = a->stoa_h - slab;
+  float len = along_x ? x1 - x0 : z1 - z0;
+  int bays = (int)(len / a->stoa_bay + 0.5f);
+  for (int i = 0; i <= bays && !gen.full; i++) {
+    float t = (float)i / (float)bays;
+    if (along_x) {
+      float x = x0 + (x1 - x0) * t;
+      pier(x, y0, z0 + 0.8f, 1.2f, ph);
+      pier(x, y0, z1 - 0.8f, 1.2f, ph);
+    } else {
+      float z = z0 + (z1 - z0) * t;
+      pier(x0 + 0.8f, y0, z, 1.2f, ph);
+      pier(x1 - 0.8f, y0, z, 1.2f, ph);
+    }
+  }
+  float ex = along_x ? 1.0f : 0.3f, ez = along_x ? 0.3f : 1.0f;
+  block(x0 - ex, x1 + ex, y0 + ph, y0 + a->stoa_h, z0 - ez, z1 + ez, jit(EARTH, 6), 1);
+}
+
+// Court wall run along x or z, with gaps; earth body, jade coping. Each piece is a ledge.
+static void wall_run(int along_x, float fixed, float a0, float a1, Color col) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float t = 0.5f * a->wall_t, cap = 0.4f;
+  if (a1 - a0 < 0.5f) return;
+  if (along_x) {
+    block(a0, a1, 0.0f, a->wall_h - cap, fixed - t, fixed + t, col, 0);
+    block(a0, a1, a->wall_h - cap, a->wall_h, fixed - t - 0.15f, fixed + t + 0.15f, jit(JADE_PALE, 5), 1);
+  } else {
+    block(fixed - t, fixed + t, 0.0f, a->wall_h - cap, a0, a1, col, 0);
+    block(fixed - t - 0.15f, fixed + t + 0.15f, a->wall_h - cap, a->wall_h, a0, a1, jit(JADE_PALE, 5), 1);
+  }
+}
+
+// 一门三道: a gate of three passages (centre wider) between two piers and two wall ends, the
+// lintel and a hipped roof over all of it. along_x: the gate's width runs along x.
+static void gate3(float cx, float cz, int along_x, float depth, float h) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float m = 0.5f * a->gate_mid, p = a->gate_pier, sd = a->gate_side;
+  float half = m + p + sd, hd = 0.5f * depth;
+  float pier_at[2] = { m + 0.5f * p, -(m + 0.5f * p) };
+  Color c = jit(EARTH, 6);
+  for (int i = 0; i < 2; i++) {
+    float u = pier_at[i];
+    if (along_x) block(cx + u - 0.5f * p, cx + u + 0.5f * p, 0.0f, h, cz - hd, cz + hd, c, 1);
+    else block(cx - hd, cx + hd, 0.0f, h, cz + u - 0.5f * p, cz + u + 0.5f * p, c, 1);
+  }
+  float e = 1.5f;   // the end posts beyond the side passages
+  if (along_x) {
+    block(cx - half - e, cx - half, 0.0f, h, cz - hd, cz + hd, c, 1);
+    block(cx + half, cx + half + e, 0.0f, h, cz - hd, cz + hd, c, 1);
+    block(cx - half - e - 0.5f, cx + half + e + 0.5f, h, h + 0.8f, cz - hd - 0.5f, cz + hd + 0.5f, jit(JADE_PALE, 5), 1);
+    frustum(cx, cz, 1.0f, 0.0f, half + e + 0.5f, hd + 0.5f, half * 0.6f, 0.4f, h + 0.8f, h + 3.0f, jit(DARK, 8));
+  } else {
+    block(cx - hd, cx + hd, 0.0f, h, cz - half - e, cz - half, c, 1);
+    block(cx - hd, cx + hd, 0.0f, h, cz + half, cz + half + e, c, 1);
+    block(cx - hd - 0.5f, cx + hd + 0.5f, h, h + 0.8f, cz - half - e - 0.5f, cz + half + e + 0.5f, jit(JADE_PALE, 5), 1);
+    frustum(cx, cz, 0.0f, 1.0f, half + e + 0.5f, hd + 0.5f, half * 0.6f, 0.4f, h + 0.8f, h + 3.0f, jit(DARK, 8));
+  }
+}
+
+// The walled cong court (Erlitou's walled palace court in plan): the great cong in the middle,
+// the bi ring track around it, tall cong and squat steps on the ring of 22.5 degree bearings,
+// screen and corner cong, a 一门三道 gate facing the stem street, single gates on the other sides.
+static void cong_court(float cx, float cz) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float in = a->court_half, mid = in + 0.5f * a->wall_t;
+  float gh = 0.5f * a->gate_mid + a->gate_pier + a->gate_side + 1.5f;   // the west gate's half width
+  Color wc = EARTH;
+  // West wall around the triple gate, east wall around one 8 m gate, north and south walls with
+  // two 6 m gates each (Erlitou's east wall had two).
+  wall_run(0, cx - mid, cz - in - a->wall_t, cz - gh, jit(wc, 6));
+  wall_run(0, cx - mid, cz + gh, cz + in + a->wall_t, jit(wc, 6));
+  gate3(cx - mid, cz, 0, a->wall_t + 1.0f, 5.6f);
+  wall_run(0, cx + mid, cz - in - a->wall_t, cz - 4.0f, jit(wc, 6));
+  wall_run(0, cx + mid, cz + 4.0f, cz + in + a->wall_t, jit(wc, 6));
+  for (int s = -1; s <= 1; s += 2) {
+    float z = cz + (float)s * mid;
+    wall_run(1, z, cx - in, cx - 19.0f, jit(wc, 6));
+    wall_run(1, z, cx - 13.0f, cx + 13.0f, jit(wc, 6));
+    wall_run(1, z, cx + 19.0f, cx + in, jit(wc, 6));
+  }
+  cong_great(cx, cz);
+  // The bi ring track on eight bronze posts.
+  refl_faces(gen.light->refl_jade);
+  ring_h(cx, cz, a->ring_in, a->ring_out, a->ring_y - 0.5f, a->ring_y, 32, 0.0f, TAU, jit(JADE_PALE, 4));
+  refl_faces(gen.light->refl_metal);
+  float rm = 0.5f * (a->ring_in + a->ring_out);
+  for (int i = 0; i < 8; i++) {
+    float t = TAU * ((float)i + 0.5f) / 8.0f;
+    cylinder(6, (Vector3){ cx + rm * cr_cosf(t), 0.0f, cz + rm * cr_sinf(t) }, 0.3f, a->ring_y - 0.5f, jit(PATINA, 6));
+  }
+  refl_faces(0.0f);
+  // Bearings 22.5 + 45k at 20 m: tall cong and squat steps alternate. A step's top is one jump
+  // under the ring's top, so the ring is reached from the floor in two hops.
+  float tall_h = a->tall_w * a->tall_ratio;
+  for (int i = 0; i < 8; i++) {
+    float t = TAU * (22.5f + 45.0f * (float)i) / 360.0f;
+    float x = cx + 20.0f * cr_cosf(t), z = cz + 20.0f * cr_sinf(t);
+    if (i & 1) {
+      cong_tall(x, 0.0f, z, 4.0f, 2.8f, 3, 1.0f, JADE);
+    } else {
+      cong_tall(x, 0.0f, z, a->tall_w, tall_h, a->tall_sections, a->tall_taper, JADE_PALE);
+    }
+  }
+  // At 25 m: screens on the axes (the spirit screen inside each gate), medium cong on the
+  // diagonals, each 2.1 m off a corner cong: a chimney.
+  for (int i = 0; i < 8; i++) {
+    float t = TAU * (45.0f * (float)i) / 360.0f;
+    float x = cx + 25.0f * cr_cosf(t), z = cz + 25.0f * cr_sinf(t);
+    if (i & 1) cong_tall(x, 0.0f, z, 2.4f, 9.6f, 9, 0.9f, JADE);
+    else cong_tall(x, 0.0f, z, 2.4f, 7.2f, 7, 0.9f, JADE_PALE);
+  }
+  // Corner cong: wall height, 3 m off the walls (a second chimney), stepping stones onto them.
+  for (int q = 0; q < 4; q++) {
+    float sx = (q & 1) ? -1.0f : 1.0f, sz = (q & 2) ? -1.0f : 1.0f;
+    cong_tall(cx + sx * 24.0f, 0.0f, cz + sz * 24.0f, 6.0f, a->wall_h, 2, 1.0f, JADE);
+  }
+}
+
+// The terrace: Mojiaoshan's three stacked 覆斗 tiers, the unequal 亞 ramps of Xibeigang M1001 on
+// the lowest tier, an axial ramp up each tier, and Yaoshan's 回 altar on top: a red-earth core in
+// a ditch inside a gravel frame.
+static void terrace(float cz_front) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float hw = 0.5f * a->terrace_w, d = a->terrace_d, th = a->tier_h;
+  float z0 = cz_front, z1 = cz_front - d;   // south (front) and north edges
+  for (int k = 0; k < 3; k++) {
+    float ix = a->tier_inset_x * (float)k, iz = a->tier_inset_z * (float)k;
+    Color c = jit(k == 2 ? GRAVEL : EARTH, 6);
+    float top = th * (float)(k + 1) - (k == 2 ? 0.8f : 0.0f);
+    block(-hw + ix, hw - ix, th * (float)k, top, z1 + iz, z0 - iz, c, k < 2);
+    // Axial ramp up from the tier below onto this tier's front, except the lowest, whose ramp
+    // runs off the cross street.
+    if (k > 0)
+      ramp_dir(0.0f, z0 - iz + 0.5f * a->tier_inset_z, th * (float)k, 0.0f, -1.0f, 8.0f, a->tier_inset_z, th, jit(EARTH, 8));
+  }
+  // M1001's ramps onto the lowest tier: S 30.7, N 19.5, E 14.2, W 11 m, south widest. The south
+  // one is the stem's axis, carried up the terrace.
+  Color rc = jit(EARTH, 8);
+  ramp_dir(0.0f, z0 + 0.5f * a->ramp_s, 0.0f, 0.0f, -1.0f, 8.0f, a->ramp_s, th, rc);
+  ramp_dir(0.0f, z1 - 0.5f * a->ramp_n, 0.0f, 0.0f, 1.0f, 6.0f, a->ramp_n, th, rc);
+  ramp_dir(hw + 0.5f * a->ramp_e, 0.5f * (z0 + z1), 0.0f, -1.0f, 0.0f, 5.0f, a->ramp_e, th, rc);
+  ramp_dir(-hw - 0.5f * a->ramp_w, 0.5f * (z0 + z1), 0.0f, 1.0f, 0.0f, 4.0f, a->ramp_w, th, rc);
+  // The 回 altar on the top tier (Yaoshan, scaled 1.2): red core 9.1 x 7.2, a 2.4 m ditch 0.8 m
+  // deep, a gravel frame out to the tier's edge.
+  float ix = 2.0f * a->tier_inset_x, iz = 2.0f * a->tier_inset_z;
+  float tx0 = -hw + ix, tx1 = hw - ix, tz0 = z1 + iz, tz1 = z0 - iz;
+  float acz = 0.5f * (tz0 + tz1), ytop = 3.0f * th, ybase = ytop - 0.8f;
+  float cxh = 4.56f, czh = 3.6f, dit = 2.4f;
+  block(-cxh, cxh, ybase, ytop + 0.4f, acz - czh, acz + czh, jit(EARTH_RED, 6), 1);
+  float fx = cxh + dit, fz = czh + dit;
+  block(tx0, tx1, ybase, ytop, tz0, acz - fz, jit(GRAVEL, 5), 1);
+  block(tx0, tx1, ybase, ytop, acz + fz, tz1, jit(GRAVEL, 5), 1);
+  block(tx0, -fx, ybase, ytop, acz - fz, acz + fz, jit(GRAVEL, 5), 1);
+  block(fx, tx1, ybase, ytop, acz - fz, acz + fz, jit(GRAVEL, 5), 1);
+  block(-fx, fx, ybase, ybase + 0.02f, acz - fz, acz + fz, jit(DARK, 6), 0);
+  // Three tall cong in 品 on the middle tier, after Mojiaoshan's three palace mounds: the tallest
+  // behind the altar on the axis (24 m, the 19 sections of the BM 49.5 cm cong), so the stem's
+  // view ends on it, two lower ones on the tier's side strips.
+  float y2 = 2.0f * th, nz2 = 0.5f * ((z1 + a->tier_inset_z) + tz0);
+  cong_tall(0.0f, y2, nz2, 4.0f, 4.0f * a->tall_ratio, 19, a->tall_taper, JADE_PALE);
+  for (int s = -1; s <= 1; s += 2)
+    cong_tall((float)s * (hw - 1.5f * a->tier_inset_x), y2, acz, a->tall_w, a->tall_w * a->tall_ratio,
+              a->tall_sections, a->tall_taper, JADE);
+}
+
+// Diagonal dam (a Liangzhu embankment standing in for the Panathenaic Way) from (x0, z0) to
+// (x1, z1): walkable sides, shallow ends a slide carries onto.
+static void dam(float x0, float z0, float x1, float z1) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float dx = x1 - x0, dz = z1 - z0, len = sqrtf(dx * dx + dz * dz);
+  float ux = dx / len, uz = dz / len, h = a->dam_h;
+  float side = h / cr_tanf(a->dam_side_deg * (TAU / 360.0f)), end = h / cr_tanf(a->dam_end_deg * (TAU / 360.0f));
+  frustum(0.5f * (x0 + x1), 0.5f * (z0 + z1), ux, uz, 0.5f * len + end, 0.5f * a->dam_top + side,
+          0.5f * len, 0.5f * a->dam_top, 0.0f, h, jit(EARTH, 6));
+}
+
+// Bi stack: discs piled smallest on top, as bi lay at the feet in the Fanshan tombs; a round
+// stepped platform (the Agora's Tholos, the Forum's Vesta).
+static void bi_stack(float x, float z, int n, float r0, float dr, float step) {
+  refl_faces(gen.light->refl_jade);
+  for (int i = 0; i < n && !gen.full; i++) {
+    float r = r0 - dr * (float)i;
+    ring_h(x, z, 0.0f, r, step * (float)i, step * (float)(i + 1), 16, 0.0f, TAU, jit((i & 1) ? JADE : JADE_PALE, 5));
+  }
+  refl_faces(0.0f);
+  int keep = gen.collide;
+  gen.collide = 0;
+  cylinder(8, (Vector3){ x, step * (float)n, z }, 0.2f * (r0 - dr * (float)(n - 1)), 0.02f, BORE);
+  gen.collide = keep;
+}
+
+// Sanxingdui's bronze sacred tree: a trunk with three disc collars and three tiers of three
+// branches, a glowing bird on each tip, standing on a ring.
+static void bronze_tree(float x, float z) {
+  if (!fits(400)) return;
+  float h = 18.0f;
+  refl_faces(gen.light->refl_metal);
+  ring_h(x, z, 2.2f, 3.4f, 0.0f, 0.5f, 8, 0.0f, TAU, jit(PATINA, 6));
+  cylinder(8, (Vector3){ x, 0.0f, z }, 0.55f, h, jit(PATINA, 6));
+  for (int tier = 0; tier < 3; tier++) {
+    float y = 5.0f + 4.5f * (float)tier, reach = 4.2f - 0.9f * (float)tier;
+    cylinder(8, (Vector3){ x, y, z }, 1.6f - 0.3f * (float)tier, 0.25f, jit(PATINA, 6));
+    for (int b = 0; b < 3; b++) {
+      float t = TAU * ((float)b / 3.0f + 0.17f * (float)tier);
+      float c = cr_cosf(t), s = cr_sinf(t);
+      float bx = x + c * reach * 0.5f, bz = z + s * reach * 0.5f;
+      Vector3 p[4];
+      rect_at(p, bx, bz, 0.5f * reach, 0.18f, c, s, y + 0.3f);
+      extrude(p, 4, (Vector3){ 0, 0.3f, 0 }, jit(PATINA, 6), DRAW_ALL);
+      float tx = x + c * reach, tz = z + s * reach;
+      block(tx - 0.15f, tx + 0.15f, y + 0.3f, y + 2.2f, tz - 0.15f, tz + 0.15f, jit(PATINA, 6), 0);
+      refl_faces(0.0f);
+      emit_faces(255);
+      block(tx - 0.25f, tx + 0.25f, y + 2.2f, y + 2.7f, tz - 0.25f, tz + 0.25f, WARM, 0);
+      emit_faces(0);
+      Vector3 tint = light_tint(WARM);
+      float k = gen.light->lamp_intensity * 0.6f;
+      light_add((Vector3){ tx, y + 3.1f, tz }, (Vector3){ tint.x * k, tint.y * k, tint.z * k });
+      gen.lg->lamps++;
+      refl_faces(gen.light->refl_metal);
+    }
+  }
+  refl_faces(0.0f);
+}
+
+// Sanxingdui district, on the diagonal grid (四维 against the court's 四正): three mounds in a row
+// and the crescent wall on their north-east side (三星伴月), and the bronze tree.
+static void sanxingdui(void) {
+  const float ux = 0.70710678f, uz = 0.70710678f;
+  for (int i = 0; i < 3; i++) {
+    float x = 60.0f + 24.0f * (float)i, z = 40.0f + 24.0f * (float)i;
+    frustum(x, z, ux, uz, 10.0f, 10.0f, 4.0f, 4.0f, 0.0f, 4.0f, jit(EARTH, 8));
+  }
+  // Crescent: 16 wall wedges on a 40 m radius about the middle mound, 6 m high, facing north-east.
+  float a0 = TAU * (-100.0f / 360.0f), a1 = TAU * (15.0f / 360.0f);
+  ring_h(84.0f, 64.0f, 39.2f, 40.8f, 0.0f, 6.0f, 16, a0, a1, jit(EARTH, 6));
+  bronze_tree(146.0f, 26.0f);
+}
+
+// Earthen rampart piece from (x0, z0) to (x1, z1) along its crest: wide walkable slopes on
+// every side, so a gap between two pieces is a pass between two slopes.
+static void rampart(float x0, float z0, float x1, float z1) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float dx = x1 - x0, dz = z1 - z0, len = sqrtf(dx * dx + dz * dz);
+  float run = a->rampart_h / cr_tanf(a->rampart_deg * (TAU / 360.0f));
+  frustum(0.5f * (x0 + x1), 0.5f * (z0 + z1), dx / len, dz / len, 0.5f * len + run, 0.5f * a->rampart_top + run,
+          0.5f * len, 0.5f * a->rampart_top, 0.0f, a->rampart_h, jit(EARTH, 6));
+}
+
+// North-east: a courtyard compound after Huanbei F1 and Erlitou Foundation 1 (173 x 90 m, ~1.9 : 1):
+// covered corridors on all four sides, their roofs one closed running loop, and the main hall on a
+// low platform at the north of the court. Outer 96 x 50 m about (cx, cz).
+static void courtyard(float cx, float cz) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float hx = 48.0f, hz = 25.0f, w = a->stoa_w;
+  stoa(cx - hx, cx + hx, cz + hz - w, cz + hz, 1, 0.0f);   // south corridor (the gate side)
+  stoa(cx - hx, cx + hx, cz - hz, cz - hz + w, 1, 0.0f);   // north corridor
+  // The side corridors stop 0.1 m short of the long ones' slabs, so no two roof tops overlap.
+  stoa(cx - hx, cx - hx + w, cz - hz + w + 1.4f, cz + hz - w - 1.4f, 0, 0.0f);
+  stoa(cx + hx - w, cx + hx, cz - hz + w + 1.4f, cz + hz - w - 1.4f, 0, 0.0f);
+  // Main hall: a 1.2 m platform (one hop) carrying its own colonnade; the hall roof is a mantle
+  // from the platform and one jump above the corridor roofs.
+  float py = 1.2f, hz0 = cz - hz + w + 2.0f;
+  block(cx - 24.0f, cx + 24.0f, 0.0f, py, hz0, hz0 + 12.0f, jit(EARTH, 6), 1);
+  stoa(cx - 20.0f, cx + 20.0f, hz0 + 1.0f, hz0 + 11.0f, 1, py);
+}
+
+// North-west: the Roman Forum's long piazza (130 x 50 m, 2.6 : 1, read here at 104 x 40) between
+// two basilicas, a line of honorary columns before the south one (tall cong, a wall-jump slalom),
+// the rostra at the west end and a podium at the east end; Vesta's round podium (15 m) sits off
+// to the south-east as a bi stack.
+static void forum(float cx, float cz) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float hx = 52.0f, hz = 20.0f, bd = 16.0f;
+  stoa(cx - hx + 4.0f, cx + hx - 4.0f, cz - hz - bd, cz - hz, 1, 0.0f);   // Basilica Aemilia's side
+  stoa(cx - hx + 4.0f, cx + hx - 4.0f, cz + hz, cz + hz + bd, 1, 0.0f);   // Basilica Julia's side
+  for (int i = 0; i < 7; i++)
+    cong_tall(cx - 42.0f + 14.0f * (float)i, 0.0f, cz + hz - 8.0f, 1.6f, 1.6f * a->tall_ratio, 13, a->tall_taper, JADE);
+  block(cx - hx - 6.0f, cx - hx + 2.0f, 0.0f, a->tier_h, cz - 6.0f, cz + 6.0f, jit(GRAVEL, 6), 1);   // rostra
+  block(cx + hx - 2.0f, cx + hx + 10.0f, 0.0f, a->tier_h, cz - 10.0f, cz + 10.0f, jit(EARTH, 6), 1);   // podium
+  bi_stack(cx + hx + 4.0f, cz + hz + bd + 22.0f, 3, 7.5f, 1.8f, 1.0f);
+}
+
+static void agora(void) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float sw = 0.5f * a->street_w;
+  float cross_c = a->stem_n - sw;   // the cross street's centre line; the stem ends on its south edge
+  // Plinths and dings down both curbs of the stem, clear of the 10 m spawn disc, and along both
+  // curbs of the cross street, leaving the stem's mouth and the terrace ramp open.
+  for (float z = a->stem_n + a->plinth_pitch; z < a->stem_s - 4.0f; z += a->plinth_pitch) {
+    if (fabsf(z) < 12.0f) continue;
+    ding_plinth(-sw - 2.0f, z);
+    ding_plinth(sw + 2.0f, z);
+  }
+  for (float x = -a->cross_half + 32.0f; x <= a->cross_half - 32.0f; x += a->plinth_pitch) {
+    if (fabsf(x) > 12.0f) ding_plinth(x, cross_c - sw - 2.4f);
+    if (fabsf(x) > sw + 6.0f) ding_plinth(x, cross_c + sw + 2.4f);
+  }
+  // South gate across the stem's end (Erlitou's 一门三道), the stoas beside the stem, their roof
+  // lanes reached by ramps at the south end.
+  gate3(0.0f, a->stem_s, 1, 4.0f, 5.6f);
+  float sz0 = a->stem_n + 8.0f, sz1 = a->stem_s - 8.0f;
+  float rl = a->stoa_h / cr_tanf(10.0f * (TAU / 360.0f));
+  stoa(sw + 4.0f, sw + 4.0f + a->stoa_w, sz0, sz1, 0, 0.0f);
+  stoa(-sw - 4.0f - a->stoa_w, -sw - 4.0f, sz0, sz1, 0, 0.0f);
+  ramp_dir(sw + 4.0f + 0.5f * a->stoa_w, sz1 + 1.0f + 0.5f * rl, 0.0f, 0.0f, -1.0f, a->stoa_w - 1.0f, rl, a->stoa_h, jit(EARTH, 8));
+  ramp_dir(-sw - 4.0f - 0.5f * a->stoa_w, sz1 + 1.0f + 0.5f * rl, 0.0f, 0.0f, -1.0f, a->stoa_w - 1.0f, rl, a->stoa_h, jit(EARTH, 8));
+  // The cross street: a large-holed bi standing across it near each end, a 覆斗 mound closing
+  // each end as a turn-around slope.
+  float bri = 9.0f, bro = bri / a->bi_hole;
+  refl_faces(gen.light->refl_jade);
+  for (int s = -1; s <= 1; s += 2)
+    bi_standing((float)s * (a->cross_half - 24.0f), 0.6f * bri, cross_c, 1.0f, 0.0f, bri, bro, 1.5f, 32, jit(JADE_PALE, 4));
+  refl_faces(0.0f);
+  for (int s = -1; s <= 1; s += 2)
+    frustum((float)s * (a->cross_half + 16.0f), cross_c, 1.0f, 0.0f, 12.0f, 12.0f, 5.0f, 5.0f, 0.0f, 4.0f, jit(EARTH, 6));
+  // North of the cross street: the terrace on the stem's axis.
+  terrace(cross_c - sw - a->ramp_s);
+  // East of the stem: the walled cong court, the compact core.
+  cong_court(agora_court_x(), AGORA_COURT_Z);
+  // West of the stem: the open field, crossed by the diagonal dam, three bi stacks, and a stoa
+  // closing its west edge.
+  dam(-156.0f, -96.0f, -40.0f, 92.0f);
+  bi_stack(-100.0f, 40.0f, 4, 10.0f, 2.0f, 1.0f);
+  bi_stack(-150.0f, 0.0f, 3, 8.0f, 2.5f, 1.0f);
+  bi_stack(-70.0f, -64.0f, 5, 12.0f, 2.2f, 0.8f);
+  stoa(-182.0f, -174.0f, -96.0f, 96.0f, 0, 0.0f);
+  ramp_dir(-178.0f, 97.0f + 0.5f * rl, 0.0f, 0.0f, -1.0f, a->stoa_w - 1.0f, rl, a->stoa_h, jit(EARTH, 8));
+  // South-east: the Sanxingdui district on the diagonal grid.
+  sanxingdui();
+  // North-east and north-west of the terrace: the courtyard compound and the forum.
+  courtyard(134.0f, -200.0f);
+  forum(-128.0f, -196.0f);
+  // The rampart, Liangzhu's low wide city wall, with two water-gate gaps on each side; the north
+  // side is hills (以山为郭).
+  float wx = a->rampart_x, sz = a->rampart_s, nz = a->rampart_n;
+  // Crest gaps of 40 m leave ~18 m passes at the ground between the slopes.
+  for (int s = -1; s <= 1; s += 2) {
+    float x = (float)s * wx;
+    rampart(x, nz, x, -108.0f);
+    rampart(x, -68.0f, x, 22.0f);
+    rampart(x, 62.0f, x, sz);
+  }
+  rampart(-wx, sz, -68.0f, sz);
+  rampart(-28.0f, sz, 28.0f, sz);
+  rampart(68.0f, sz, wx, sz);
+  for (int i = -1; i <= 1; i++)
+    frustum(120.0f * (float)i, -292.0f + 8.0f * (float)(i * i), 1.0f, 0.0f, 46.0f, 26.0f, 20.0f, 8.0f, 0.0f, 18.0f - 4.0f * (float)(i * i), jit(EARTH, 10));
+}
+
 void generate_world(Scene *s) {
   const SceneSpec *sp = &s->spec;
   if (!s->world.tris) s->world.tris = malloc(sizeof(Tri) * MAX_TRIANGLES);
@@ -828,8 +1504,9 @@ void generate_world(Scene *s) {
 
   ground(sp);
 
-  if (sp->layout == SCENE_MOVEMENT) {
-    movement_course();
+  if (sp->layout == SCENE_MOVEMENT || sp->layout == SCENE_AGORA) {
+    if (sp->layout == SCENE_MOVEMENT) movement_course();
+    else agora();
     s->world.tri_count = gen.n;
     s->world.face_count = gen.faces;
     s->world.solids = gen.solids;

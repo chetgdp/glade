@@ -275,6 +275,7 @@ typedef struct Lighting {
     float refl_window;      // [chosen] a glass pane, still lit by its own emission underneath
     float refl_metal;       // [chosen] lamp heads, car bodies, barrels
     float refl_water;       // [chosen] the fountain basin's water disc
+    float refl_jade;        // [chosen] polished jade (scene 6's cong and bi): a faint sheen, not a mirror
     // Work list item 9: importance sampling of the item-3 lights, then ReSTIR spatial and temporal
     // reuse. Every light is a candidate instead of only the four nearest to the town cell, and the
     // screen pass traces one shadow ray for the reservoir's winning light instead of four rays for
@@ -320,15 +321,48 @@ typedef struct SceneSpec {
     float block_size;       // [chosen] m, building footprint allowance
     float street_width;     // [chosen] m, street between blocks
     float ground_cell;      // [chosen] m, ground grid cell; the ground is the first thing the budget pays for
-    int layout;             // SCENE_TOWN or SCENE_MOVEMENT
+    int layout;             // SCENE_TOWN, SCENE_MOVEMENT or SCENE_AGORA
 } SceneSpec;
 
-// What generate_world builds for a preset: the procedural town, or the movement test course.
-enum SceneLayout { SCENE_TOWN, SCENE_MOVEMENT };
+// What generate_world builds for a preset: the procedural town, the movement test course, or the
+// jade agora (scene 6).
+enum SceneLayout { SCENE_TOWN, SCENE_MOVEMENT, SCENE_AGORA };
 
-// Scenes the 1-5 keys switch between: four town sizes, smallest first, for GPU time against
-// triangle count, then the movement test course.
-#define SCENE_PRESETS 5
+// Scenes the 1-6 keys switch between: four town sizes, smallest first, for GPU time against
+// triangle count, then the movement test course, then the jade agora.
+#define SCENE_PRESETS 6
+
+// Scene 6, the jade agora: a movement sandbox in Liangzhu cong/bi geometry. Its layout is fixed in
+// generate.c; these are the numbers the layout is measured from. Plan axes: +x east, -z north, the
+// spawn at the origin looks north up the stem street. Sources: /workspace/scene6_refs/SYNTHESIS.md
+// on the box (not in the repo).
+typedef struct AgoraSpec {
+    float street_w;         // m, both main streets
+    float stem_n, stem_s;   // m, z where the stem street meets the cross street, and its south gate
+    float cross_half;       // m, half length of the cross street
+    float tier_h;           // m, one terrace tier; under mantle_max_h so every tier mantles
+    float terrace_w, terrace_d;   // m, the lowest terrace tier
+    float tier_inset_x, tier_inset_z;   // m, each tier steps in by this much on every side
+    float ramp_s, ramp_n, ramp_e, ramp_w;   // m, the four terrace ramps (Xibeigang M1001's unequal 亞 ramps)
+    float cong_w;           // m, the great cong's square
+    float cong_h_ratio;     // height / width of the great cong
+    float cong_bore_ratio;  // bore diameter / width
+    float slot_w;           // m, the four vertical grooves cut through the great cong's walls
+    float tall_w;           // m, a tall cong's top width
+    float tall_ratio;       // height / width of a tall cong
+    int tall_sections;      // stacked rings on a tall cong
+    float tall_taper;       // bottom width / top width
+    float bi_hole;          // hole / outer diameter of the standing bi gates
+    float ring_in, ring_out, ring_y;   // m, the bi ring track around the great cong; ring_y is its top
+    float court_half;       // m, the walled court's inner half width
+    float wall_h, wall_t;   // m, the court walls
+    float gate_mid, gate_side, gate_pier;   // m, 一门三道: centre passage, side passages, piers
+    float stoa_h, stoa_w, stoa_bay;   // m, roof top, depth and pier spacing of the stoas
+    float dam_h, dam_top, dam_side_deg, dam_end_deg;   // the diagonal dam across the field
+    float rampart_h, rampart_top, rampart_deg;   // the outer earthen rampart
+    float rampart_x, rampart_s, rampart_n;   // m, its crest lines: x = +-rampart_x, z = rampart_s; hills from rampart_n
+    float plinth_pitch;     // m, spacing of the bronze ding plinths along the streets
+} AgoraSpec;
 
 // Brute force tests every triangle per ray; above this count one frame could stall the GPU
 // long enough for the browser to drop the context.

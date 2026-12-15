@@ -184,7 +184,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--matched") && i + 1 < argc) matched = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--hash")) hash = 1;
     else {
-      fprintf(stderr, "usage: %s [--preset 1..5] [--runs N] [--ticks N] [--matched N] [--hash]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--preset 1..6] [--runs N] [--ticks N] [--matched N] [--hash]\n", argv[0]);
       return 2;
     }
   }

@@ -27,7 +27,7 @@ static const MoveParams DEFAULT_MOVE_PARAMS = {
     .beat = 0.46875f, .knife_speed = 40.0f, .knife_cooldown_beats = 1.0f,
 };
 
-// Town layouts for the 1-4 keys, then the movement course on 5. The generator walks the blocks in a fixed order and stops when
+// Town layouts for the 1-4 keys, then the movement course on 5 and the jade agora on 6. The generator walks the blocks in a fixed order and stops when
 // the next object would pass the budget, so each preset is one fixed triangle count.
 // Preset 1 stays under BRUTE_FORCE_MAX_TRIS so brute force can run against the BVH on the same scene.
 static const SceneSpec DEFAULT_SCENE_PRESETS[SCENE_PRESETS] = {
@@ -38,6 +38,59 @@ static const SceneSpec DEFAULT_SCENE_PRESETS[SCENE_PRESETS] = {
     // Movement course: a 200 m flat floor (block_size plus ground()'s 40 m margin each side), ramps, wall-jump walls and
     // mantle ledges. Seed only jitters the colours; the layout is fixed in generate.c.
     { .triangle_budget = 4000,   .seed = 1, .blocks_x = 1, .blocks_z = 1, .block_size = 120.0f, .street_width = 0.0f, .ground_cell = 10.0f, .layout = SCENE_MOVEMENT },  // [chosen]
+    // Jade agora: a 580 m floor (500 m plus the 40 m margins) holding a 224 m stem street that ends in a T on a 320 m
+    // cross street, the walled cong court, the open field and the terrace. Seed only jitters the colours.
+    { .triangle_budget = 60000,  .seed = 1, .blocks_x = 1, .blocks_z = 1, .block_size = 500.0f, .street_width = 0.0f, .ground_cell = 16.0f, .layout = SCENE_AGORA },   // [chosen]
+};
+
+// Scene 6. [doc] values come from the measured monuments in the synthesis notes; [derived] from those
+// and the movement numbers above; [chosen] where no source binds.
+static const AgoraSpec DEFAULT_AGORA = {
+    .street_w = 16.0f,              // [doc] Erlitou's roads are 10-20 m wide
+    .stem_n = -112.0f,              // [chosen] the stem runs 224 m from the south gate, ~11 s of bunny hop at 20 m/s
+    .stem_s = 112.0f,               // [chosen] symmetric about the spawn, so it is the midpoint of the stem
+    .cross_half = 160.0f,           // [chosen] 320 m: the longer straight; it carries the bi gates near its ends
+    .tier_h = 3.2f,                 // [derived] under mantle_max_h (160 u = 4.06 m) with the 0.6 m reach to spare
+    .terrace_w = 96.0f,             // [doc] Mojiaoshan is 670 x 450 m, 1.49 : 1; 96 x 64 keeps 1.5 : 1
+    .terrace_d = 64.0f,             // [doc] (as above)
+    .tier_inset_x = 12.0f,          // [chosen]
+    .tier_inset_z = 10.0f,          // [chosen]
+    .ramp_s = 32.0f,                // [doc] M1001 ramps: S 30.7, N 19.5, E 14.2, W 11 m
+    .ramp_n = 20.0f,                // [doc]
+    .ramp_e = 14.0f,                // [doc]
+    .ramp_w = 11.0f,                // [doc]
+    .cong_w = 16.0f,                // [derived] makes the bore 0.29 x 16 = 4.6 m, scene 5's chained wall-jump chimney
+    .cong_h_ratio = 0.5f,           // [doc] Cong King: 8.9 cm high on a 17.4 cm collar
+    .cong_bore_ratio = 0.29f,       // [doc] Cong King bore 5.0 cm on 17.4 cm
+    .slot_w = 1.6f,                 // [chosen] two body widths, a threadable gap
+    .tall_w = 3.2f,                 // [chosen]
+    .tall_ratio = 6.0f,             // [doc] BM tall cong 49 x 8 cm; V&A 43.2 x 7.5 cm
+    .tall_sections = 17,            // [doc] BM 49 cm cong: 17 sections
+    .tall_taper = 0.86f,            // [doc] tall cong narrow toward the bottom
+    .bi_hole = 0.58f,               // [doc] early large-holed bi 5.3 / 9.2 cm (late bi run 1/4-1/6, too small to pass)
+    .ring_in = 11.5f,               // [derived] clears the great cong's corner at 8 * sqrt(2) = 11.3 m
+    .ring_out = 15.5f,              // [chosen]
+    .ring_y = 4.0f,                 // [chosen] 3.5 m headroom under the ring for the 2.1 m capsule
+    .court_half = 30.0f,            // [chosen]
+    .wall_h = 3.2f,                 // [derived] a mantle, like the tiers
+    .wall_t = 3.0f,                 // [doc] Erlitou palace wall ~2 m on top, over 3 m at the base
+    .gate_mid = 6.4f,               // [doc] Erlitou 一门三道: 3.2 m centre, 2.6-2.9 m sides, scaled x2
+    .gate_side = 5.4f,              // [doc]
+    .gate_pier = 2.0f,              // [chosen]
+    .stoa_h = 4.0f,                 // [derived] roof top a mantle from the ground; 3.4 m under the slab
+    .stoa_w = 8.0f,                 // [chosen]
+    .stoa_bay = 8.0f,               // [chosen]
+    .dam_h = 2.0f,                  // [chosen]
+    .dam_top = 8.0f,                // [chosen]
+    .dam_side_deg = 30.0f,          // [derived] walkable (n.y 0.87 > 0.7): run straight over it
+    .dam_end_deg = 10.0f,           // [chosen] a slide carries up onto it
+    .rampart_h = 4.0f,              // [doc] Liangzhu city wall ~4 m high on a very wide base
+    .rampart_top = 6.0f,            // [chosen]
+    .rampart_deg = 20.0f,           // [chosen]
+    .rampart_x = 206.0f,            // [chosen] the floor reaches 290 m, so the outer slopes stay on it
+    .rampart_s = 154.0f,            // [chosen]
+    .rampart_n = -262.0f,           // [chosen] the north side is hills (以山为郭)
+    .plinth_pitch = 16.0f,          // [chosen] one ding every street width
 };
 #define DEFAULT_SCENE_PRESET 4   // [chosen]
 
@@ -128,6 +181,7 @@ static const Lighting DEFAULT_LIGHTING = {
     .refl_window = 0.35f,       // [chosen] glass reflects a third of what it shows and keeps its emission on top (night windows stay the brightest thing in frame)
     .refl_metal = 0.65f,       // [chosen] painted metal: a lamp head and a car roof read as polished without becoming a perfect mirror
     .refl_water = 0.75f,       // [chosen] the fountain basin is the one near-mirror in the plaza, and the demo of the item
+    .refl_jade = 0.12f,        // [chosen] polished nephrite: a sheen that picks up the sky, well under painted metal
     // Work list item 9: importance sampling of those lights, then ReSTIR's spatial and temporal
     // reuse. Mode 0 draws the item-3 grid's four shadow rays, so the L image and its cost stay
     // exactly what they were; the Y key cycles the modes while L is on.
