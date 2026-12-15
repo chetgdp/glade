@@ -27,23 +27,24 @@ static const MoveParams DEFAULT_MOVE_PARAMS = {
     .beat = 0.46875f, .knife_speed = 128.0f, .knife_cooldown_beats = 1.0f,
 };
 
-// Town layouts for the 1-4 keys, then the movement course on 5 and the jade agora on 6. The generator walks the blocks in a fixed order and stops when
-// the next object would pass the budget, so each preset is one fixed triangle count.
+// The four scenes the 1-4 keys switch between: the small town on 1, the movement course on 2, the jade agora on 3
+// and the vertical court on 4. The town generator walks the blocks in a fixed order and stops when the next object
+// would pass the budget, so each preset is one fixed triangle count.
 // Preset 1 stays under BRUTE_FORCE_MAX_TRIS so brute force can run against the BVH on the same scene.
 static const SceneSpec DEFAULT_SCENE_PRESETS[SCENE_PRESETS] = {
     { .triangle_budget = 1000,   .seed = 1, .blocks_x = 1, .blocks_z = 1, .block_size = 18.0f, .street_width = 8.0f, .ground_cell = 16.0f },  // [chosen]
-    { .triangle_budget = 15000,  .seed = 1, .blocks_x = 2, .blocks_z = 2, .block_size = 18.0f, .street_width = 8.0f, .ground_cell = 8.0f },   // [chosen]
-    { .triangle_budget = 60000,  .seed = 1, .blocks_x = 4, .blocks_z = 4, .block_size = 18.0f, .street_width = 8.0f, .ground_cell = 4.0f },   // [chosen]
-    { .triangle_budget = 120000, .seed = 1, .blocks_x = 6, .blocks_z = 6, .block_size = 18.0f, .street_width = 8.0f, .ground_cell = 4.0f },   // [chosen] the PS2-scale target
     // Movement course: a 200 m flat floor (block_size plus ground()'s 40 m margin each side), ramps, wall-jump walls and
     // mantle ledges. Seed only jitters the colours; the layout is fixed in generate.c.
     { .triangle_budget = 4000,   .seed = 1, .blocks_x = 1, .blocks_z = 1, .block_size = 120.0f, .street_width = 0.0f, .ground_cell = 10.0f, .layout = SCENE_MOVEMENT },  // [chosen]
     // Jade agora: a 580 m floor (500 m plus the 40 m margins) holding a 224 m stem street that ends in a T on a 320 m
     // cross street, the walled cong court, the open field and the terrace. Seed only jitters the colours.
     { .triangle_budget = 60000,  .seed = 1, .blocks_x = 1, .blocks_z = 1, .block_size = 500.0f, .street_width = 0.0f, .ground_cell = 16.0f, .layout = SCENE_AGORA },   // [chosen]
+    // Vertical court: block_size is the 64 m footprint; ground() adds 8 m of apron past the perimeter wall. Every
+    // colour is fixed in DEFAULT_VERTICAL, so the seed and the cell size are unused.
+    { .triangle_budget = 4000,   .seed = 1, .blocks_x = 1, .blocks_z = 1, .block_size = 64.0f, .street_width = 0.0f, .ground_cell = 1.0f, .layout = SCENE_VERTICAL },  // [chosen]
 };
 
-// Scene 6. [doc] values come from the measured monuments in the synthesis notes; [derived] from those
+// Scene 3 (the agora). [doc] values come from the measured monuments in the synthesis notes; [derived] from those
 // and the movement numbers above; [chosen] where no source binds.
 static const AgoraSpec DEFAULT_AGORA = {
     .street_w = 16.0f,              // [doc] Erlitou's roads are 10-20 m wide
@@ -59,7 +60,7 @@ static const AgoraSpec DEFAULT_AGORA = {
     .ramp_n = 20.0f,                // [doc]
     .ramp_e = 14.0f,                // [doc]
     .ramp_w = 11.0f,                // [doc]
-    .cong_w = 16.0f,                // [derived] makes the bore 0.29 x 16 = 4.6 m, scene 5's chained wall-jump chimney
+    .cong_w = 16.0f,                // [derived] makes the bore 0.29 x 16 = 4.6 m, scene 2's chained wall-jump chimney
     .cong_h_ratio = 0.5f,           // [doc] Cong King: 8.9 cm high on a 17.4 cm collar
     .cong_bore_ratio = 0.29f,       // [doc] Cong King bore 5.0 cm on 17.4 cm
     .slot_w = 1.6f,                 // [chosen] two body widths, a threadable gap
@@ -102,7 +103,38 @@ static const AgoraSpec DEFAULT_AGORA = {
     .ground_dam = { 140, 104, 68, 255 },       // [chosen] earth embankment, a touch darker than the field
     .ground_terrace = { 160, 128, 86, 255 },   // [chosen] rammed-earth tiers, lighter than the field
 };
-#define DEFAULT_SCENE_PRESET 4   // [chosen]
+
+// Scene 4, the vertical court: a 64 x 64 m footprint stacked in four levels (ground, then three tiers of tier_h).
+// Plan axes as the agora's: +x east, -z north, the spawn at the origin looking north. East half in this spec;
+// the west half is the same plan turned 180 degrees about the spawn.
+static const VerticalSpec DEFAULT_VERTICAL = {
+    .half = 32.0f,              // [chosen] 64 m footprint
+    .tier_h = 3.2f,             // [derived] the agora's tier: under mantle_max_h (4.06 m) with the 0.6 m reach to spare
+    .street_half = 3.0f,        // [chosen] a 6 m street: narrow enough to jump across at the 3.2 m level
+    .court_half = 12.0f,        // [chosen] a 24 m ricochet court: 9.6 m walls east and west, two pillars a body-and-a-half off each
+    .shop_out = 14.0f,          // [chosen] the street-side 3.2 m terraces run from the street to x = 14
+    .spine_in = 24.0f,          // [chosen] the east rooftop lane: 8 m wide, x 24 to 32, 9.6 m up
+    .gap = 6.0f,                // [chosen] the rooftop breaks: a sprint jump clears them, a walk does not
+    .ramp_deg = 20.0f,          // [chosen] walkable (cos 20 = 0.94 > 0.7), steep enough to read as a ramp
+    .wall_t = 4.0f,             // [chosen] perimeter wall thickness
+    .wall_h = 14.4f,            // [derived] 4.5 tiers: 4.8 m over the 9.6 m roofs, past the 4.06 m mantle reach
+    .pillar_at = 8.5f,          // [chosen] pillar centres at (+-8.5, +-8.5): outside the 8 m enemy ring, 2.3 m from the walls
+    .pillar_w = 2.4f,           // [chosen]
+    .bridge_z = 26.0f,          // [chosen] the 6.4 m bridges cross the street at z = +-26
+    .bridge_w = 4.0f,           // [chosen]
+    .bridge_t = 0.8f,           // [chosen]
+    // Flat colours, one per material; no variation.
+    .ground_street = { 150, 150, 148, 255 },   // [chosen] grey stone, the agora's street colour
+    .ground_court = { 176, 174, 162, 255 },    // [chosen] pale gravel, the agora's court colour
+    .ground_earth = { 150, 112, 72, 255 },     // [chosen] brown packed earth: the apron past the wall
+    .col_low = { 160, 128, 86, 255 },          // [chosen] tier 1 terraces and ramps: rammed earth
+    .col_mid = { 128, 128, 126, 255 },         // [chosen] tier 2 halls: mid grey stone
+    .col_high = { 176, 174, 168, 255 },        // [chosen] tier 3 tower and rooftop lanes: pale grey stone
+    .col_pillar = { 118, 96, 66, 255 },        // [chosen] dark earth
+    .col_wall = { 96, 96, 94, 255 },           // [chosen] dark grey stone perimeter
+    .col_bridge = { 150, 150, 148, 255 },      // [chosen] grey stone
+};
+#define DEFAULT_SCENE_PRESET 1   // [chosen] index of the movement course, scene 2
 
 // Follower enemies, toggled with Q.
 static const EnemySpec DEFAULT_ENEMIES = {
@@ -162,7 +194,7 @@ static const Lighting DEFAULT_LIGHTING = {
     // sweep advances; the budget caps what a single frame pays.
     .vgi = 0,                   // [chosen] per-pixel bounce stays the default; the V key switches to per-vertex
     .vgi_samples = 16,          // [chosen] 16 rays per vertex reads smooth at the target view; the first sweep costs ~0.7 s of frames; while the cycle moves the key the sweep keeps running at the same per-frame slice (vgi.c)
-    .vgi_budget = 32768,        // [chosen] 8 rows a frame: one pass takes 7 frames at scene 4, and a frame grows by ~0.6 ms instead of a hitch
+    .vgi_budget = 32768,        // [chosen] 8 rows a frame: one pass takes 7 frames at the old 120k-tri town, and a frame grows by ~0.6 ms instead of a hitch
     // Work list item 3: many small lights, recorded from the emissive faces the generator already
     // emits. The toggle is the L key; it works at any hour of the cycle.
     .lights = 0,                // [chosen] lamps off by default; L turns them on at any hour
@@ -234,7 +266,7 @@ static const SkySpec DEFAULT_SKY = {
     .cycle_s = 1440.0f,
     // [chosen] 17:30: el = 0.26 puts the sun 10.8 deg up on this arc, next to the old fixed sun's
     // 9.2 deg, with the splash colour (1, 0.85, 0.66) near its (1, 0.8, 0.54) ratio, so a page opens
-    // close to the light scenes 1-6 were tuned under; sunset, dusk and the stars follow within minutes.
+    // close to the light the scenes were tuned under; sunset, dusk and the stars follow within minutes.
     .start_hour = 17.5f,
     .scrub_hours_s = 2.0f,              // [chosen] a whole day in 12 s while , or . is held
     .set_dir = { 0.55f, 0.0f, -0.82f }, // [chosen] the old fixed sun's azimuth, so evening shadows fall the way the scenes were built to show

@@ -356,7 +356,7 @@ typedef struct Lighting {
     float refl_window;      // [chosen] a glass pane, still lit by its own emission underneath
     float refl_metal;       // [chosen] lamp heads, parked car bodies, barrels
     float refl_water;       // [chosen] the fountain basin's water disc
-    float refl_jade;        // [chosen] polished jade (scene 6's cong and bi): a faint sheen, not a mirror
+    float refl_jade;        // [chosen] polished jade (the agora's cong and bi): a faint sheen, not a mirror
     // Work list item 9: importance sampling of the item-3 lights, then ReSTIR spatial and temporal
     // reuse. Every light is a candidate instead of only the four nearest to the town cell, and the
     // screen pass traces one shadow ray for the reservoir's winning light instead of four rays for
@@ -395,18 +395,18 @@ typedef struct SceneSpec {
     float block_size;       // [chosen] m, building footprint allowance
     float street_width;     // [chosen] m, street between blocks
     float ground_cell;      // [chosen] m, ground grid cell; the ground is the first thing the budget pays for
-    int layout;             // SCENE_TOWN, SCENE_MOVEMENT or SCENE_AGORA
+    int layout;             // SCENE_TOWN, SCENE_MOVEMENT, SCENE_AGORA or SCENE_VERTICAL
 } SceneSpec;
 
-// What generate_world builds for a preset: the procedural town, the movement test course, or the
-// jade agora (scene 6).
-enum SceneLayout { SCENE_TOWN, SCENE_MOVEMENT, SCENE_AGORA };
+// What generate_world builds for a preset: the procedural town, the movement test course, the jade
+// agora (scene 3) or the vertical court (scene 4).
+enum SceneLayout { SCENE_TOWN, SCENE_MOVEMENT, SCENE_AGORA, SCENE_VERTICAL };
 
-// Scenes the 1-6 keys switch between: four town sizes, smallest first, for GPU time against
-// triangle count, then the movement test course, then the jade agora.
-#define SCENE_PRESETS 6
+// Scenes the 1-4 keys switch between: the small town, the movement test course, the jade agora, then
+// the vertical court.
+#define SCENE_PRESETS 4
 
-// Scene 6, the jade agora: a movement sandbox in Liangzhu cong/bi geometry. Its layout is fixed in
+// Scene 3, the jade agora: a movement sandbox in Liangzhu cong/bi geometry. Its layout is fixed in
 // generate.c; these are the numbers the layout is measured from. Plan axes: +x east, -z north, the
 // spawn at the origin looks north up the stem street. Sources: /workspace/scene6_refs/SYNTHESIS.md
 // on the box (not in the repo).
@@ -448,6 +448,26 @@ typedef struct AgoraSpec {
     Color ground_dam;       // the diagonal dam
     Color ground_terrace;   // the terrace tiers and their ramps
 } AgoraSpec;
+
+// Scene 4, the vertical court: a compact 64 x 64 m block stacked in four levels (the ground and three tiers
+// of tier_h), with a narrow street cut through it and a ricochet court at its centre. Layout in generate.c;
+// the spawn at the origin, the street along z. The east half is the plan, the west half is the same plan
+// turned 180 degrees about the spawn. Every colour is one flat material colour.
+typedef struct VerticalSpec {
+    float half;             // m, half the footprint
+    float tier_h;           // m, one level; under mantle_max_h so every tier mantles
+    float street_half;      // m, half the street's width (x)
+    float court_half;       // m, half the ricochet court
+    float shop_out;         // m, x where the street-side terraces end
+    float spine_in;         // m, x where the rooftop lane starts (it runs to the perimeter)
+    float gap;              // m, the jump gaps in the rooftop lanes
+    float ramp_deg;         // degrees, slope of the ramps
+    float wall_t, wall_h;   // m, perimeter wall
+    float pillar_at, pillar_w;   // m, court pillar centre offset (each axis) and width
+    float bridge_z, bridge_w, bridge_t;   // m, bridge centre z, width along z, deck thickness
+    Color ground_street, ground_court, ground_earth;
+    Color col_low, col_mid, col_high, col_pillar, col_wall, col_bridge;
+} VerticalSpec;
 
 // Brute force tests every triangle per ray; above this count one frame could stall the GPU
 // long enough for the browser to drop the context.
@@ -793,7 +813,7 @@ typedef struct Tri {
     int face;
 } Tri;
 
-#define MAX_TRIANGLES 200000
+#define MAX_TRIANGLES 60000
 // raylib indices are 16-bit: one Model holds at most 65535 vertices, 21845 triangles.
 // 16384 keeps a margin and bounds the upload buffer.
 #define MESH_CHUNK_TRIS 16384
@@ -821,9 +841,9 @@ typedef struct BvhNode {
 } BvhNode;
 
 // Traversal stack depth in trace.fs; the builder makes a leaf at this depth whatever its size.
-// [chosen] The per-thread stack size sets GPU occupancy: 26 holds scene 4's depth-25 tree and beat 32 by 1.2 ms; 20 gave nothing more.
+// [chosen] The per-thread stack size sets GPU occupancy: 26 held the depth-25 tree of the old 120k-tri town and beat 32 by 1.2 ms; 20 gave nothing more.
 #define BVH_MAX_DEPTH 26
-// [chosen] A/B on scene 4: 2-tri leaves beat 4 by 3.3 ms; 1 gained under 1 ms and pushed the build to 128 ms.
+// [chosen] A/B on the old 120k-tri town: 2-tri leaves beat 4 by 3.3 ms; 1 gained under 1 ms and pushed the build to 128 ms.
 #define BVH_LEAF_TRIS 2
 // [chosen] 32 bins beat 12 by 1.6 ms; 64 was slower and cost 40 ms more build.
 #define BVH_BINS 32

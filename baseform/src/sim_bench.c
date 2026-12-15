@@ -3,8 +3,8 @@
 // generator and triangle collision grid the game uses, then feeds a fixed scripted
 // input log straight to move_tick at 64 Hz. No window, no GPU, no raylib runtime.
 //
-//   sim_bench --preset 5 --runs 20 --ticks 20000           # timing mode
-//   sim_bench --preset 5 --ticks 2000 --hash                # per-tick state dump
+//   sim_bench --preset 2 --runs 20 --ticks 20000           # timing mode
+//   sim_bench --preset 2 --ticks 2000 --hash                # per-tick state dump
 //
 // The script is one 2000-tick loop: walk up the centre ramp, return, run to the
 // wall-jump wall, chain wall jumps, cross to the mantle ledges and climb them, then
@@ -176,7 +176,7 @@ static uint64_t run_ticks(Scene *s, int ticks, int hash) {
 }
 
 int main(int argc, char **argv) {
-  int preset = 5, runs = 20, ticks = 20000, hash = 0, matched = 0;
+  int preset = 2, runs = 20, ticks = 20000, hash = 0, matched = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--preset") && i + 1 < argc) preset = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--runs") && i + 1 < argc) runs = atoi(argv[++i]);
@@ -184,7 +184,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--matched") && i + 1 < argc) matched = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--hash")) hash = 1;
     else {
-      fprintf(stderr, "usage: %s [--preset 1..6] [--runs N] [--ticks N] [--matched N] [--hash]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--preset 1..4] [--runs N] [--ticks N] [--matched N] [--hash]\n", argv[0]);
       return 2;
     }
   }

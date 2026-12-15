@@ -1,5 +1,5 @@
 // generate.c
-// Procedural low-poly town, the movement course and the jade agora: render triangles, one convex
+// Procedural low-poly town, the movement course, the jade agora and the vertical court: render triangles, one convex
 // solid per shape, and AABB ledges for the mantle.
 #include "game.h"
 #include "coremath/cm_math.h"
@@ -335,7 +335,7 @@ static void cone(int n, Vector3 base, float r, float h, Color col) {
   if (solid) { hull_loop(&hv, cap, n); hull_emit(&hv); }
 }
 
-// Scene 6's ground reads its plan: paved streets, a gravel court, rammed earth everywhere else
+// The agora's ground reads its plan: paved streets, a gravel court, rammed earth everywhere else
 // (the field included), darker outside the rampart. Cell centres decide; the cells are 16 m.
 // The cong court's centre x: east of the stem, past the stoa and an 8 m lane. Its z is fixed.
 #define AGORA_COURT_Z (-48.0f)
@@ -344,7 +344,7 @@ static float agora_court_x(void) {
   return 0.5f * a->street_w + 4.0f + a->stoa_w + 8.0f + a->court_half + a->wall_t;
 }
 
-// Scene 6's ground: each area is one flat colour of its material (DEFAULT_AGORA.ground_*), with no
+// The agora's ground: each area is one flat colour of its material (DEFAULT_AGORA.ground_*), with no
 // grid, pattern or variation. It only recolours the existing ground cells, so no geometry is added.
 // The cell still takes one jit() draw from the generator's stream, so every piece generated after
 // the ground keeps the colour it had.
@@ -365,15 +365,42 @@ static Color agora_ground(float x, float z) {
   return a->ground_dirt;
 }
 
-// A flat scene 6 surface colour that still spends the jit() draw the old colour spent, so the
+// A flat agora surface colour that still spends the jit() draw the old colour spent, so the
 // generator's stream, and every later colour, stays as it was.
 static Color flat_keep_jit(Color flat, Color old, int amt) {
   (void)jit(old, amt);
   return flat;
 }
 
+// Scene 4's ground: 25 flat rectangles, cut where the colour changes. The street (x +-street_half) runs the
+// length of the footprint, the court (+-court_half) is gravel across it, everything else is earth. No cells, so
+// the ground costs 50 triangles. One convex slab under it is the floor, as for the other scenes.
+static void vertical_ground(void) {
+  const VerticalSpec *v = &DEFAULT_VERTICAL;
+  float wo = v->half + v->wall_t, ex = wo + 4.0f;
+  float xs[6] = { -ex, -v->court_half, -v->street_half, v->street_half, v->court_half, ex };
+  float zs[6] = { -ex, -wo, -v->court_half, v->court_half, wo, ex };
+  refl_faces(gen.light->refl_ground);
+  for (int i = 0; i < 5; i++) {
+    for (int k = 0; k < 5; k++) {
+      float cx = 0.5f * (xs[i] + xs[i + 1]), cz = 0.5f * (zs[k] + zs[k + 1]);
+      Color col = v->ground_earth;
+      if (fabsf(cx) < v->court_half && fabsf(cz) < v->court_half) col = v->ground_court;
+      else if (fabsf(cx) < v->street_half && fabsf(cz) < wo) col = v->ground_street;
+      quad((Vector3){ xs[i], 0, zs[k] }, (Vector3){ xs[i], 0, zs[k + 1] }, (Vector3){ xs[i + 1], 0, zs[k] },
+           (Vector3){ xs[i + 1], 0, zs[k + 1] }, col);
+    }
+  }
+  refl_faces(0.0f);
+  Hull h;
+  hull_reset(&h);
+  hull_box(&h, (Vector3){ 0.0f, -0.5f, 0.0f }, (Vector3){ 2.0f * ex, 1.0f, 2.0f * ex });
+  hull_emit(&h);
+}
+
 // Ground grid: the only ground, emitted before every other face.
 static void ground(const SceneSpec *sp) {
+  if (sp->layout == SCENE_VERTICAL) { vertical_ground(); return; }
   float pitch = sp->block_size + sp->street_width;
   float ex = 0.5f * (float)sp->blocks_x * pitch + 40.0f;
   float ez = 0.5f * (float)sp->blocks_z * pitch + 40.0f;
@@ -709,7 +736,7 @@ static void block_props(int i, int j, const SceneSpec *sp, int pass) {
   }
 }
 
-// Movement course (preset 5). Collision is the drawn triangles, so the slope quad IS the ramp:
+// Movement course (scene 2). Collision is the drawn triangles, so the slope quad IS the ramp:
 // its contact normal tilts the capsule and moves the body up it. No collider boxes: a staircase of
 // them would replace the slope with steps. Rises toward -z (the spawn's forward), from z = zl.
 static void ramp(float x, float zl, float w, float h, float deg, Color col) {
@@ -775,7 +802,7 @@ static void movement_course(void) {
   }
 }
 
-// ---- Scene 6: the jade agora ----
+// ---- Scene 3: the jade agora ----
 // A movement sandbox in Liangzhu cong and bi geometry. Plan axes: +x east, -z north; the spawn at
 // the origin looks north up the stem street, which ends in a T on the cross street in front of the
 // terrace. Every shape is a convex solid (or a set of them): a round bore or ring is cut into
@@ -1424,6 +1451,60 @@ static void agora(void) {
     frustum(120.0f * (float)i, -292.0f + 8.0f * (float)(i * i), 1.0f, 0.0f, 46.0f, 26.0f, 20.0f, 8.0f, 0.0f, 18.0f - 4.0f * (float)(i * i), jit(EARTH, 10));
 }
 
+// ---- Scene 4: the vertical court ----
+// 64 x 64 m, four levels: the ground, then tiers at 1, 2 and 3 x tier_h. Plan (x east, z south; metres; the
+// west half is this plan turned 180 degrees about the spawn):
+//   street        x -3..3, z -32..32 at the ground, closed by the perimeter wall at both ends
+//   court         x -12..12, z -12..12: the ricochet court, 9.6 m tower walls east and west, a pillar in each corner
+//   tier 1 (3.2)  east: shops x 3..14, z 12..32 (a mantle from the street); a ramp up from the court's north-east
+//                 corner (x 3..12, z -12..-21) to a platform at z -21..-32
+//   tier 2 (6.4)  east: halls x 14..24 (south) and x 12..24 (north); bridges cross the street at z +-26
+//   tier 3 (9.6)  east: the tower x 12..32, z -12..12, and the rooftop lane x 24..32 along the wall, in three
+//                 pieces with a 6 m jump gap either side of the tower; ramps up from the halls to the tower roof
+//   perimeter     a 4 m wall 14.4 m high round the footprint
+// Every piece is a disjoint box or wedge: they touch but never overlap, so no two faces share a plane in view.
+
+// The plan mirrored through the spawn when sg < 0.
+static void vblk(int sg, float x0, float x1, float y0, float y1, float z0, float z1, Color col, int mantle) {
+  float ax = (float)sg * x0, bx = (float)sg * x1, az = (float)sg * z0, bz = (float)sg * z1;
+  block(fminf(ax, bx), fmaxf(ax, bx), y0, y1, fminf(az, bz), fmaxf(az, bz), col, mantle);
+}
+
+static void vertical(void) {
+  const VerticalSpec *v = &DEFAULT_VERTICAL;
+  float H = v->half, T = v->tier_h, sh = v->street_half, ch = v->court_half, so = v->shop_out, si = v->spine_in;
+  float L1 = T, L2 = 2.0f * T, L3 = 3.0f * T;
+  float len = T / cr_tanf(v->ramp_deg * (TAU / 360.0f));
+  for (int sg = 1; sg >= -1; sg -= 2) {
+    // South: shops on the street, a hall behind them, then the rooftop lane in two pieces round a gap.
+    vblk(sg, sh, so, 0.0f, L1, ch, H, v->col_low, 1);
+    vblk(sg, so, si, 0.0f, L2, ch, H, v->col_mid, 1);
+    vblk(sg, si, H, 0.0f, L2, ch, ch + v->gap, v->col_mid, 1);
+    vblk(sg, si, H, 0.0f, L3, ch + v->gap, H, v->col_high, 1);
+    ramp_dir((float)sg * 0.5f * (so + si), (float)sg * (ch + 0.5f * len), L2, 0.0f, (float)sg * -1.0f, si - so - 4.0f, len, T, v->col_low);
+    // The tower is the court's east wall and a 20 x 24 m roof.
+    vblk(sg, ch, H, 0.0f, L3, -ch, ch, v->col_high, 1);
+    // North: a ramp out of the court's corner onto a platform, a hall, and the rooftop lane.
+    ramp_dir((float)sg * 0.5f * (sh + ch), (float)sg * -(ch + 0.5f * len), 0.0f, 0.0f, (float)sg * -1.0f, ch - sh, len, T, v->col_low);
+    vblk(sg, sh, ch, 0.0f, L1, -H, -(ch + len), v->col_low, 1);
+    vblk(sg, ch, si, 0.0f, L2, -H, -ch, v->col_mid, 1);
+    vblk(sg, si, H, 0.0f, L2, -(ch + v->gap), -ch, v->col_mid, 1);
+    vblk(sg, si, H, 0.0f, L3, -H, -(ch + v->gap), v->col_high, 1);
+    // A bridge across the street between this half's hall and the other half's.
+    vblk(sg, -ch, so, L2 - v->bridge_t, L2, v->bridge_z - 0.5f * v->bridge_w, v->bridge_z + 0.5f * v->bridge_w, v->col_bridge, 0);
+    // A court pillar in each of this half's corners.
+    for (int k = -1; k <= 1; k += 2)
+      vblk(sg, v->pillar_at - 0.5f * v->pillar_w, v->pillar_at + 0.5f * v->pillar_w, 0.0f, L2,
+           (float)k * v->pillar_at - 0.5f * v->pillar_w, (float)k * v->pillar_at + 0.5f * v->pillar_w, v->col_pillar, 0);
+  }
+  // The perimeter wall, the corners owned by the north and south sides.
+  float wo = H + v->wall_t;
+  block(-wo, wo, 0.0f, v->wall_h, -wo, -H, v->col_wall, 0);
+  block(-wo, wo, 0.0f, v->wall_h, H, wo, v->col_wall, 0);
+  block(H, wo, 0.0f, v->wall_h, -H, H, v->col_wall, 0);
+  block(-wo, -H, 0.0f, v->wall_h, -H, H, v->col_wall, 0);
+}
+
 void generate_world(Scene *s) {
   const SceneSpec *sp = &s->spec;
   if (!s->world.tris) s->world.tris = malloc(sizeof(Tri) * MAX_TRIANGLES);
@@ -1458,9 +1539,10 @@ void generate_world(Scene *s) {
 
   ground(sp);
 
-  if (sp->layout == SCENE_MOVEMENT || sp->layout == SCENE_AGORA) {
+  if (sp->layout != SCENE_TOWN) {
     if (sp->layout == SCENE_MOVEMENT) movement_course();
-    else agora();
+    else if (sp->layout == SCENE_AGORA) agora();
+    else vertical();
     s->world.tri_count = gen.n;
     s->world.face_count = gen.faces;
     s->world.solids = gen.solids;
