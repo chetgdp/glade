@@ -274,7 +274,7 @@ typedef struct Sky {
     int scrubbing;          // a scrub key was held this frame: temporal histories restart
     float time;             // s since start, for star twinkle
     float el;               // the splash elevation parameter of the sun, for the HUD and the caches
-    int sun_step;           // index into DEFAULT_SUN_BRIGHT; the I key cycles it (0 = 1.0, the default)
+    int sun_step;           // index into DEFAULT_SUN_BRIGHT; the I key cycles it (starts at DEFAULT_SUN_STEP, 0.5)
     SkyBlock block;
 } Sky;
 
@@ -428,6 +428,25 @@ typedef struct AgoraSpec {
     float rampart_h, rampart_top, rampart_deg;   // the outer earthen rampart
     float rampart_x, rampart_s, rampart_n;   // m, its crest lines: x = +-rampart_x, z = rampart_s; hills from rampart_n
     float plinth_pitch;     // m, spacing of the bronze ding plinths along the streets
+    // Where the district pieces stand (they were literals in generate.c; the ground plan reads the same values).
+    float forum_x, forum_z, forum_hx, forum_hz, forum_bd;   // m, the forum piazza's centre, half sizes and basilica depth
+    float yard_x, yard_z, yard_hx, yard_hz;                 // m, the north-east courtyard compound's centre and half sizes
+    float dam_x0, dam_z0, dam_x1, dam_z1;                   // m, the diagonal dam's two ends
+    // Ground plan. Every piece is a render-only flat decal a few cm over the one collision floor, so
+    // nothing in it can catch a foot; heights are layered so decals that share ground never share a plane.
+    float pave_y, inlay_y, kerb_y;   // m, paving slabs, inlays, kerb blocks over the floor
+    float kerb_w, line_w, axis_w, band_w;   // m, kerb band, bronze line, jade axis strip, cong band widths
+    float course_len;       // m, one paving course along a street
+    float medal_r;          // m, radius of the bronze station disc on the axis
+    float medal_ratio;      // inscribed circle over the square's half side in a medallion
+    float tone_var;         // fraction, slab-to-slab tone variation
+    float slab_w, slab_d;   // m, forum paving slab
+    float field_cell;       // m, the open field's ground cell
+    float field_var;        // fraction, rammed-earth tone variation over the field
+    float court_ring_r;     // m, the court's bi circle; the square wraps it
+    float lane_dash, lane_pitch, lane_edge;   // m, roof lane centre dash, its pitch, edge band width
+    float chevron_pitch;    // m, spacing of the direction chevrons on a lane
+    int ring_seg;           // segments of a ring inlay
 } AgoraSpec;
 
 // Brute force tests every triangle per ray; above this count one frame could stall the GPU

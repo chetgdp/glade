@@ -344,6 +344,10 @@ static float agora_court_x(void) {
   return 0.5f * a->street_w + 4.0f + a->stoa_w + 8.0f + a->court_half + a->wall_t;
 }
 
+static float gnoise(float x, float z, float scale);
+static Color scale_col(Color c, float f);
+static void agora_ground_plan(void);
+
 static Color agora_ground(float x, float z, int odd) {
   const AgoraSpec *a = &DEFAULT_AGORA;
   float sw = 0.5f * a->street_w, cz = a->stem_n - sw;
@@ -355,6 +359,40 @@ static Color agora_ground(float x, float z, int odd) {
   if (court) return odd ? (Color){ 176, 180, 164, 255 } : (Color){ 164, 170, 154, 255 };
   if (outside) return odd ? (Color){ 140, 124, 96, 255 } : (Color){ 132, 118, 92, 255 };
   return odd ? (Color){ 184, 164, 126, 255 } : (Color){ 174, 156, 120, 255 };
+}
+
+// One agora ground cell. The paved and court cells are single flat colours under their decals; the
+// earth is value noise at three scales, so the open field reads as packed ground with slow large
+// patches, never as a grid: its cells are split to field_cell and each takes the noise at its centre
+// (a tone step between neighbours of ~1%, below what the eye reads at speed). The cell still takes
+// exactly one jit() from the generator's stream, so no piece after it changes colour.
+static void agora_ground_cell(float x0, float x1, float z0, float z1, int odd) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float sw = 0.5f * a->street_w, cz = a->stem_n - sw, mx = 0.5f * (x0 + x1), mz = 0.5f * (z0 + z1);
+  Color base = agora_ground(mx, mz, odd);
+  int paved = (fabsf(mx) < sw && mz > a->stem_n && mz < a->stem_s + 8.0f) || (fabsf(mz - cz) < sw && fabsf(mx) < a->cross_half);
+  int court = fabsf(mx - agora_court_x()) < a->court_half && fabsf(mz - AGORA_COURT_Z) < a->court_half;
+  (void)jit(base, 10);
+  if (paved || court) {
+    // [chosen] one pale stone base under all the paving, and a gravel court a hair brighter than the old pair's mean.
+    Color c = paved ? (Color){ 198, 192, 172, 255 } : (Color){ 170, 169, 158, 255 };
+    quad((Vector3){ x0, 0, z0 }, (Vector3){ x0, 0, z1 }, (Vector3){ x1, 0, z0 }, (Vector3){ x1, 0, z1 }, c);
+    return;
+  }
+  int outside = fabsf(mx) > a->rampart_x || mz > a->rampart_s || mz < a->rampart_n;
+  int n = (!outside && a->field_cell > 0.0f) ? (int)((x1 - x0) / a->field_cell + 0.5f) : 1;
+  if (n < 1) n = 1;
+  float sx = (x1 - x0) / (float)n, sz = (z1 - z0) / (float)n;
+  for (int i = 0; i < n; i++) {
+    for (int j = 0; j < n; j++) {
+      float xa = x0 + sx * (float)i, za = z0 + sz * (float)j, xc = xa + 0.5f * sx, zc = za + 0.5f * sz;
+      float v = 0.60f * gnoise(xc, zc, 96.0f) + 0.28f * gnoise(xc + 41.0f, zc - 17.0f, 40.0f) + 0.12f * gnoise(xc - 7.0f, zc + 29.0f, 16.0f);
+      float t = 1.0f + a->field_var * v;
+      Color e = outside ? (Color){ 136, 121, 94, 255 } : (Color){ 179, 160, 123, 255 };   // the old pair's means
+      e = scale_col(e, t);
+      quad((Vector3){ xa, 0, za }, (Vector3){ xa, 0, za + sz }, (Vector3){ xa + sx, 0, za }, (Vector3){ xa + sx, 0, za + sz }, e);
+    }
+  }
 }
 
 // Ground grid: the only ground, emitted before every other face.
@@ -376,7 +414,10 @@ static void ground(const SceneSpec *sp) {
       float x0 = (float)i * cell + ox, x1 = x0 + cell;
       float z0 = (float)k * cell, z1 = z0 + cell;
       Color base = ((i + k) & 1) ? STONE : (Color){ 182, 176, 160, 255 };
-      if (sp->layout == SCENE_AGORA) base = agora_ground(0.5f * (x0 + x1), 0.5f * (z0 + z1), (i + k) & 1);
+      if (sp->layout == SCENE_AGORA) {
+        agora_ground_cell(x0, x1, z0, z1, (i + k) & 1);
+        continue;
+      }
       quad((Vector3){ x0, 0, z0 }, (Vector3){ x0, 0, z1 }, (Vector3){ x1, 0, z0 }, (Vector3){ x1, 0, z1 }, jit(base, 10));
     }
   }
@@ -1115,6 +1156,404 @@ static void pier(float x, float y0, float z, float w, float h) {
   loft(b, t, 4, JADE, 0);
 }
 
+// ---- Scene 6's ground plan ----
+// Everything here is a render-only flat decal a few cm over the one collision floor ground() lays
+// (the floor hull is the only thing the capsule ever meets), so frictionless slides and bunny hops
+// cannot catch on an inlay: there is nothing to catch on. Pieces that share ground never share a
+// plane, and pieces on the same layer never overlap, so there is nothing to z-fight but the floor
+// cell underneath, which the decal hides. A material here is an albedo plus one reflection factor
+// (stone wet like the street, jade polished, bronze metal, earth matte); the renderer has no other
+// per-face PBR channel, and the factor is the one it traces.
+enum { GM_STONE, GM_STONE_LT, GM_STONE_DK, GM_JADE_PALE, GM_JADE_DEEP, GM_BRONZE, GM_RED, GM_EARTH };
+
+static Color scale_col(Color c, float f) {
+  float r = c.r * f, g = c.g * f, b = c.b * f;
+  return (Color){ (unsigned char)(r > 255.0f ? 255.0f : r), (unsigned char)(g > 255.0f ? 255.0f : g),
+                  (unsigned char)(b > 255.0f ? 255.0f : b), 255 };
+}
+
+// Sets the reflection factor for the faces that follow and returns the material's albedo.
+static Color gm(int m, float tone) {
+  const Lighting *l = gen.light;
+  Color c = STONE;
+  float r = 0.0f;
+  switch (m) {
+    case GM_STONE:     c = STONE; r = l->refl_ground; break;
+    case GM_STONE_LT:  c = scale_col(STONE, 1.07f); r = l->refl_ground; break;   // [derived] a worn, paler course
+    case GM_STONE_DK:  c = scale_col(STONE, 0.82f); r = l->refl_ground; break;   // [derived] the banded kerb's dark block
+    case GM_JADE_PALE: c = JADE_PALE; r = l->refl_jade; break;
+    case GM_JADE_DEEP: c = JADE_DEEP; r = l->refl_jade; break;
+    case GM_BRONZE:    c = BRONZE; r = l->refl_metal; break;
+    case GM_RED:       c = EARTH_RED; break;
+    case GM_EARTH:     c = scale_col(EARTH, 0.9f); break;
+  }
+  refl_faces(r);
+  return scale_col(c, tone);
+}
+
+// Position hash and value noise for tones: no gen.rng, so the plan can never move another piece's colour.
+static float ghash(int x, int z) {
+  uint32_t h = (uint32_t)x * 374761393u + (uint32_t)z * 668265263u + 0x9E3779B9u;
+  h = (h ^ (h >> 13)) * 1274126177u;
+  h ^= h >> 16;
+  return (float)(h >> 8) * (1.0f / 16777216.0f);
+}
+
+static float gnoise(float x, float z, float scale) {
+  float fx = x / scale, fz = z / scale;
+  int ix = (int)floorf(fx), iz = (int)floorf(fz);
+  float tx = fx - (float)ix, tz = fz - (float)iz;
+  tx = tx * tx * (3.0f - 2.0f * tx);
+  tz = tz * tz * (3.0f - 2.0f * tz);
+  float a = ghash(ix, iz), b = ghash(ix + 1, iz), c = ghash(ix, iz + 1), d = ghash(ix + 1, iz + 1);
+  return 2.0f * ((a + (b - a) * tx) + ((c + (d - c) * tx) - (a + (b - a) * tx)) * tz) - 1.0f;
+}
+
+static void gp_tri(Vector3 a, Vector3 b, Vector3 c, Color col, int face) {
+  Vector3 n = Vector3CrossProduct(Vector3Subtract(b, a), Vector3Subtract(c, a));
+  if (n.y < 0.0f) { Vector3 t = b; b = c; c = t; }   // decals face up, whatever order the loop came in
+  tri_face(a, b, c, col, face);
+}
+
+// A convex polygon as one flat face.
+static void gp_fan(const Vector3 *p, int n, Color col) {
+  if (!fits(n - 2)) return;
+  int f = gen.faces++;
+  for (int i = 1; i + 1 < n; i++) gp_tri(p[0], p[i], p[i + 1], col, f);
+}
+
+static void gp_rect(float x0, float x1, float z0, float z1, float y, Color col) {
+  if (x1 - x0 < 1e-4f || z1 - z0 < 1e-4f) return;
+  Vector3 p[4] = { { x0, y, z0 }, { x0, y, z1 }, { x1, y, z1 }, { x1, y, z0 } };
+  gp_fan(p, 4, col);
+}
+
+// Ring (or disc, r0 = 0) of seg wedges; mb >= 0 alternates two materials, the cong band's rhythm.
+static void gp_ring(float cx, float cz, float r0, float r1, int seg, float y, int ma, int mb) {
+  for (int i = 0; i < seg && !gen.full; i++) {
+    float t0 = TAU * (float)i / (float)seg, t1 = TAU * (float)(i + 1) / (float)seg;
+    Vector3 p[4];
+    int n = 0;
+    if (r0 > 0.0f) {
+      p[n++] = (Vector3){ cx + r0 * cr_cosf(t0), y, cz + r0 * cr_sinf(t0) };
+      p[n++] = (Vector3){ cx + r0 * cr_cosf(t1), y, cz + r0 * cr_sinf(t1) };
+    } else {
+      p[n++] = (Vector3){ cx, y, cz };
+    }
+    p[n++] = (Vector3){ cx + r1 * cr_cosf(t1), y, cz + r1 * cr_sinf(t1) };
+    p[n++] = (Vector3){ cx + r1 * cr_cosf(t0), y, cz + r1 * cr_sinf(t0) };
+    gp_fan(p, n, gm((i & 1) && mb >= 0 ? mb : ma, 1.0f));
+  }
+}
+
+// The square of half side `half` minus the inscribed circle of radius r: four corner fields, each a
+// fan from its square corner over n arc steps (the whole arc is visible from the corner).
+static void gp_spandrel(float cx, float cz, float half, float r, int n, float y, Color col) {
+  for (int q = 0; q < 4 && !gen.full; q++) {
+    float sx = (q & 1) ? -1.0f : 1.0f, sz = (q & 2) ? -1.0f : 1.0f;
+    if (!fits(n + 2)) return;
+    Vector3 corner = { cx + sx * half, y, cz + sz * half };
+    int f = gen.faces++;
+    Vector3 prev = { cx + sx * r, y, cz };
+    gp_tri(corner, (Vector3){ cx + sx * half, y, cz }, prev, col, f);
+    for (int k = 1; k <= n; k++) {
+      float t = 0.5f * PI * (float)k / (float)n;
+      Vector3 cur = { cx + sx * r * cr_cosf(t), y, cz + sz * r * cr_sinf(t) };
+      gp_tri(corner, prev, cur, col, f);
+      prev = cur;
+    }
+    gp_tri(corner, prev, (Vector3){ cx, y, cz + sz * half }, col, f);
+  }
+}
+
+// Square wrapping circle wrapping a bi wrapping a square: a red-earth frame, earth-toned corner
+// fields, a bronze circle line, the pale-jade bi at the early large-hole ratio, and in its hole a
+// deep-jade square (the cong) holding a bronze disc. Used where the axis halts: the T, the spawn,
+// the forum, the courtyard.
+static void medallion(float cx, float cz, float half, float yb) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float inner = 0.9f * half, rc = a->medal_ratio * half, rh = a->bi_hole * rc;
+  float y0 = yb, y1 = yb + (a->inlay_y - a->pave_y);   // base layer and inlay layer, one inlay step apart
+  Color red = gm(GM_RED, 1.0f);
+  gp_rect(cx - half, cx + half, cz + inner, cz + half, y1, red);
+  gp_rect(cx - half, cx + half, cz - half, cz - inner, y1, red);
+  gp_rect(cx - half, cx - inner, cz - inner, cz + inner, y1, red);
+  gp_rect(cx + inner, cx + half, cz - inner, cz + inner, y1, red);
+  gp_spandrel(cx, cz, inner, rc, 8, y0, gm(GM_STONE_DK, 1.0f));
+  gp_ring(cx, cz, 0.9f * rc, rc, a->ring_seg, y1, GM_BRONZE, -1);
+  gp_ring(cx, cz, rh, 0.9f * rc, a->ring_seg, y1, GM_JADE_PALE, -1);
+  gp_ring(cx, cz, 0.0f, rh, a->ring_seg, y0, GM_STONE_LT, -1);
+  float sq = rh * 0.70710678f;
+  gp_rect(cx - sq, cx + sq, cz - sq, cz + sq, y1, gm(GM_JADE_DEEP, 1.0f));
+  gp_ring(cx, cz, 0.0f, 0.5f * sq, 16, y1 + 0.015f, GM_BRONZE, -1);
+}
+
+// A street's cross-section runs from the axis out: a deep-jade ribbon, bronze lines, a cong band of
+// red and pale bars, two lanes of paving courses in running bond, and the banded kerb. ax = 1 runs
+// the street along x with its centre line at z = cl, 0 along z with it at x = cl; t runs along it.
+static Vector3 st_pt(int ax, float cl, float t, float u, float y) {
+  return ax ? (Vector3){ t, y, cl + u } : (Vector3){ cl + u, y, t };
+}
+
+static void st_rect(int ax, float cl, float t0, float t1, float u0, float u1, float y, Color col) {
+  if (t1 - t0 < 1e-4f) return;
+  Vector3 p[4] = { st_pt(ax, cl, t0, u0, y), st_pt(ax, cl, t0, u1, y), st_pt(ax, cl, t1, u1, y), st_pt(ax, cl, t1, u0, y) };
+  gp_fan(p, 4, col);
+}
+
+// Courses of length len, banded by index parity, offset by off; mat0/mat1 alternate, tone varies.
+static void st_courses(int ax, float cl, float t0, float t1, float u0, float u1, float len, float off, float y,
+                       int mat0, int mat1, float var, int key) {
+  int i0 = (int)floorf((t0 - off) / len), i1 = (int)ceilf((t1 - off) / len);
+  for (int i = i0; i < i1 && !gen.full; i++) {
+    float a = fmaxf(t0, off + (float)i * len), b = fminf(t1, off + (float)(i + 1) * len);
+    st_rect(ax, cl, a, b, u0, u1, y, gm((i & 1) ? mat1 : mat0, 1.0f + var * (2.0f * ghash(i, key) - 1.0f)));
+  }
+}
+
+static void street(int ax, float cl, float t0, float t1) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float sw = 0.5f * a->street_w, ah = 0.5f * a->axis_w, L = a->course_len;
+  float u_fl = ah + a->line_w, u_band = u_fl + a->band_w, u_l2 = u_band + a->line_w;
+  float u_out = sw - a->kerb_w - a->line_w, lane = 0.5f * (u_out - u_l2);
+  int salt = ax * 7919 + (int)cl;
+  st_rect(ax, cl, t0, t1, -ah, ah, a->inlay_y, gm(GM_JADE_DEEP, 1.0f));
+  for (int s = -1; s <= 1; s += 2) {
+    float f = (float)s;
+    float bu0 = fminf(f * ah, f * u_fl), bu1 = fmaxf(f * ah, f * u_fl);
+    st_rect(ax, cl, t0, t1, bu0, bu1, a->inlay_y, gm(GM_BRONZE, 1.0f));
+    float lu0 = fminf(f * u_band, f * u_l2), lu1 = fmaxf(f * u_band, f * u_l2);
+    st_rect(ax, cl, t0, t1, lu0, lu1, a->inlay_y, gm(GM_BRONZE, 1.0f));
+    // The cong band's bars are two courses long, so they read as a slow ladder at 20 m/s, not a flicker.
+    st_courses(ax, cl, t0, t1, fminf(f * u_fl, f * u_band), fmaxf(f * u_fl, f * u_band), 2.0f * L, 0.0f, a->pave_y,
+               GM_RED, GM_STONE_LT, 0.0f, salt);
+    st_courses(ax, cl, t0, t1, fminf(f * u_l2, f * (u_l2 + lane)), fmaxf(f * u_l2, f * (u_l2 + lane)), L, 0.0f, a->pave_y,
+               GM_STONE, GM_STONE_LT, a->tone_var, salt + s * 3 + 1);
+    st_courses(ax, cl, t0, t1, fminf(f * (u_l2 + lane), f * u_out), fmaxf(f * (u_l2 + lane), f * u_out), L, 0.5f * L,
+               a->pave_y, GM_STONE, GM_STONE_LT, a->tone_var, salt + s * 3 + 2);
+    st_rect(ax, cl, t0, t1, fminf(f * u_out, f * (u_out + a->line_w)), fmaxf(f * u_out, f * (u_out + a->line_w)),
+            a->inlay_y, gm(GM_BRONZE, 1.0f));
+    st_courses(ax, cl, t0, t1, fminf(f * (sw - a->kerb_w), f * sw), fmaxf(f * (sw - a->kerb_w), f * sw), L, 0.0f,
+               a->kerb_y, GM_STONE_DK, GM_STONE, 0.0f, salt + s * 3 + 3);
+  }
+  // A bronze disc with a pale square in it on the axis every plinth pitch, clear of the ends.
+  for (float t = ceilf(t0 / a->plinth_pitch) * a->plinth_pitch; t <= t1 + 1e-3f; t += a->plinth_pitch) {
+    if (t - t0 < a->medal_r + 0.5f || t1 - t < a->medal_r + 0.5f) continue;
+    Vector3 c = st_pt(ax, cl, t, 0.0f, 0.0f);
+    gp_ring(c.x, c.z, 0.0f, a->medal_r, 12, a->inlay_y + 0.015f, GM_BRONZE, -1);
+    float h = 0.5f * a->medal_r;
+    gp_rect(c.x - h, c.x + h, c.z - h, c.z + h, a->inlay_y + 0.030f, gm(GM_JADE_PALE, 1.0f));
+  }
+}
+
+// An oriented rectangle: t along (ux, uz), s across it.
+static void gp_obb(float cx, float cz, float ux, float uz, float t0, float t1, float s0, float s1, float y, Color col) {
+  if (t1 - t0 < 1e-4f || s1 - s0 < 1e-4f) return;
+  float vx = -uz, vz = ux;
+  Vector3 p[4] = { { cx + ux * t0 + vx * s0, y, cz + uz * t0 + vz * s0 }, { cx + ux * t0 + vx * s1, y, cz + uz * t0 + vz * s1 },
+                   { cx + ux * t1 + vx * s1, y, cz + uz * t1 + vz * s1 }, { cx + ux * t1 + vx * s0, y, cz + uz * t1 + vz * s0 } };
+  gp_fan(p, 4, col);
+}
+
+// A running lane's marks, centred (cx, cz), pointing along (ux, uz): a red-earth band on each edge, a
+// dash of pale jade down the middle, and a deep-jade chevron every chevron_pitch pointing the way
+// the lane runs, so a lane reads from the air as a road with a direction at 20 m/s.
+static void lane_marks(float cx, float cz, float ux, float uz, float hl, float hw, float y) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float vx = -uz, vz = ux, e = a->lane_edge;
+  Color red = gm(GM_RED, 1.0f);
+  gp_obb(cx, cz, ux, uz, -hl, hl, hw - e, hw, y, red);
+  gp_obb(cx, cz, ux, uz, -hl, hl, -hw, -hw + e, y, red);
+  float cw = fminf(2.0f, hw - e - 0.3f), cd = 2.0f, ck = 1.13f;
+  float ends = 3.6f;   // clear of the roof's ends
+  Color deep = gm(GM_JADE_DEEP, 1.0f);
+  for (float tc = -hl + 0.5f * a->chevron_pitch; tc < hl - ends; tc += a->chevron_pitch) {
+    float tt = tc + 1.5f;   // the tip
+    float ta = tt - cd, tk = ta - ck, tn = tt - ck;
+    Vector3 T = { cx + ux * tt, y, cz + uz * tt };
+    Vector3 A = { cx + ux * ta + vx * cw, y, cz + uz * ta + vz * cw }, Ak = { cx + ux * tk + vx * cw, y, cz + uz * tk + vz * cw };
+    Vector3 B = { cx + ux * ta - vx * cw, y, cz + uz * ta - vz * cw }, Bk = { cx + ux * tk - vx * cw, y, cz + uz * tk - vz * cw };
+    Vector3 N = { cx + ux * tn, y, cz + uz * tn };
+    Vector3 q0[4] = { T, A, Ak, N }, q1[4] = { T, N, Bk, B };
+    gp_fan(q0, 4, deep);
+    gp_fan(q1, 4, deep);
+  }
+  Color pale = gm(GM_JADE_PALE, 1.0f);
+  for (float td = -hl + 0.5f * a->lane_pitch; td < hl - 0.5f * a->lane_dash; td += a->lane_pitch) {
+    float k = (td + hl - 0.5f * a->chevron_pitch) / a->chevron_pitch;
+    float nc = -hl + 0.5f * a->chevron_pitch + floorf(k + 0.5f) * a->chevron_pitch;
+    if (fabsf(td - nc) < 4.0f && nc < hl - ends && nc > -hl) continue;
+    if (td < -hl + ends * 0.5f) continue;
+    gp_obb(cx, cz, ux, uz, td - 0.5f * a->lane_dash, td + 0.5f * a->lane_dash, -a->line_w, a->line_w, y, pale);
+  }
+}
+
+// ---- the plazas ----
+
+// Courtyard medallion and the court rings read from the same pieces; the forum adds slabs.
+static void forum_ground(float cx, float cz) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float x0 = cx - a->forum_hx + 2.0f, x1 = cx + a->forum_hx - 2.0f, z0 = cz - a->forum_hz, z1 = cz + a->forum_hz;
+  // Travertine slabs in running bond: every second row starts half a slab in.
+  int rows = (int)((z1 - z0) / a->slab_d + 0.5f);
+  for (int r = 0; r < rows && !gen.full; r++) {
+    float za = z0 + (float)r * a->slab_d, zb = za + a->slab_d;
+    float off = (r & 1) ? 0.5f * a->slab_w : 0.0f;
+    st_courses(1, 0.0f, x0, x1, za, zb, a->slab_w, off, a->pave_y, GM_STONE, GM_STONE_LT, 2.0f * a->tone_var, r + 101);
+  }
+  // A bronze border line, a metre and a half in, and the axis between the three medallions.
+  float b = 1.5f, lw = a->line_w;
+  Color bz = gm(GM_BRONZE, 1.0f);
+  gp_rect(x0 + b, x1 - b, z0 + b, z0 + b + lw, a->inlay_y, bz);
+  gp_rect(x0 + b, x1 - b, z1 - b - lw, z1 - b, a->inlay_y, bz);
+  gp_rect(x0 + b, x0 + b + lw, z0 + b + lw, z1 - b - lw, a->inlay_y, bz);
+  gp_rect(x1 - b - lw, x1 - b, z0 + b + lw, z1 - b - lw, a->inlay_y, bz);
+  float half = 0.5f * a->street_w, mx[3] = { cx - 30.0f, cx, cx + 30.0f };
+  for (int i = 0; i < 3 && !gen.full; i++) medallion(mx[i], cz, half, a->inlay_y);   // over the slabs, so a layer higher
+  float ah = 0.5f * a->axis_w, ib = x0 + b + lw, ie = x1 - b - lw;
+  Color jd = gm(GM_JADE_DEEP, 1.0f);
+  float seg[4][2] = { { ib, mx[0] - half }, { mx[0] + half, mx[1] - half }, { mx[1] + half, mx[2] - half }, { mx[2] + half, ie } };
+  for (int i = 0; i < 4; i++) gp_rect(seg[i][0], seg[i][1], cz - ah, cz + ah, a->inlay_y, jd);
+  // The honorary columns stand on dark plinth squares.
+  Color dk = gm(GM_STONE_DK, 1.0f);
+  for (int i = 0; i < 7; i++) {
+    float x = cx - 42.0f + 14.0f * (float)i, z = cz + a->forum_hz - 8.0f;
+    gp_rect(x - 1.6f, x + 1.6f, z - 1.6f, z + 1.6f, a->inlay_y, dk);
+  }
+}
+
+// The court: red-earth frame, earth corner fields round a cong-band ring (alternating deep and pale
+// jade bars), a thin bronze ring, a bi ring, an altar band round the great cong, and stone paths
+// through the gates, over the rings.
+static void court_ground(float cx, float cz) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float in = a->court_half, f1 = in - 1.0f, f0 = f1 - 1.2f, R = a->court_ring_r;
+  float yp = a->pave_y, yi = a->inlay_y, yh = a->inlay_y + 0.015f;
+  Color red = gm(GM_RED, 1.0f);
+  gp_rect(cx - f1, cx + f1, cz + f0, cz + f1, yi, red);
+  gp_rect(cx - f1, cx + f1, cz - f1, cz - f0, yi, red);
+  gp_rect(cx - f1, cx - f0, cz - f0, cz + f0, yi, red);
+  gp_rect(cx + f0, cx + f1, cz - f0, cz + f0, yi, red);
+  gp_spandrel(cx, cz, f0, R, 10, yp, gm(GM_EARTH, 1.0f));
+  gp_ring(cx, cz, R - 1.3f, R, 40, yi, GM_JADE_DEEP, GM_JADE_PALE);
+  gp_ring(cx, cz, 22.4f, 22.9f, a->ring_seg, yi, GM_BRONZE, -1);
+  gp_ring(cx, cz, 16.0f, 17.2f, a->ring_seg, yi, GM_JADE_PALE, -1);
+  float g0 = 0.5f * a->cong_w + 0.6f, g1 = g0 + 1.2f;
+  gp_rect(cx - g1, cx + g1, cz + g0, cz + g1, yi, red);
+  gp_rect(cx - g1, cx + g1, cz - g1, cz - g0, yi, red);
+  gp_rect(cx - g1, cx - g0, cz - g0, cz + g0, yi, red);
+  gp_rect(cx + g0, cx + g1, cz - g0, cz + g0, yi, red);
+  // Paths 3.2 m wide: west and east through the gates, north and south through the 6 m gates.
+  Color path = gm(GM_STONE_LT, 1.0f);
+  float pw = 1.6f, mid = in + 0.5f * a->wall_t;
+  gp_rect(cx - mid - 1.5f, cx - g1, cz - pw, cz + pw, yh, path);
+  gp_rect(cx + g1, cx + mid + 1.5f, cz - pw, cz + pw, yh, path);
+  for (int s = -1; s <= 1; s += 2) {
+    float x = cx + 16.0f * (float)s;
+    gp_rect(x - pw, x + pw, cz + 17.2f, cz + mid + 1.5f, yh, path);
+    gp_rect(x - pw, x + pw, cz - mid - 1.5f, cz - 17.2f, yh, path);
+  }
+}
+
+// ---- the terrace ----
+
+// A ramp's ribbon rising toward -z from (z_lo, y_lo) to (z_hi, y_hi): a deep-jade centre strip with
+// bronze flanks and bronze cross ticks, lying 3 cm over the slope (the slope is only a few degrees).
+static void ramp_marks(float z_lo, float z_hi, float y_lo, float y_hi, float hw, float tick) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float lift = 0.03f, cw = 0.5f * a->axis_w, fw = cw + a->line_w;
+  float len = z_lo - z_hi, rise = y_hi - y_lo;
+#define RY(z) (y_lo + rise * (z_lo - (z)) / len + lift)
+  Color jd = gm(GM_JADE_DEEP, 1.0f), bz = gm(GM_BRONZE, 1.0f);
+  Vector3 p[4];
+  float xa[3][2] = { { -cw, cw }, { cw, fw }, { -fw, -cw } };
+  for (int i = 0; i < 3; i++) {
+    p[0] = (Vector3){ xa[i][0], RY(z_lo), z_lo };
+    p[1] = (Vector3){ xa[i][1], RY(z_lo), z_lo };
+    p[2] = (Vector3){ xa[i][1], RY(z_hi), z_hi };
+    p[3] = (Vector3){ xa[i][0], RY(z_hi), z_hi };
+    gp_fan(p, 4, i ? bz : jd);
+  }
+  for (float z = z_lo - 0.5f * tick; z > z_hi + 0.5f * tick; z -= tick) {
+    float za = z - 0.15f, zb = z + 0.15f;
+    float xs[2][2] = { { fw + 0.3f, hw - 0.6f }, { -(hw - 0.6f), -(fw + 0.3f) } };
+    for (int s = 0; s < 2; s++) {
+      p[0] = (Vector3){ xs[s][0], RY(zb), zb };
+      p[1] = (Vector3){ xs[s][1], RY(zb), zb };
+      p[2] = (Vector3){ xs[s][1], RY(za), za };
+      p[3] = (Vector3){ xs[s][0], RY(za), za };
+      gp_fan(p, 4, bz);
+    }
+  }
+#undef RY
+}
+
+static void terrace_ground(float cz_front) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float hw = 0.5f * a->terrace_w, d = a->terrace_d, th = a->tier_h;
+  float z0 = cz_front, z1 = cz_front - d;
+  // Each tier's top edge carries a red and pale banded rim, a metre wide in 4 m bars; the front rim
+  // breaks for the axial ramp, and the lowest tier's sides for the east and west ramps.
+  for (int k = 0; k < 3 && !gen.full; k++) {
+    float ix = a->tier_inset_x * (float)k, iz = a->tier_inset_z * (float)k;
+    float top = th * (float)(k + 1) - (k == 2 ? 0.8f : 0.0f), y = top + a->pave_y;
+    float xa = -hw + ix, xb = hw - ix, za = z1 + iz, zb = z0 - iz, L = a->course_len;
+    float gx = 4.2f, nx = 3.2f;   // the half gaps at the south ramp and the north ramp (k = 0 only)
+    st_courses(1, zb, xa, -gx, -1.0f, 0.0f, L, 0.0f, y, GM_RED, GM_STONE_LT, 0.0f, 11 + k);
+    st_courses(1, zb, gx, xb, -1.0f, 0.0f, L, 0.0f, y, GM_RED, GM_STONE_LT, 0.0f, 12 + k);
+    float gn = (k == 0) ? nx : 0.0f;
+    st_courses(1, za, xa, -gn, 0.0f, 1.0f, L, 0.0f, y, GM_RED, GM_STONE_LT, 0.0f, 13 + k);
+    st_courses(1, za, gn, xb, 0.0f, 1.0f, L, 0.0f, y, GM_RED, GM_STONE_LT, 0.0f, 14 + k);
+    // The sides: the strip's fixed coordinate is x, so run along z with x = const. The lowest tier's
+    // side ramps are 5 and 4 m wide on the middle of the side.
+    float zm = 0.5f * (z0 + z1), ge = (k == 0) ? 2.7f : 0.0f, gw = (k == 0) ? 2.2f : 0.0f;
+    st_courses(0, xb, za + 1.0f, zm - ge, -1.0f, 0.0f, L, 0.0f, y, GM_RED, GM_STONE_LT, 0.0f, 15 + k);
+    st_courses(0, xb, zm + ge, zb - 1.0f, -1.0f, 0.0f, L, 0.0f, y, GM_RED, GM_STONE_LT, 0.0f, 16 + k);
+    st_courses(0, xa, za + 1.0f, zm - gw, 0.0f, 1.0f, L, 0.0f, y, GM_RED, GM_STONE_LT, 0.0f, 17 + k);
+    st_courses(0, xa, zm + gw, zb - 1.0f, 0.0f, 1.0f, L, 0.0f, y, GM_RED, GM_STONE_LT, 0.0f, 18 + k);
+  }
+  ramp_marks(z0 + a->ramp_s, z0, 0.0f, th, 4.0f, 4.0f);
+  for (int k = 1; k < 3; k++) {
+    float iz = a->tier_inset_z * (float)k;
+    ramp_marks(z0 - iz + a->tier_inset_z, z0 - iz, th * (float)k, th * (float)(k + 1), 4.0f, 2.5f);
+  }
+}
+
+// ---- the dam ----
+
+static void dam_ground(float x0, float z0, float x1, float z1) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float dx = x1 - x0, dz = z1 - z0, len = sqrtf(dx * dx + dz * dz), ux = dx / len, uz = dz / len;
+  float cx = 0.5f * (x0 + x1), cz = 0.5f * (z0 + z1);
+  float side = a->dam_h / cr_tanf(a->dam_side_deg * (TAU / 360.0f)), end = a->dam_h / cr_tanf(a->dam_end_deg * (TAU / 360.0f));
+  float hl = 0.5f * len, hw = 0.5f * a->dam_top, fl = hl + end, fw = hw + side, tw = 0.8f;
+  lane_marks(cx, cz, ux, uz, hl - 0.5f, hw, a->dam_h + a->inlay_y);
+  Color red = gm(GM_RED, 1.0f);
+  gp_obb(cx, cz, ux, uz, -fl - tw, fl + tw, fw, fw + tw, a->pave_y, red);
+  gp_obb(cx, cz, ux, uz, -fl - tw, fl + tw, -fw - tw, -fw, a->pave_y, red);
+  gp_obb(cx, cz, ux, uz, fl, fl + tw, -fw, fw, a->pave_y, red);
+  gp_obb(cx, cz, ux, uz, -fl - tw, -fl, -fw, fw, a->pave_y, red);
+}
+
+// ---- the whole plan ----
+
+static void agora_ground_plan(void) {
+  const AgoraSpec *a = &DEFAULT_AGORA;
+  float sw = 0.5f * a->street_w, cross_c = a->stem_n - sw;
+  street(0, 0.0f, a->stem_n, -sw);   // the stem, either side of the spawn medallion
+  street(0, 0.0f, sw, a->stem_s);
+  street(1, cross_c, -a->cross_half, -sw);
+  street(1, cross_c, sw, a->cross_half);
+  medallion(0.0f, 0.0f, sw, a->pave_y);
+  medallion(0.0f, cross_c, sw, a->pave_y);
+  medallion(a->yard_x, a->yard_z + 7.0f, sw, a->pave_y);
+  forum_ground(a->forum_x, a->forum_z);
+  court_ground(agora_court_x(), AGORA_COURT_Z);
+  terrace_ground(cross_c - sw - a->ramp_s);
+  dam_ground(a->dam_x0, a->dam_z0, a->dam_x1, a->dam_z1);
+  refl_faces(0.0f);
+}
+
 // Stoa on y0 over x0..x1, z0..z1, running along x or z: two rows of banded piers under one roof
 // slab whose top is stoa_h above y0, a mantle from the floor; the slab is a running lane.
 static void stoa(float x0, float x1, float z0, float z1, int along_x, float y0) {
@@ -1136,6 +1575,12 @@ static void stoa(float x0, float x1, float z0, float z1, int along_x, float y0) 
   }
   float ex = along_x ? 1.0f : 0.3f, ez = along_x ? 0.3f : 1.0f;
   block(x0 - ex, x1 + ex, y0 + ph, y0 + a->stoa_h, z0 - ez, z1 + ez, jit(EARTH, 6), 1);
+  // The slab is a running lane: mark its edges, centre and direction (north on a stoa along z, east on one along x).
+  if (len >= 24.0f) {
+    float hl = 0.5f * len + (along_x ? ex : ez) - 0.6f, hw = 0.5f * (along_x ? z1 - z0 + 2.0f * ez : x1 - x0 + 2.0f * ex);
+    lane_marks(0.5f * (x0 + x1), 0.5f * (z0 + z1), along_x ? 1.0f : 0.0f, along_x ? 0.0f : -1.0f, hl, hw,
+               y0 + a->stoa_h + a->inlay_y);
+  }
 }
 
 // Court wall run along x or z, with gaps; earth body, jade coping. Each piece is a ledge.
@@ -1374,7 +1819,7 @@ static void rampart(float x0, float z0, float x1, float z1) {
 // low platform at the north of the court. Outer 96 x 50 m about (cx, cz).
 static void courtyard(float cx, float cz) {
   const AgoraSpec *a = &DEFAULT_AGORA;
-  float hx = 48.0f, hz = 25.0f, w = a->stoa_w;
+  float hx = a->yard_hx, hz = a->yard_hz, w = a->stoa_w;
   stoa(cx - hx, cx + hx, cz + hz - w, cz + hz, 1, 0.0f);   // south corridor (the gate side)
   stoa(cx - hx, cx + hx, cz - hz, cz - hz + w, 1, 0.0f);   // north corridor
   // The side corridors stop 0.1 m short of the long ones' slabs, so no two roof tops overlap.
@@ -1393,7 +1838,7 @@ static void courtyard(float cx, float cz) {
 // to the south-east as a bi stack.
 static void forum(float cx, float cz) {
   const AgoraSpec *a = &DEFAULT_AGORA;
-  float hx = 52.0f, hz = 20.0f, bd = 16.0f;
+  float hx = a->forum_hx, hz = a->forum_hz, bd = a->forum_bd;
   stoa(cx - hx + 4.0f, cx + hx - 4.0f, cz - hz - bd, cz - hz, 1, 0.0f);   // Basilica Aemilia's side
   stoa(cx - hx + 4.0f, cx + hx - 4.0f, cz + hz, cz + hz + bd, 1, 0.0f);   // Basilica Julia's side
   for (int i = 0; i < 7; i++)
@@ -1442,7 +1887,7 @@ static void agora(void) {
   cong_court(agora_court_x(), AGORA_COURT_Z);
   // West of the stem: the open field, crossed by the diagonal dam, three bi stacks, and a stoa
   // closing its west edge.
-  dam(-156.0f, -96.0f, -40.0f, 92.0f);
+  dam(a->dam_x0, a->dam_z0, a->dam_x1, a->dam_z1);
   bi_stack(-100.0f, 40.0f, 4, 10.0f, 2.0f, 1.0f);
   bi_stack(-150.0f, 0.0f, 3, 8.0f, 2.5f, 1.0f);
   bi_stack(-70.0f, -64.0f, 5, 12.0f, 2.2f, 0.8f);
@@ -1451,8 +1896,8 @@ static void agora(void) {
   // South-east: the Sanxingdui district on the diagonal grid.
   sanxingdui();
   // North-east and north-west of the terrace: the courtyard compound and the forum.
-  courtyard(134.0f, -200.0f);
-  forum(-128.0f, -196.0f);
+  courtyard(a->yard_x, a->yard_z);
+  forum(a->forum_x, a->forum_z);
   // The rampart, Liangzhu's low wide city wall, with two water-gate gaps on each side; the north
   // side is hills (以山为郭).
   float wx = a->rampart_x, sz = a->rampart_s, nz = a->rampart_n;
@@ -1503,6 +1948,7 @@ void generate_world(Scene *s) {
   if (!gen.tris || !gen.face_refl) return;
 
   ground(sp);
+  if (sp->layout == SCENE_AGORA) agora_ground_plan();
 
   if (sp->layout == SCENE_MOVEMENT || sp->layout == SCENE_AGORA) {
     if (sp->layout == SCENE_MOVEMENT) movement_course();

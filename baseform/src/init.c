@@ -40,4 +40,5 @@ void InitGame(void) {
     }
     g.buildings.player_radius = 0.4f;
     g.sky.hour = DEFAULT_SKY.start_hour;
+    g.sky.sun_step = DEFAULT_SUN_STEP;
 }

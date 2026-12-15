@@ -91,6 +91,30 @@ static const AgoraSpec DEFAULT_AGORA = {
     .rampart_s = 154.0f,            // [chosen]
     .rampart_n = -262.0f,           // [chosen] the north side is hills (以山为郭)
     .plinth_pitch = 16.0f,          // [chosen] one ding every street width
+    .forum_x = -128.0f, .forum_z = -196.0f, .forum_hx = 52.0f, .forum_hz = 20.0f, .forum_bd = 16.0f,   // [chosen] the Roman Forum's 2.6 : 1 piazza read at 104 x 40 m
+    .yard_x = 134.0f, .yard_z = -200.0f, .yard_hx = 48.0f, .yard_hz = 25.0f,   // [doc] Huanbei F1 / Erlitou Foundation 1, ~1.9 : 1
+    .dam_x0 = -156.0f, .dam_z0 = -96.0f, .dam_x1 = -40.0f, .dam_z1 = 92.0f,    // [chosen]
+    // Ground plan: Erlitou's roads were rammed-earth with a pale surface, Liangzhu's platforms rammed earth
+    // in lifts, Yaoshan's altar a red core in a gravel frame, the Agora and Forum slab-paved with bronze-like
+    // inlaid lines and round and square monuments set in them; none of it is height, so all of it is decal.
+    .pave_y = 0.02f,                // [chosen] under the 3 cm depth-buffer step at 150 m, and gone to the eye at stride height
+    .inlay_y = 0.035f,              // [chosen] 1.5 cm over the paving
+    .kerb_y = 0.06f,                // [chosen] a raised-looking kerb band, still a decal: the floor under it is flat
+    .kerb_w = 0.9f,                 // [chosen] two paving courses of banded kerb read at stride from the middle of the street
+    .line_w = 0.15f,                // [chosen] a bronze inlay line
+    .axis_w = 0.6f,                 // [chosen] the pale-jade axis strip, a wide enough ribbon to follow at 20 m/s
+    .band_w = 1.1f,                 // [chosen] the cong band beside the axis
+    .course_len = 4.0f,             // [derived] a quarter of the street width, so four courses make a square
+    .medal_r = 1.1f,                // [chosen] a station disc on the axis, one every plinth pitch (16 m, 0.8 s at 20 m/s)
+    .medal_ratio = 0.8f,            // [derived] the circle's radius over the square's half side; the square's corners stay visible
+    .tone_var = 0.04f,              // [chosen] slab tones differ by a few percent: weathering, not a checker
+    .slab_w = 10.0f, .slab_d = 5.0f,   // [chosen] travertine slabs of the Forum, 2 : 1 in running bond
+    .field_cell = 8.0f,             // [chosen] half the 16 m ground cell, so the field's tone changes in steps under 1.5%
+    .field_var = 0.035f,            // [chosen] large-scale packed-earth variation: visible side by side, invisible while hopping
+    .court_ring_r = 26.0f,          // [derived] the circle the court's square wraps: between the 25 m cong ring's centre and the wall
+    .lane_dash = 4.0f, .lane_pitch = 8.0f, .lane_edge = 0.5f,   // [chosen] roof lane centre dashes and edge band
+    .chevron_pitch = 24.0f,         // [chosen] a direction chevron every 1.2 s at 20 m/s
+    .ring_seg = 32,                 // [chosen]
 };
 #define DEFAULT_SCENE_PRESET 4   // [chosen]
 
@@ -263,6 +287,7 @@ static const SkySpec DEFAULT_SKY = {
 // Sun key-light brightness steps the I key cycles through, for testing the noon brightness. Only
 // the sun's key radiance is scaled; the moon's key, the sky fill and the exposure stay as they are.
 static const float DEFAULT_SUN_BRIGHT[] = { 1.0f, 0.75f, 0.5f, 0.35f };   // [chosen] full, three quarters, half, about a third
+#define DEFAULT_SUN_STEP 2   // [chosen] start at x0.50: the user found noon too bright at full (index of 0.5 in the list above)
 #define SUN_BRIGHT_STEPS ((int)(sizeof(DEFAULT_SUN_BRIGHT) / sizeof(DEFAULT_SUN_BRIGHT[0])))
 
 // Bounce rays per pixel the R key steps through: the counts step 4 of the spec measures.
