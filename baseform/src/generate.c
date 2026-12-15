@@ -1470,6 +1470,24 @@ static void vblk(int sg, float x0, float x1, float y0, float y1, float z0, float
   block(fminf(ax, bx), fmaxf(ax, bx), y0, y1, fminf(az, bz), fmaxf(az, bz), col, mantle);
 }
 
+// One glowing block of the vertical court: drawn, never collided, and one light of the lamp grid just
+// off the face that points along (dx, dy, dz). (x, y, z) is the block's centre.
+static void vlight(float x, float y, float z, float dx, float dy, float dz, float intensity, Color col) {
+  const VerticalSpec *v = &DEFAULT_VERTICAL;
+  if (!fits(12)) return;
+  int keep = gen.collide;
+  gen.collide = 0;
+  emit_faces(255);
+  box((Vector3){ x, y, z }, (Vector3){ v->light_w, v->light_h, v->light_w }, col);
+  emit_faces(0);
+  gen.collide = keep;
+  float off = 0.5f * (dy != 0.0f ? v->light_h : v->light_w) + v->light_clear;
+  Vector3 tint = light_tint(col);
+  light_add((Vector3){ x + dx * off, y + dy * off, z + dz * off },
+            (Vector3){ tint.x * intensity, tint.y * intensity, tint.z * intensity });
+  gen.lg->lamps++;
+}
+
 static void vertical(void) {
   const VerticalSpec *v = &DEFAULT_VERTICAL;
   float H = v->half, T = v->tier_h, sh = v->street_half, ch = v->court_half, so = v->shop_out, si = v->spine_in;
@@ -1503,6 +1521,25 @@ static void vertical(void) {
   block(-wo, wo, 0.0f, v->wall_h, H, wo, v->col_wall, 0);
   block(H, wo, 0.0f, v->wall_h, -H, H, v->col_wall, 0);
   block(-wo, -H, 0.0f, v->wall_h, -H, H, v->col_wall, 0);
+  // Lights. Pillar tops: one block on each of the four pillars, lighting down over the court.
+  float lh = 0.5f * v->light_h;
+  for (int sx = -1; sx <= 1; sx += 2)
+    for (int sz = -1; sz <= 1; sz += 2)
+      vlight((float)sx * v->pillar_at, L2 + lh, (float)sz * v->pillar_at, 0.0f, 1.0f, 0.0f, v->pillar_light, v->light_warm);
+  // Under the bridges: one block hung under each deck's underside, centred on the street, lighting down.
+  for (int sz = -1; sz <= 1; sz += 2)
+    vlight(0.0f, L2 - v->bridge_t - lh, (float)sz * v->bridge_z, 0.0f, -1.0f, 0.0f, v->bridge_light, v->light_warm);
+  // Roof-lane gap edges: two blocks on each roof lip, one near each lane edge, on both lanes.
+  for (int sx = -1; sx <= 1; sx += 2)
+    for (int sz = -1; sz <= 1; sz += 2)
+      for (int side = 0; side < 2; side++) {
+        // side 0: the lip on the tower side of the gap; side 1: the lip on the lane piece's side.
+        float z = (float)sz * (side ? ch + v->gap + v->lane_from_gap : ch - v->lane_from_gap);
+        for (int e = 0; e < 2; e++) {
+          float x = (float)sx * (e ? H - v->lane_inset : si + v->lane_inset);
+          vlight(x, L3 + lh, z, 0.0f, 1.0f, 0.0f, v->lane_light, v->light_lane);
+        }
+      }
 }
 
 void generate_world(Scene *s) {

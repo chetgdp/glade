@@ -467,6 +467,15 @@ typedef struct VerticalSpec {
     float bridge_z, bridge_w, bridge_t;   // m, bridge centre z, width along z, deck thickness
     Color ground_street, ground_court, ground_earth;
     Color col_low, col_mid, col_high, col_pillar, col_wall, col_bridge;
+    // Lights, recorded in the lamp light grid: on with the L key. Each emitter is one glowing block, drawn
+    // but not collided, so nothing new stands in the player's way.
+    float light_w;          // m, side of a glowing block
+    float light_h;          // m, height of a glowing block
+    float light_clear;      // m, the point light sits this far off its block, in the open
+    float lane_inset;       // m, roof-lane lights sit this far in from each lane edge
+    float lane_from_gap;    // m, roof-lane lights sit this far back from the gap edge they mark
+    float pillar_light, bridge_light, lane_light;   // emitted radiance * block area, as lamp_intensity
+    Color light_warm, light_lane;
 } VerticalSpec;
 
 // Brute force tests every triangle per ray; above this count one frame could stall the GPU

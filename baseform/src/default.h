@@ -133,6 +133,17 @@ static const VerticalSpec DEFAULT_VERTICAL = {
     .col_pillar = { 118, 96, 66, 255 },        // [chosen] dark earth
     .col_wall = { 96, 96, 94, 255 },           // [chosen] dark grey stone perimeter
     .col_bridge = { 150, 150, 148, 255 },      // [chosen] grey stone
+    // Lights: pillar tops over the court, under the bridges over the street, and at the roof-lane gap edges.
+    .light_w = 0.6f,            // [chosen] a small block, a quarter of a pillar's width
+    .light_h = 0.4f,            // [chosen]
+    .light_clear = 0.1f,        // [chosen] just outside the block, so the light is not behind its own face
+    .lane_inset = 0.8f,         // [chosen] on the roof, clear of the lane's edge
+    .lane_from_gap = 0.6f,      // [chosen] right at the lip of the gap it marks
+    .pillar_light = 24.0f,      // [derived] one lamp head's intensity: a pillar top 6.4 m up lights the court below
+    .bridge_light = 12.0f,      // [derived] half a lamp head: the deck is 5.6 m over a 6 m street
+    .lane_light = 8.0f,         // [derived] a third of a lamp head: it only has to mark the gap edge
+    .light_warm = { 248, 230, 150, 255 },      // [chosen] the lamp heads' warm glow
+    .light_lane = { 214, 176, 74, 255 },       // [chosen] the palette's ochre, so the roof edges read apart from the court
 };
 #define DEFAULT_SCENE_PRESET 1   // [chosen] index of the movement course, scene 2
 
