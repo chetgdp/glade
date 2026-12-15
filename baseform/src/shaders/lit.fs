@@ -89,7 +89,8 @@ vec3 lightOne(int i, vec3 p, vec3 n, float eps) {
     vec3 Ld = d * inversesqrt(d2);
     float ndl = dot(n, Ld);
     if (ndl <= 0.0) return vec3(0.0);
-    if (u_trace_mode == 0 && occluded(p + n * eps, Ld)) return vec3(0.0);
+    // The shadow ray ends at the light; anything past it is behind the light.
+    if (u_trace_mode == 0 && occludedT(p + n * eps, Ld, length(d))) return vec3(0.0);
     return li.rgb * (ndl / (PI * d2)) * u_light_gain;
 }
 
@@ -120,7 +121,7 @@ vec3 risLight(vec3 p, vec3 n, float eps) {
     vec3 Ld = d * inversesqrt(d2);
     float ndl = dot(n, Ld);
     if (ndl <= 0.0) return vec3(0.0);
-    if (u_trace_mode == 0 && occluded(p + n * eps, Ld)) return vec3(0.0);
+    if (u_trace_mode == 0 && occludedT(p + n * eps, Ld, length(d))) return vec3(0.0);
     // radiance * cos / (PI d^2) * W: the one light the reservoir kept, weighted for all of them.
     return li.rgb * (ndl / (PI * d2)) * r.y * u_light_gain;
 }

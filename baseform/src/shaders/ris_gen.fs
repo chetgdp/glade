@@ -58,7 +58,7 @@ void main() {
         float vis = 1.0;
         if (u_trace_mode == 0) {
             vec3 d = risLightPos(y).xyz - p;
-            vis = occluded(p + n * eps, d * inversesqrt(dot(d, d))) ? 0.0 : 1.0;
+            vis = occludedT(p + n * eps, d * inversesqrt(dot(d, d)), length(d)) ? 0.0 : 1.0;   // ends at the light
         }
         // The proposal is phat / S, so phat / p is S and the weight is just the visibility times
         // it: every visible candidate of the cell carries the same weight.

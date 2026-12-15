@@ -115,11 +115,18 @@ vec3 safe_inv(vec3 rd) {
 // Node entry e is texels 4e..4e+3: (L.lo, L.ref), (L.hi, L.count), (R.lo, R.ref), (R.hi, R.count).
 // count > 0: leaf, ref = first triangle. count == 0: inner, ref = its entry. Entry 0 is the root.
 // Leaves are tested as soon as their box is hit; only inner children go on the stack.
-bool occluded(vec3 ro, vec3 rd) {
-    if (pillT(ro, rd) > 0.0) return true;
+// Any hit closer than tmax. A point light's shadow ray must stop at the light: a hit past it is
+// behind the light, and counting it lit a wall only where the line through the lamp happened to
+// escape the arena, thin straight bands in an X (the vertical court's pillar lamps). The sun and
+// the moon pass 1e30.
+bool occludedT(vec3 ro, vec3 rd, float tmax) {
+    float tp = pillT(ro, rd);
+    if (tp > 0.0 && tp < tmax) return true;
     if (u_trace_mode == 1) {
-        for (int j = 0; j < u_tri_count; j++)
-            if (hitTri(j, ro, rd)) return true;
+        for (int j = 0; j < u_tri_count; j++) {
+            float t = triT(j, ro, rd);
+            if (t > 0.0 && t < tmax) return true;
+        }
         return false;
     }
     vec3 inv = safe_inv(rd);
@@ -129,15 +136,15 @@ bool occluded(vec3 ro, vec3 rd) {
     for (;;) {
         vec4 la = fetch(u_nodes, 4 * e), lb = fetch(u_nodes, 4 * e + 1);
         vec4 ra = fetch(u_nodes, 4 * e + 2), rb = fetch(u_nodes, 4 * e + 3);
-        bool hl = slab(la.xyz, lb.xyz, ro, inv, 1e30) >= 0.0;
-        bool hr = slab(ra.xyz, rb.xyz, ro, inv, 1e30) >= 0.0;
+        bool hl = slab(la.xyz, lb.xyz, ro, inv, tmax) >= 0.0;
+        bool hr = slab(ra.xyz, rb.xyz, ro, inv, tmax) >= 0.0;
         int lc = int(lb.w), rc = int(rb.w);
         if (hl && lc > 0) {
-            for (int k = 0; k < lc; k++) if (hitTri(int(la.w) + k, ro, rd)) return true;
+            for (int k = 0; k < lc; k++) { float t = triT(int(la.w) + k, ro, rd); if (t > 0.0 && t < tmax) return true; }
             hl = false;
         }
         if (hr && rc > 0) {
-            for (int k = 0; k < rc; k++) if (hitTri(int(ra.w) + k, ro, rd)) return true;
+            for (int k = 0; k < rc; k++) { float t = triT(int(ra.w) + k, ro, rd); if (t > 0.0 && t < tmax) return true; }
             hr = false;
         }
         // Any hit ends the walk, so the visiting order does not matter.
@@ -149,6 +156,8 @@ bool occluded(vec3 ro, vec3 rd) {
     }
     return false;
 }
+
+bool occluded(vec3 ro, vec3 rd) { return occludedT(ro, rd, 1e30); }
 
 // Nearest world triangle along rd (leaf order index), or -1. t_hit bounds the search: a node
 // entry past it is pruned, and a surface past it is not a hit at all (work list item 7's ray cap).
