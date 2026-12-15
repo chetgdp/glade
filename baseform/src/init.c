@@ -39,4 +39,5 @@ void InitGame(void) {
         jp->launch = (Vector3){ dx / dist * v0, vy, dz / dist * v0 };
     }
     g.buildings.player_radius = 0.4f;
+    g.sky.hour = DEFAULT_SKY.start_hour;
 }

@@ -1,6 +1,6 @@
 // Per-vertex GI tracer (work list item 1): one cosine-weighted bounce ray from one welded mesh
-// vertex per pass, added into the vertex light texture. The scene is static, so the sweep runs
-// once; draw.c hands out a bounded slice of slots per frame until every slot holds every pass.
+// vertex per pass, blended into the vertex light texture. vgi.c hands out a bounded slice of slots
+// per frame; after the first full sweep it keeps sweeping while the cycle moves the key light.
 //
 // One texel is one welded vertex. draw.c maps every mesh corner to a slot, so the two triangles of
 // a quad share their diagonal values and the interpolated light has no seam along it.
@@ -50,8 +50,8 @@ void main() {
     float eps = 2e-3 + 1e-4 * length(p);
     vec3 ro = p + n * eps;
     float th;
-    // No ray cap (work list item 7): this sweep is baked once per scene and costs nothing per
-    // frame, so a cap here could only change the baked light, never the frame time.
+    // No ray cap (work list item 7): the sweep's cost is its fixed per-frame slice, so a cap here
+    // could only change the traced light, never the frame time.
     int j = closest_hit(ro, d, th, 0.0);
     vec3 rad;
     if (j < 0) {
@@ -60,11 +60,11 @@ void main() {
         vec3 hp = ro + d * th;
         vec3 hn = tri_normal(j);
         if (dot(hn, -d) < 0.0) hn = -hn;
-        float ndl = max(dot(hn, normalize(SUN)), 0.0);
+        float ndl = max(dot(hn, u_key_dir), 0.0);
         float he = 2e-3 + 1e-4 * length(hp - p);
-        float vis = ndl > 0.0 && !occluded(hp + hn * he, normalize(SUN)) ? 1.0 : 0.0;
-        rad = toLinear(tri_albedo(j)) * u_sun * (ndl * vis / PI);
+        float vis = ndl > 0.0 && !occluded(hp + hn * he, u_key_dir) ? 1.0 : 0.0;
+        rad = toLinear(tri_albedo(j)) * u_key * (ndl * vis / PI);
     }
-    // Additive blend: rgb sums the radiance, a counts the samples.
+    // The blend (vgi.c) sums the radiance into rgb and counts the samples in a.
     fragColor = vec4(rad, 1.0);
 }

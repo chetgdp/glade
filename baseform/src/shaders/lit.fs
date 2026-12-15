@@ -135,9 +135,10 @@ vec3 risLight(vec3 p, vec3 n, float eps) {
 // The shading cosine keeps the centre direction: the disk is small, so its own cosine barely moves
 // and the direct term stays flat across the penumbra instead of darkening at the edge.
 vec3 sunShadowDir() {
-    vec3 L = normalize(SUN);
+    vec3 L = u_key_dir;
     if (u_sun_tan <= 0.0) return L;   // off: the centre ray, bit for bit what the hard shadow traced
-    vec3 t = normalize(cross(vec3(0.0, 1.0, 0.0), L));   // SUN is low, so this never degenerates
+    // The cycle keeps the sun 44 deg off the zenith at noon, but the basis must not depend on that.
+    vec3 t = normalize(abs(L.y) < 0.99 ? cross(vec3(0.0, 1.0, 0.0), L) : cross(vec3(1.0, 0.0, 0.0), L));
     vec3 b = cross(L, t);
     // u_frame advances only while a temporal accumulator is on (SVGF or TAA), so the disk sample
     // moves from frame to frame and the history averages it; off, the offset is exactly 0 and the
@@ -162,14 +163,14 @@ vec3 reflectionRadiance(vec3 p, vec3 n, float eps) {
     vec3 hp = ro + rd * t;
     vec3 hn = tri_normal(j);
     if (dot(hn, -rd) < 0.0) hn = -hn;
-    vec3 L = normalize(SUN);
+    vec3 L = u_key_dir;
     float ndl = max(dot(hn, L), 0.0);
     float he = 1e-3 + 1e-4 * length(hp - viewPos);
     // Sun with its own shadow ray (so work list item 4's disk reaches the reflection too) plus the
     // same flat sky fill the primary surface gets, so a mirrored wall is not a hole in a lit scene.
     float vis = (u_trace_mode != 2 && ndl > 0.0 && !occluded(hp + hn * he, sunShadowDir())) ? 1.0 : 0.0;
     vec3 sky = toLinear(skyCol(normalize(vec3(0.0, 0.35, 0.4)))) * u_sky_gain;
-    return toLinear(tri_albedo(j)) * (u_sun * (ndl * vis / PI) + sky);
+    return toLinear(tri_albedo(j)) * (u_key * (ndl * vis / PI) + sky);
 }
 #endif
 
@@ -177,7 +178,7 @@ vec3 reflectionRadiance(vec3 p, vec3 n, float eps) {
 // irradiance divided by PI already cancels against the Lambertian albedo / PI.
 vec3 indirectLight(vec3 p, vec3 n, float eps) {
     vec3 sum = vec3(0.0);
-    vec3 L = normalize(SUN);
+    vec3 L = u_key_dir;
     vec3 ro = p + n * eps;
     // Blue noise: one value rotates the azimuths, a second read half a tile away (decorrelated
     // in a void-and-cluster map) jitters the elevation strata, which 1-2 rays need to cover the hemisphere.
@@ -219,7 +220,7 @@ vec3 indirectLight(vec3 p, vec3 n, float eps) {
         float ndl = max(dot(hn, L), 0.0);
         float he = 1e-3 + 1e-4 * length(hp - viewPos);
         float vis = ndl > 0.0 && !occluded(hp + hn * he, sunShadowDir()) ? float(k) : 0.0;
-        sum += toLinear(tri_albedo(j)) * u_sun * (ndl * vis / PI);
+        sum += toLinear(tri_albedo(j)) * u_key * (ndl * vis / PI);
     }
     return sum / float(u_nrays);
 }
@@ -246,7 +247,7 @@ float pathRand(ivec2 p, int ray, int depth) {
 // Russian roulette after bounce 2 keeps long paths cheap without biasing the mean.
 vec3 pathIndirect(vec3 p, vec3 n, float eps) {
     vec3 sum = vec3(0.0);
-    vec3 L = normalize(SUN);
+    vec3 L = u_key_dir;
     vec3 ro = p + n * eps;
     float rot = 0.0, jit = 0.5;
     vec2 shift = vec2(0.0);
@@ -289,7 +290,7 @@ vec3 pathIndirect(vec3 p, vec3 n, float eps) {
                 float ndl = max(dot(hn, L), 0.0);
                 float he = 1e-3 + 1e-4 * length(hp - viewPos);
                 float vis = ndl > 0.0 && !occluded(hp + hn * he, sunShadowDir()) ? float(k) : 0.0;
-                rad += T * alb * u_sun * (ndl * vis / PI);
+                rad += T * alb * u_key * (ndl * vis / PI);
             }
             T *= alb;
             if (depth == u_path_bounces) break;
@@ -341,12 +342,12 @@ void main() {
     vec3 alb = toLinear(v_col.rgb);
 
     float dist = length(v_wp - viewPos);
-    float ndl = max(dot(n, normalize(SUN)), 0.0);
+    float ndl = max(dot(n, u_key_dir), 0.0);
     // Offset grows with distance so far flat faces stay free of shadow acne.
     float eps = 1e-3 + 1e-4 * dist;
 
     float vis = (ndl > 0.0 && u_trace_mode != 2 && LIT_MODE != 1 && occluded(v_wp + n * eps, sunShadowDir())) ? 0.0 : 1.0;
-    vec3 direct = alb * u_sun * (ndl * vis / PI);
+    vec3 direct = alb * u_key * (ndl * vis / PI);
     // A vertical face sees mostly the bright horizon, not the zenith: flat ambient for bounce off,
     // and the stand-in for a vertex the per-vertex tracer has not reached yet.
     vec3 ambient = toLinear(skyCol(normalize(vec3(0.0, 0.35, 0.4)))) * u_sky_gain;
@@ -407,6 +408,6 @@ void main() {
 #endif
     vec3 c = pow(aces(lit * u_exposure), vec3(1.0 / 2.2));
     float fog = 0.82 * (1.0 - exp(-dist * 0.0085));
-    vec3 hz = skyCol(normalize(vec3(v_wp.x - viewPos.x, 0.0, v_wp.z - viewPos.z)));
+    vec3 hz = skyFog(normalize(vec3(v_wp.x - viewPos.x, 0.0, v_wp.z - viewPos.z)));
     fragColor = vec4(mix(c, hz, fog), 1.0);
 }

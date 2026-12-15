@@ -48,9 +48,6 @@ static const char lit_face_vs[] = {
 static const char vgi_accum_fs[] = {
 #embed "vgi_accum.fs"
 , 0 };
-static const char night_fs[] = {
-#embed "night.fs"
-, 0 };
 static const char taa_fs[] = {
 #embed "taa.fs"
 , 0 };
@@ -73,8 +70,14 @@ void draw_hud(const Scene *s) {
                       s->world.face_count, s->bvh.node_count, s->bvh.depth, s->bvh.build_ms,
                       s->world.model_count, s->cars.count), 10, 166, 20, tc);
   static const char *mode_name[] = { "BVH", "brute force", "off" };
-  DrawText(TextFormat("[1-6] scene %d  [U] tick %d Hz  [T] shadows: %s%s", s->trace.preset + 1, (int)(1.0f / s->params.tick_dt + 0.5f), mode_name[s->trace.mode],
-                      s->world.tri_count > BRUTE_FORCE_MAX_TRIS ? "  (brute force <= 1024 tris)" : ""),
+  // The cycle rides the scene line so the HUD keeps its five rows: the hour, whether it runs, and
+  // the key light's source (the moon takes over where the splash hands it the key).
+  int hh = (int)s->sky.hour, mm = (int)((s->sky.hour - (float)hh) * 60.0f);
+  int sun_key = s->sky.block.key_dir[0] == s->sky.block.sun_dir[0] && s->sky.block.key_dir[1] == s->sky.block.sun_dir[1];
+  DrawText(TextFormat("[1-6] scene %d  [U] tick %d Hz  [T] shadows: %s%s  [J] %02d:%02d %s%s  [,.] scrub",
+                      s->trace.preset + 1, (int)(1.0f / s->params.tick_dt + 0.5f), mode_name[s->trace.mode],
+                      s->world.tri_count > BRUTE_FORCE_MAX_TRIS ? "  (brute force <= 1024 tris)" : "",
+                      hh, mm, s->sky.paused ? "paused " : "", sun_key ? "sun" : "moon"),
            10, 190, 20, tc);
   static const char *blur_name[] = { "off", "distance", "a-trous", "svgf", "a-trous+face" };
   static const char *noise_name[] = { "ign", "blue", "hammersley" };
@@ -86,7 +89,7 @@ void draw_hud(const Scene *s) {
   // Work list item 9's mode rides this line. A star means the mode is selected but the reservoir
   // chain could not run (it needs the per-pixel bounce, so V on or no bounce falls back to grid).
   static const char *samp_name[] = { "grid", "ris", "ris+sp", "ris+st" };
-  DrawText(TextFormat("[K] shadow 1/%d  [P] path %s%d  [V] vgi %s %dk  [L] %s %dl/%dw  [Y] %s%s",
+  DrawText(TextFormat("[K] shadow 1/%d  [P] path %s%d  [V] vgi %s %dk  [L] lamps %s %dl/%dw  [Y] %s%s",
                       s->light.bounce_shadow_stride, s->light.path_trace ? "on" : "off",
                       s->light.path_max_bounces, s->light.vgi ? "on" : "off", s->gpu.vgi.slots / 1000,
                       s->light.lights ? "on" : "off", s->gpu.light_grid.lamps, s->gpu.light_grid.windows,
@@ -130,8 +133,8 @@ void draw_hud(const Scene *s) {
 // Largest fragment source: common + defines + trace + the bigger body; each array carries one NUL.
 #define MAX_BODY (sizeof(lit_fs) > sizeof(sky_fs) ? sizeof(lit_fs) : sizeof(sky_fs))
 #define MAX_DEFS 128
-// The widest splice is common + defines + night + trace + body (the dusk variants of the trace shaders).
-static char src_buf[sizeof(common_fs) + MAX_DEFS + sizeof(night_fs) + sizeof(trace_fs) + MAX_BODY];
+// The widest splice is common + defines + trace + body.
+static char src_buf[sizeof(common_fs) + MAX_DEFS + sizeof(trace_fs) + MAX_BODY];
 
 // The a-trous filter is compiled twice from one source: plain, and with ATROUS_FACE for the face
 // stop. A define has to follow #version, so it is spliced in after that line. Compiling the plain
@@ -169,7 +172,7 @@ static void init_atrous(AtrousFilter *f, const char *defs) {
 }
 
 // defs and the two prefixes (each may be NULL) go, in that order, between common.fs and the body.
-// The dusk variants put night.fs first so skyCol is renamed before trace.fs and lit.fs use it.
+// common.fs declares the Sky block, so every program built here reads it from binding 0.
 static void mk_vs(const char *vs, const char *defs, const char *prefix, const char *prefix2,
                   const char *body, Shader *out) {
   char *buf = src_buf;
@@ -182,6 +185,15 @@ static void mk_vs(const char *vs, const char *defs, const char *prefix, const ch
   buf[n] = 0;
   *out = LoadShaderFromMemory(vs, buf);
   (*out).locs[SHADER_LOC_MATRIX_MODEL] = GetShaderLocation(*out, "matModel");
+  GLuint sky = glGetUniformBlockIndex(out->id, "Sky");   // compiled out where nothing reads the sky
+  if (sky != GL_INVALID_INDEX) glUniformBlockBinding(out->id, sky, 0);
+}
+
+// One upload a frame serves every program: the block sits at binding point 0 for the whole run.
+void sky_upload(Scene *s) {
+  glBindBuffer(GL_UNIFORM_BUFFER, s->gpu.sky_ubo);
+  glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(SkyBlock), &s->sky.block);
+  glBindBuffer(GL_UNIFORM_BUFFER, 0);
 }
 
 static void mk(const char *defs, const char *prefix, const char *body, Shader *out) {
@@ -1007,11 +1019,10 @@ static void init_temporal_locs(Shader sh, struct TemporalLoc *t) {
 
 // Compile one lit variant and cache its uniforms. A uniform a variant compiles out reads as -1,
 // and setting -1 is a no-op, so one setter handles both the one-bounce and the path programs.
-// night compiles the same source in front of night.fs, against the dusk sun: the light-grid mode
-// (work list item 3) then picks this program instead of the day one.
-static void init_lit_program(Scene *s, struct Lit *l, const char *vs, const char *defs, int night) {
-  if (night) mk_vs(vs, defs, night_fs, trace_fs, lit_fs, &l->sh);
-  else mk_vs(vs, defs, trace_fs, NULL, lit_fs, &l->sh);
+// The key light and the sky are the Sky block's, so the light-grid set (LIT_LIGHTS in defs) and
+// the plain set differ only in the lamps.
+static void init_lit_program(Scene *s, struct Lit *l, const char *vs, const char *defs) {
+  mk_vs(vs, defs, trace_fs, NULL, lit_fs, &l->sh);
   Shader sh = l->sh;
   int nu = NODE_UNIT, tu = TRI_UNIT, bu = BLUE_UNIT, hu = HALF_UNIT, ou = NOISE_UNIT;
   l->view_loc = GetShaderLocation(sh, "viewPos");
@@ -1051,10 +1062,7 @@ static void init_lit_program(Scene *s, struct Lit *l, const char *vs, const char
   SetShaderValue(sh, l->obj_dyn_loc, &odu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, GetShaderLocation(sh, "u_nodes"), &nu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, GetShaderLocation(sh, "u_tris"), &tu, SHADER_UNIFORM_SAMPLER2D);
-  const Vector3 *sun = night ? &s->light.night_sun : &s->light.sun;
-  SetShaderValue(sh, GetShaderLocation(sh, "u_sun"), &sun->x, SHADER_UNIFORM_VEC3);
-  float sky_gain = night ? s->light.night_sky_gain : s->light.sky_gain;
-  SetShaderValue(sh, GetShaderLocation(sh, "u_sky_gain"), &sky_gain, SHADER_UNIFORM_FLOAT);
+  SetShaderValue(sh, GetShaderLocation(sh, "u_sky_gain"), &s->light.sky_gain, SHADER_UNIFORM_FLOAT);
   float light_gain = s->light.light_gain;
   SetShaderValue(sh, GetShaderLocation(sh, "u_light_gain"), &light_gain, SHADER_UNIFORM_FLOAT);
   SetShaderValue(sh, GetShaderLocation(sh, "u_light_emit"), &s->light.light_emit, SHADER_UNIFORM_FLOAT);
@@ -1081,10 +1089,13 @@ static void init_lit_program(Scene *s, struct Lit *l, const char *vs, const char
 }
 
 void init_shaders(Scene *s) {
+  // The Sky block's buffer exists before the first program links against it.
+  glGenBuffers(1, &s->gpu.sky_ubo);
+  glBindBuffer(GL_UNIFORM_BUFFER, s->gpu.sky_ubo);
+  glBufferData(GL_UNIFORM_BUFFER, sizeof(SkyBlock), &s->sky.block, GL_DYNAMIC_DRAW);
+  glBindBuffer(GL_UNIFORM_BUFFER, 0);
+  glBindBufferBase(GL_UNIFORM_BUFFER, 0, s->gpu.sky_ubo);
   mk(NULL, NULL, sky_fs, &s->gpu.sh_sky);
-  // Work list item 3: the sky box that matches the dusk world, same source in front of night.fs.
-  mk_vs(lit_vs, NULL, night_fs, NULL, sky_fs, &s->gpu.sh_sky_night);
-  s->gpu.view_loc_sky_night = GetShaderLocation(s->gpu.sh_sky_night, "viewPos");
   static const char depth_fs[] = "out vec4 fragColor;\nvoid main() { fragColor = vec4(0.0); }\n";
   mk(NULL, NULL, depth_fs, &s->gpu.sh_depth);
   // The depth prepass and the pass that follows it must transform the vertices identically, or
@@ -1118,20 +1129,19 @@ void init_shaders(Scene *s) {
     "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_PATH\n", "#define LIT_MODE 2\n#define LIT_PATH\n"
   };
   for (int p = 0; p < 4; p++) {
-    init_lit_program(s, &s->gpu.lit[p], lit_vs, defs[p], 0);
-    init_lit_program(s, &s->gpu.lit_path[p], lit_vs, defs_path[p], 0);
+    init_lit_program(s, &s->gpu.lit[p], lit_vs, defs[p]);
+    init_lit_program(s, &s->gpu.lit_path[p], lit_vs, defs_path[p]);
   }
   // Work list item 2: the half pass that also writes the face id plane. A separate vertex shader
   // carries the attribute, so the programs above keep their exact vertex fetch and image.
-  init_lit_program(s, &s->gpu.lit_face, lit_face_vs, "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n", 0);
+  init_lit_program(s, &s->gpu.lit_face, lit_face_vs, "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n");
   init_lit_program(s, &s->gpu.lit_path_face, lit_face_vs,
-                   "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_PATH\n", 0);
+                   "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_PATH\n");
   // Work list item 1: the inline pass that reads the traced per-vertex light, and the tracer that
   // fills it. The tracer is its own tiny program: one bounce per vertex slot, no per-pixel work.
-  init_lit_program(s, &s->gpu.lit_vgi, lit_vgi_vs, "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n", 0);
-  // Work list item 3: the same set against the dusk sky and the light grid. Only the two constants
-  // differ (skyCol comes from night.fs, u_sun is a constant per program), so nothing here can move
-  // a day program's cost or image, and the toggle costs what the second compile costs once.
+  init_lit_program(s, &s->gpu.lit_vgi, lit_vgi_vs, "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n");
+  // Work list item 3: the same set with the light grid (lamps and windows). The sky and the key
+  // light are the cycle's in both sets, so the toggle costs what the second compile costs once.
   static const char *const defs_night[4] = {
     "#define LIT_MODE 0\n#define LIT_LIGHTS\n", "#define LIT_MODE 1\n#define LIT_LIGHTS\n",
     "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_LIGHTS\n", "#define LIT_MODE 2\n#define LIT_LIGHTS\n"
@@ -1143,20 +1153,19 @@ void init_shaders(Scene *s) {
     "#define LIT_MODE 2\n#define LIT_PATH\n#define LIT_LIGHTS\n"
   };
   for (int p = 0; p < 4; p++) {
-    init_lit_program(s, &s->gpu.lit_night[p], lit_vs, defs_night[p], 1);
-    init_lit_program(s, &s->gpu.lit_path_night[p], lit_vs, defs_path_night[p], 1);
+    init_lit_program(s, &s->gpu.lit_night[p], lit_vs, defs_night[p]);
+    init_lit_program(s, &s->gpu.lit_path_night[p], lit_vs, defs_path_night[p]);
   }
   init_lit_program(s, &s->gpu.lit_face_night, lit_face_vs,
-                   "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_LIGHTS\n", 1);
+                   "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_LIGHTS\n");
   init_lit_program(s, &s->gpu.lit_path_face_night, lit_face_vs,
-                   "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_PATH\n#define LIT_LIGHTS\n", 1);
+                   "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_PATH\n#define LIT_LIGHTS\n");
   init_lit_program(s, &s->gpu.lit_vgi_night, lit_vgi_vs,
-                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_LIGHTS\n", 1);
+                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_LIGHTS\n");
   VgiAccum *v = &s->gpu.vgi;
+  // One tracer for both sets: the lamps never reach the per-vertex bounce, and the key light and
+  // the sky come from the Sky block.
   mk(NULL, trace_fs, vgi_accum_fs, &v->trace);
-  // Work list item 3: the same tracer against the dusk sky, so a V sweep and the light-grid mode
-  // agree on what night looks like. Same source and the same uniform names, so the locations hold.
-  mk_vs(lit_vs, NULL, night_fs, trace_fs, vgi_accum_fs, &v->trace_night);
   v->pass_loc = GetShaderLocation(v->trace, "u_vgi_pass");
   v->row0_loc = GetShaderLocation(v->trace, "u_vgi_row0");
   v->rows_loc = GetShaderLocation(v->trace, "u_vgi_rows");
@@ -1165,15 +1174,11 @@ void init_shaders(Scene *s) {
   v->raw_loc = GetShaderLocation(v->trace, "u_vgi_raw");
   v->tri_count_loc = GetShaderLocation(v->trace, "u_tri_count");
   v->trace_mode_loc = GetShaderLocation(v->trace, "u_trace_mode");
-  v->sun_loc = GetShaderLocation(v->trace, "u_sun");
   v->sky_loc = GetShaderLocation(v->trace, "u_sky_gain");
   int vru = VGI_RAW_UNIT, vnu = NODE_UNIT, vtu = TRI_UNIT;
-  for (int i = 0; i < 2; i++) {
-    Shader tsh = i ? v->trace_night : v->trace;
-    SetShaderValue(tsh, v->raw_loc, &vru, SHADER_UNIFORM_SAMPLER2D);
-    SetShaderValue(tsh, GetShaderLocation(tsh, "u_nodes"), &vnu, SHADER_UNIFORM_SAMPLER2D);
-    SetShaderValue(tsh, GetShaderLocation(tsh, "u_tris"), &vtu, SHADER_UNIFORM_SAMPLER2D);
-  }
+  SetShaderValue(v->trace, v->raw_loc, &vru, SHADER_UNIFORM_SAMPLER2D);
+  SetShaderValue(v->trace, GetShaderLocation(v->trace, "u_nodes"), &vnu, SHADER_UNIFORM_SAMPLER2D);
+  SetShaderValue(v->trace, GetShaderLocation(v->trace, "u_tris"), &vtu, SHADER_UNIFORM_SAMPLER2D);
   static unsigned char blue[BLUE_NOISE_SIZE * BLUE_NOISE_SIZE];
   static unsigned char blue2[BLUE_NOISE_SIZE * BLUE_NOISE_SIZE * 4];
   blue_noise_build(blue, blue2);
@@ -1209,18 +1214,18 @@ void init_shaders(Scene *s) {
 static void init_refl_obj_programs(Scene *s) {
   if (s->gpu.refl_obj_ready || !s->gpu.refl_ready || !objects_on(s)) return;
   init_lit_program(s, &s->gpu.lit_refl_obj, lit_face_vs,
-                   "#define LIT_MODE 2\n#define LIT_REFLECT\n#define LIT_OBJECTS\n", 0);
+                   "#define LIT_MODE 2\n#define LIT_REFLECT\n#define LIT_OBJECTS\n");
   init_lit_program(s, &s->gpu.lit_refl_night_obj, lit_face_vs,
-                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_REFLECT\n#define LIT_OBJECTS\n", 1);
+                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_REFLECT\n#define LIT_OBJECTS\n");
   init_lit_program(s, &s->gpu.lit_inline_refl_obj, lit_face_vs,
-                   "#define LIT_MODE 0\n#define LIT_REFLECT\n#define LIT_OBJECTS\n", 0);
+                   "#define LIT_MODE 0\n#define LIT_REFLECT\n#define LIT_OBJECTS\n");
   init_lit_program(s, &s->gpu.lit_inline_refl_night_obj, lit_face_vs,
-                   "#define LIT_MODE 0\n#define LIT_LIGHTS\n#define LIT_REFLECT\n#define LIT_OBJECTS\n", 1);
+                   "#define LIT_MODE 0\n#define LIT_LIGHTS\n#define LIT_REFLECT\n#define LIT_OBJECTS\n");
   init_lit_program(s, &s->gpu.lit_vgi_refl_obj, lit_vgi_refl_vs,
-                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_REFLECT\n#define LIT_OBJECTS\n", 0);
+                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_REFLECT\n#define LIT_OBJECTS\n");
   init_lit_program(s, &s->gpu.lit_vgi_refl_night_obj, lit_vgi_refl_vs,
                    "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_LIGHTS\n#define LIT_REFLECT\n"
-                   "#define LIT_OBJECTS\n", 1);
+                   "#define LIT_OBJECTS\n");
   s->gpu.refl_obj_ready = s->gpu.lit_refl_obj.sh.id && s->gpu.lit_refl_night_obj.sh.id &&
                           s->gpu.lit_inline_refl_obj.sh.id && s->gpu.lit_inline_refl_night_obj.sh.id &&
                           s->gpu.lit_vgi_refl_obj.sh.id && s->gpu.lit_vgi_refl_night_obj.sh.id;
@@ -1234,16 +1239,16 @@ static void init_refl_obj_programs(Scene *s) {
 // path toggle as well, and the inline variant serves both because a bounce-off screen never traces.
 void init_reflect_programs(Scene *s) {
   if (s->gpu.refl_ready) return;
-  init_lit_program(s, &s->gpu.lit_refl, lit_face_vs, "#define LIT_MODE 2\n#define LIT_REFLECT\n", 0);
+  init_lit_program(s, &s->gpu.lit_refl, lit_face_vs, "#define LIT_MODE 2\n#define LIT_REFLECT\n");
   init_lit_program(s, &s->gpu.lit_refl_night, lit_face_vs,
-                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_REFLECT\n", 1);
-  init_lit_program(s, &s->gpu.lit_inline_refl, lit_face_vs, "#define LIT_MODE 0\n#define LIT_REFLECT\n", 0);
+                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_REFLECT\n");
+  init_lit_program(s, &s->gpu.lit_inline_refl, lit_face_vs, "#define LIT_MODE 0\n#define LIT_REFLECT\n");
   init_lit_program(s, &s->gpu.lit_inline_refl_night, lit_face_vs,
-                   "#define LIT_MODE 0\n#define LIT_LIGHTS\n#define LIT_REFLECT\n", 1);
+                   "#define LIT_MODE 0\n#define LIT_LIGHTS\n#define LIT_REFLECT\n");
   init_lit_program(s, &s->gpu.lit_vgi_refl, lit_vgi_refl_vs,
-                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_REFLECT\n", 0);
+                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_REFLECT\n");
   init_lit_program(s, &s->gpu.lit_vgi_refl_night, lit_vgi_refl_vs,
-                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_LIGHTS\n#define LIT_REFLECT\n", 1);
+                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_LIGHTS\n#define LIT_REFLECT\n");
   // A program that failed to compile comes back with id 0 and would draw nothing at all (the light
   // grid taught this: no GL error, just an empty frame), so a failed set leaves the toggle inert
   // and the screen on its plain pass.
@@ -1263,10 +1268,10 @@ static void init_ris_obj_programs(Scene *s) {
   if (s->gpu.ris_obj_ready || !s->gpu.ris.ready || !objects_on(s)) return;
   if (!ris_init_object_program(s)) return;
   init_lit_program(s, &s->gpu.lit_ris_obj, lit_vs,
-                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_RIS\n#define LIT_OBJECTS\n", 1);
+                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_RIS\n#define LIT_OBJECTS\n");
   init_lit_program(s, &s->gpu.lit_refl_ris_obj, lit_face_vs,
                    "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_RIS\n#define LIT_REFLECT\n"
-                   "#define LIT_OBJECTS\n", 1);
+                   "#define LIT_OBJECTS\n");
   s->gpu.ris_obj_ready = s->gpu.lit_ris_obj.sh.id && s->gpu.lit_refl_ris_obj.sh.id;
   s->gpu.light_grid.uniforms_dirty = 1;
 }
@@ -1280,9 +1285,9 @@ void init_ris_programs(Scene *s) {
   if (s->gpu.ris.ready) return;
   if (!ris_init_programs(s)) return;
   init_lit_program(s, &s->gpu.lit_ris, lit_vs,
-                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_RIS\n", 1);
+                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_RIS\n");
   init_lit_program(s, &s->gpu.lit_refl_ris, lit_face_vs,
-                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_RIS\n#define LIT_REFLECT\n", 1);
+                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_RIS\n#define LIT_REFLECT\n");
   // A program that failed to compile comes back with id 0 and would draw nothing at all, so a
   // failed set leaves the toggle inert and the screen on the grid program.
   s->gpu.ris.ready = s->gpu.lit_ris.sh.id && s->gpu.lit_refl_ris.sh.id;
@@ -1319,23 +1324,23 @@ void init_object_programs(Scene *s) {
     "#define LIT_MODE 2\n#define LIT_PATH\n#define LIT_LIGHTS\n#define LIT_OBJECTS\n"
   };
   for (int p = 0; p < 4; p++) {
-    init_lit_program(s, &s->gpu.lit_obj[p], lit_vs, obj[p], 0);
-    init_lit_program(s, &s->gpu.lit_path_obj[p], lit_vs, obj_path[p], 0);
-    init_lit_program(s, &s->gpu.lit_night_obj[p], lit_vs, obj_night[p], 1);
-    init_lit_program(s, &s->gpu.lit_path_night_obj[p], lit_vs, obj_path_night[p], 1);
+    init_lit_program(s, &s->gpu.lit_obj[p], lit_vs, obj[p]);
+    init_lit_program(s, &s->gpu.lit_path_obj[p], lit_vs, obj_path[p]);
+    init_lit_program(s, &s->gpu.lit_night_obj[p], lit_vs, obj_night[p]);
+    init_lit_program(s, &s->gpu.lit_path_night_obj[p], lit_vs, obj_path_night[p]);
   }
   init_lit_program(s, &s->gpu.lit_face_obj, lit_face_vs,
-                   "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_OBJECTS\n", 0);
+                   "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_OBJECTS\n");
   init_lit_program(s, &s->gpu.lit_path_face_obj, lit_face_vs,
-                   "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_PATH\n#define LIT_OBJECTS\n", 0);
+                   "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_PATH\n#define LIT_OBJECTS\n");
   init_lit_program(s, &s->gpu.lit_face_night_obj, lit_face_vs,
-                   "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_LIGHTS\n#define LIT_OBJECTS\n", 1);
+                   "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_LIGHTS\n#define LIT_OBJECTS\n");
   init_lit_program(s, &s->gpu.lit_path_face_night_obj, lit_face_vs,
-                   "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_PATH\n#define LIT_LIGHTS\n#define LIT_OBJECTS\n", 1);
+                   "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_PATH\n#define LIT_LIGHTS\n#define LIT_OBJECTS\n");
   init_lit_program(s, &s->gpu.lit_vgi_obj, lit_vgi_vs,
-                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_OBJECTS\n", 0);
+                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_OBJECTS\n");
   init_lit_program(s, &s->gpu.lit_vgi_night_obj, lit_vgi_vs,
-                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_LIGHTS\n#define LIT_OBJECTS\n", 1);
+                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_LIGHTS\n#define LIT_OBJECTS\n");
   int ok = s->cars.geo_ready;
   for (int p = 0; p < 4 && ok; p++)
     ok = s->gpu.lit_obj[p].sh.id && s->gpu.lit_path_obj[p].sh.id && s->gpu.lit_night_obj[p].sh.id &&
@@ -1376,8 +1381,7 @@ static void bind_lit(const Scene *s, struct Lit *l, int mode, const float *full)
   SetShaderValue(sh, l->full_loc, full, SHADER_UNIFORM_VEC2);
   SetShaderValue(sh, l->path_bounces_loc, &s->light.path_max_bounces, SHADER_UNIFORM_INT);
   // Work list item 4: 0 keeps the shader on its centre ray, so the toggle off is the old program's
-  // own arithmetic. The night set shares the sun's direction (only its radiance changes), so the
-  // same disk applies to the moon.
+  // own arithmetic. The disk follows the key light, so at night the moon casts the same penumbra.
   float sun_tan = s->light.soft_sun ? tanf(s->light.sun_radius_deg * (PI / 180.0f)) : 0.0f;
   SetShaderValue(sh, l->sun_tan_loc, &sun_tan, SHADER_UNIFORM_FLOAT);
   // Work list item 7: 0 is the uncapped walk the off path has always traced, so the closed toggle

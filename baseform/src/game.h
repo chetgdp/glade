@@ -66,6 +66,11 @@ void cars_update(Scene *s, float dt);   // advance the cars, rebuild the top-lev
 // draw.c
 void init_object_programs(Scene *s);   // the LIT_OBJECTS world set and the motion reprojection variants
 RenderTexture2D load_color_target(int w, int h, int fmt);  // colour-only FBO, no depth
+// sky.c: the day-night cycle (DEFAULT_SKY).
+void sky_compute(const SkySpec *k, float hour, float time, SkyBlock *b, float *el_out);  // one hour's light set
+void sky_frame(Scene *s, float dt, int scrub_dir);  // advance the hour, refill s->sky.block
+void sky_upload(Scene *s);         // draw.c: the block into the Sky uniform buffer
+
 void draw_hud(const Scene *s);
 void init_shaders(Scene *s);
 void init_world_meshes(Scene *s);  // unloads any previous world models first

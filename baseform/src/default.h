@@ -106,9 +106,8 @@ static const Color DEFAULT_PALETTE[] = {
     {  62,  78, 150, 255 },   // cobalt
 };
 
-// Sun radiance is linear and warm; the sky fill only has to keep shadowed faces readable.
+// The key light's radiance comes from DEFAULT_SKY; the sky fill only has to keep shadowed faces readable.
 static const Lighting DEFAULT_LIGHTING = {
-    .sun = { 14.0f, 11.2f, 7.5f },
     .sky_gain = 1.0f,
     .exposure = 1.6f,
     .ray_step = 0,              // [chosen] 1 ray per pixel
@@ -143,18 +142,16 @@ static const Lighting DEFAULT_LIGHTING = {
     // Work list item 1: per-vertex GI. One sample per vertex per pass, so the noise falls as the
     // sweep advances; the budget caps what a single frame pays.
     .vgi = 0,                   // [chosen] per-pixel bounce stays the default; the V key switches to per-vertex
-    .vgi_samples = 16,          // [chosen] 16 rays per vertex reads smooth at the target view; the whole sweep costs ~0.7 s of frames once
+    .vgi_samples = 16,          // [chosen] 16 rays per vertex reads smooth at the target view; the first sweep costs ~0.7 s of frames; while the cycle moves the key the sweep keeps running at the same per-frame slice (vgi.c)
     .vgi_budget = 32768,        // [chosen] 8 rows a frame: one pass takes 7 frames at scene 4, and a frame grows by ~0.6 ms instead of a hitch
     // Work list item 3: many small lights, recorded from the emissive faces the generator already
-    // emits. The toggle is the L key; its dusk sun only exists while it is on.
-    .lights = 0,                // [chosen] the day sun stays the default
+    // emits. The toggle is the L key; it works at any hour of the cycle.
+    .lights = 0,                // [chosen] lamps off by default; L turns them on at any hour
     .light_gain = 1.0f,         // [chosen] keeps the recorded intensities readable through ACES at the target exposure
     .light_emit = 2.5f,         // [chosen] a full-strength emissive face saturates to white, as a bare bulb should
     .light_cell = 6.0f,         // [chosen] a street lamp reaches ~8 m, so 6 m cells keep 4 lights covering the ground under them
     .lamp_intensity = 24.0f,    // [chosen] a lamp head lights the ground below to ~0.7 linear, near the old sun's 0.45
     .window_radiance = 1.2f,    // [chosen] per m^2, so a 4x3 m pane reads brighter than a lamp head and lights the street
-    .night_sun = { 0.30f, 0.38f, 0.62f },  // [chosen] a dim, cool moon: 4% of the day sun, blue so shadows read as night
-    .night_sky_gain = 1.0f,     // [chosen] the dusk sky is ~1/8 of the day's linear, and that much fill keeps shadowed faces readable
     // Work list item 4: soft sun shadow. Each shadow ray aims at its own random point on the sun's
     // disk instead of its centre, so an occluder's step spreads into a penumbra. The O key flips it.
     .soft_sun = 0,              // [chosen] the hard shadow stays the default
@@ -194,6 +191,73 @@ static const Lighting DEFAULT_LIGHTING = {
     // the static programs and the static image are exactly what they were.
     .cars = 0,                 // [chosen] the empty street stays the default
     .car_speed = 6.0f,         // [chosen] m/s: a car crosses the ~8 m street frontage in a second or so, and a capture a few seconds after the toggle shows it mid-block
+};
+
+// Day-night cycle. Sky maths and colours are the oh-my-pi splash's, unchanged, so the port can be
+// checked against it before any restyle.
+// TODO(palette): retune the keyframes, disc and band toward baseform's own low-poly
+// sacred-geometry look (jade, sandstone, lapis) once the cycle reads correctly as the splash does.
+//
+// Screen -> direction conversions use the splash camera at its 1920x1080 reference: focal length
+// F = min(0.16 * 1920 / 15, 0.1 * 1080 / 16) * 60 = 405 px [doc, scene-shared.ts camera()], so a
+// distance of x viewport heights is x * 1080 / 405 = x / 0.375 radians. Height uses d.y for the
+// splash's ys (0 at the horizon, 1 at the top of the frame), so its horizon height L = 0.52 R.y
+// [doc, HORIZON] turns a falloff in hgt / R.y into one in d.y by a factor 0.52.
+static const SkySpec DEFAULT_SKY = {
+    .ke = { -1.0f, -0.3f, -0.12f, 0.0f, 0.14f, 0.4f, 1.0f },                       // [doc, from the splash]
+    .kz = { { 0.01f, 0.015f, 0.04f }, { 0.03f, 0.05f, 0.12f }, { 0.13f, 0.19f, 0.36f },
+            { 0.33f, 0.41f, 0.56f }, { 0.55f, 0.64f, 0.74f }, { 0.45f, 0.6f, 0.8f },
+            { 0.36f, 0.58f, 0.86f } },                                            // [doc, from the splash]
+    .kh = { { 0.03f, 0.04f, 0.07f }, { 0.09f, 0.09f, 0.17f }, { 0.52f, 0.4f, 0.46f },
+            { 0.95f, 0.6f, 0.42f }, { 0.95f, 0.8f, 0.62f }, { 0.82f, 0.84f, 0.86f },
+            { 0.72f, 0.82f, 0.92f } },                                            // [doc, from the splash]
+    .ks = { { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, { 0.7f, 0.3f, 0.25f },
+            { 1.0f, 0.52f, 0.28f }, { 1.0f, 0.76f, 0.5f }, { 1.0f, 0.95f, 0.85f },
+            { 1.0f, 0.98f, 0.94f } },                                             // [doc, from the splash]
+    .sunrise = 6.5f, .sunset = 18.5f,   // [doc, from the splash]
+    // [chosen] 24 min: one game hour per real minute, a whole day inside a play session. The sun
+    // then turns 0.25 deg/s, so the temporal histories (<= 64 frames) and the per-vertex GI's
+    // exponential refresh (~one sweep, ~1-2 s) trail it by well under half a degree.
+    .cycle_s = 1440.0f,
+    // [chosen] 17:30: el = 0.26 puts the sun 10.8 deg up on this arc, next to the old fixed sun's
+    // 9.2 deg, with the splash colour (1, 0.85, 0.66) near its (1, 0.8, 0.54) ratio, so a page opens
+    // close to the light scenes 1-6 were tuned under; sunset, dusk and the stars follow within minutes.
+    .start_hour = 17.5f,
+    .scrub_hours_s = 2.0f,              // [chosen] a whole day in 12 s while , or . is held
+    .set_dir = { 0.55f, 0.0f, -0.82f }, // [chosen] the old fixed sun's azimuth, so evening shadows fall the way the scenes were built to show
+    .arc_tilt_deg = 43.7f,              // [chosen] Toronto's latitude: the equinox arc, noon 46.3 deg high, never near the zenith
+    .day_sst = { -0.06f, 0.12f, 0.02f },             // [doc, from the splash]
+    .warm_sst = { -0.2f, -0.02f, 0.12f, 0.35f },     // [doc, from the splash]
+    .moon_sst = { 0.0f, 0.15f, -0.2f, 0.0f },        // [doc, from the splash]
+    .moon_peak = 0.6f,                               // [doc, from the splash]
+    .sun_key_scale = 0.62f,                          // [doc, from the splash]
+    .moon_key = { 1.15f, 1.25f, 1.5f },              // [doc, from the splash]
+    // [derived] the old sun (14, 11.2, 7.5) is the splash's low-sun key 0.62 * KS, red 1: 14 / 0.62.
+    // The old dusk moon's blue 0.62 over the full splash moon 1.5 * 0.6 gives the other.
+    .sun_gain = 22.6f, .moon_gain = 0.69f,
+    .sun_vis_sst = { -0.04f, 0.03f },                // [doc, from the splash]
+    .star_sst = { -0.35f, -0.12f },                  // [doc, from the splash]
+    .mid_sst = { 0.04f, 0.2f, 0.9f, 0.45f },         // [doc, from the splash] sunMid()
+    .mist_h = { 5.6f, 6.4f, 7.6f, 10.0f, 17.8f, 18.4f, 19.2f, 20.0f },   // [doc, from the splash]
+    .mist_dusk = 0.25f,                              // [doc, from the splash]
+    .grad_pow = 0.55f,                               // [doc, from the splash]
+    // amp 0.55 and d.y falloff 5 [doc]; azimuth falloff 2.2 per viewport height * 0.375 [derived]
+    .band = { 0.55f, 5.0f, 0.825f, 0.0f },
+    // [derived] edges 0.012 / 0.016 and halos 14 / 3 per viewport height, over 0.375
+    .sun_disc = { 0.032f, 0.0427f, 5.25f, 1.125f },
+    .sun_amp = { 1.2f, 0.45f, 0.16f, 0.3f },         // [doc, from the splash]
+    // [derived] edges 0.009 / 0.012 and halos 30 / 6 per viewport height, over 0.375
+    .moon_disc = { 0.024f, 0.032f, 11.25f, 2.25f },
+    .moon_amp = { 1.6f, 0.45f, 0.22f, 3.0f },        // [doc, from the splash]
+    .moon_col = { 0.93f, 0.95f, 1.0f },              // [doc, from the splash]
+    // scales 0.035 / 0.26 of R.y over 0.52 [derived]; mixes 0.12 + 0.23 MZ [doc]
+    .haze = { 0.0673f, 0.5f, 0.12f, 0.23f },
+    .stars = { 0.985f, 0.5f, 4.0f, 0.33f },          // [doc, from the splash] STU
+    // [derived] 5 px cells at F = 405 px = 0.01235 rad; radius 1.2 -> 0.2 px [doc], measured in
+    // this frame's own pixels so a star stays one pixel at any resolution or FOV
+    .star_shape = { 0.01235f, 1.2f, 0.2f, 0.0f },
+    .star_col = { 0.9f, 0.93f, 1.0f },               // [doc, from the splash]
+    .star_fade = { 0.02f, 0.25f },                   // [doc, from the splash]
 };
 
 // Bounce rays per pixel the R key steps through: the counts step 4 of the spec measures.

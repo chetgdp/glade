@@ -96,7 +96,6 @@ static Matrix draw_scene(Scene *s, Camera3D cam, int half) {
     taa_jitter_projection(s);
     vp = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
     rlDisableDepthMask(); rlDisableBackfaceCulling();
-    s->gpu.sky.materials[0].shader = s->light.lights ? s->gpu.sh_sky_night : s->gpu.sh_sky;
     DrawModel(s->gpu.sky, cam.position, 1.0f, WHITE);
     rlEnableBackfaceCulling(); rlEnableDepthMask();
     // Work list item 8: the screen pass's vertex shader reads the per-corner reflection factor, and
@@ -137,9 +136,16 @@ static void frame(void) {
   if (IsKeyPressed(KEY_G)) { s->light.noise_mode = (s->light.noise_mode + 1) % 3; reset = 1; }
   if (IsKeyPressed(KEY_P)) { s->light.path_trace = !s->light.path_trace; reset = 1; }
   if (IsKeyPressed(KEY_V)) { s->light.vgi = !s->light.vgi; vgi_reset(s); reset = 1; }
-  // Work list item 3: the dusk sun and the light grid. A per-vertex sweep bakes the sun it was
-  // traced against, so switching dawn/dusk has to restart it.
-  if (IsKeyPressed(KEY_L)) { s->light.lights = !s->light.lights; if (s->light.vgi) vgi_reset(s); reset = 1; }
+  // Work list item 3: the light grid (lamps and windows). The sky and the key light belong to the
+  // day-night cycle in both sets, and the lamps never reach the per-vertex sweep, so it keeps going.
+  if (IsKeyPressed(KEY_L)) { s->light.lights = !s->light.lights; reset = 1; }
+  // Day-night cycle: J pauses it, , and . scrub back and forward while held. A scrub moves the key
+  // light faster than the temporal histories can follow, so they restart on every scrubbed frame;
+  // the per-vertex sweep blends toward the new key on its own (vgi_frame).
+  if (IsKeyPressed(KEY_J)) s->sky.paused = !s->sky.paused;
+  int scrub = (IsKeyDown(KEY_PERIOD) ? 1 : 0) - (IsKeyDown(KEY_COMMA) ? 1 : 0);
+  sky_frame(s, s->input.dt, scrub);
+  if (s->sky.scrubbing) reset = 1;
   // Work list item 9: the many-light sampling mode. The programs compile on the first press that
   // leaves the grid, so a page that never samples keeps its exact startup. Any mode change drops
   // the temporal reservoir, which belongs to the mode that filled it.
@@ -251,7 +257,6 @@ static void frame(void) {
   set_pill(&s->gpu.lit_face, pill_a, pill_b, pill_col);
   set_pill(&s->gpu.lit_path_face, pill_a, pill_b, pill_col);
   if (s->light.lights) {
-    SetShaderValue(s->gpu.sh_sky_night, s->gpu.view_loc_sky_night, vp, SHADER_UNIFORM_VEC3);
     for (int p = 0; p < 4; p++) {
       SetShaderValue(s->gpu.lit_night[p].sh, s->gpu.lit_night[p].view_loc, vp, SHADER_UNIFORM_VEC3);
       SetShaderValue(s->gpu.lit_path_night[p].sh, s->gpu.lit_path_night[p].view_loc, vp, SHADER_UNIFORM_VEC3);
@@ -334,6 +339,7 @@ static void frame(void) {
   // Work list item 10: one frame of driving before anything is drawn; the top-level tree and the
   // instance records are rebuilt here. Off, this is a single branch.
   cars_update(s, s->input.dt);
+  sky_upload(s);
   bind_trace_data(s);
   int traced = s->light.bounce && s->trace.mode == TRACE_BVH;
   // Work list item 9 needs the bounce target's normal + distance plane, so its modes run the half
@@ -462,6 +468,7 @@ int main(void) {
   g.input.height = GetScreenHeight();
   update_fov(&g);
   InitGame();
+  sky_frame(&g, 0.0f, 0);   // the Sky block holds the start hour before the first program links
 
   init_shaders(&g);
   load_scene_preset(&g, g.trace.preset);

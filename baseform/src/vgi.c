@@ -1,12 +1,15 @@
 // vgi.c
 // Per-vertex GI (work list item 1): weld the mesh corners into vertices, trace one bounce ray per
 // vertex per pass into a vertex light texture, and let the world vertex shader interpolate the
-// result across the faces. The scene is static and the bounce is view independent, so the sweep is
-// a one-time cost per scene, paid in budget slices so no single frame carries all of it.
+// result across the faces. The bounce is view independent, so the first sweep is a one-time cost per
+// scene, paid in budget slices so no single frame carries all of it. The day-night cycle moves the
+// key light, so after that first sweep the tracer keeps going while the key moves, blending each
+// new pass in as an exponential moving average (vgi_frame), and stops once the key holds still.
 #include "game.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <GLES3/gl3.h>
 
 // Corners of one flat face share a position and a face normal, so the weld key is that pair on a
 // coarse grid: fine enough that a crease never joins (the normal quantises to ~0.5 degrees),
@@ -108,18 +111,10 @@ void vgi_build(Scene *s) {
   v->accum = load_color_target(DATA_TEX_W, v->rows, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16);
   free(map);
   free(raw);
-  // The day sweep and the dusk sweep (work list item 3) are separate programs, so each carries the
-  // sun it was baked against; a toggle restarts the sweep rather than mixing the two.
-  SetShaderValue(v->trace, v->sun_loc, &s->light.sun.x, SHADER_UNIFORM_VEC3);
   SetShaderValue(v->trace, v->sky_loc, &s->light.sky_gain, SHADER_UNIFORM_FLOAT);
-  SetShaderValue(v->trace_night, v->sun_loc, &s->light.night_sun.x, SHADER_UNIFORM_VEC3);
-  SetShaderValue(v->trace_night, v->sky_loc, &s->light.night_sky_gain, SHADER_UNIFORM_FLOAT);
   int bvh = (int)TRACE_BVH;   // closest_hit walks the BVH only, so the tracer never brute forces
-  for (int i = 0; i < 2; i++) {
-    Shader sh = i ? v->trace_night : v->trace;
-    SetShaderValue(sh, v->tri_count_loc, &s->world.tri_count, SHADER_UNIFORM_INT);
-    SetShaderValue(sh, v->trace_mode_loc, &bvh, SHADER_UNIFORM_INT);
-  }
+  SetShaderValue(v->trace, v->tri_count_loc, &s->world.tri_count, SHADER_UNIFORM_INT);
+  SetShaderValue(v->trace, v->trace_mode_loc, &bvh, SHADER_UNIFORM_INT);
   vgi_reset(s);
 }
 
@@ -136,17 +131,39 @@ void vgi_reset(Scene *s) {
   rlDisableFramebuffer();
 }
 
-// Trace one budget slice, additively: rgb sums the radiance, a counts the samples, so the world
-// shader divides by the count and a half-swept vertex still shows a mean rather than a hole.
+static int key_moved(const VgiAccum *v, const SkyBlock *b) {
+  for (int i = 0; i < 3; i++)
+    if (v->baked_key[i] != b->key_dir[i] || v->baked_key[3 + i] != b->key[i]) return 1;
+  return 0;
+}
+
+// Trace one budget slice. rgb sums the radiance and a counts the samples, so the world shader
+// divides by the count and a half-swept vertex still shows a mean rather than a hole.
+//
+// The first vgi_samples passes add (dst + src): the exact mean of one sample per elevation stratum,
+// as before the cycle. Every pass after that blends dst * (1 - 1/N) + src, with N = vgi_samples, an
+// exponential moving average whose count settles at N, so the old light fades out over about one
+// full sweep and the vertex light trails a moving key by that much. The stratum and the random
+// numbers repeat every N passes, so a still key converges to the same N-sample estimate instead of
+// gaining noise. The sweep stops once a whole pass ran against an unchanged key (paused cycle).
 void vgi_frame(Scene *s) {
   VgiAccum *v = &s->gpu.vgi;
-  if (!v->accum.id || v->ready) return;
+  if (!v->accum.id) return;
+  const SkyBlock *b = &s->sky.block;
+  if (v->ready) {
+    if (!key_moved(v, b)) return;
+    v->ready = 0;   // the key moved since the sweep stopped: refresh by blending, no clear
+  }
   int rows = s->light.vgi_budget / DATA_TEX_W;
   if (rows < 1) rows = 1;
   int row0 = v->row, row1 = row0 + rows;
   if (row1 > v->rows) row1 = v->rows;
-  int span = row1 - row0, pass = v->pass, slots = v->slots, samples = s->light.vgi_samples;
-  Shader sh = s->light.lights ? v->trace_night : v->trace;   // the sun the sweep is baked against
+  int samples = s->light.vgi_samples;
+  int span = row1 - row0, pass = v->pass % samples, slots = v->slots;
+  if (row0 == 0) {   // a pass starts: remember the key it traces against
+    for (int i = 0; i < 3; i++) { v->baked_key[i] = b->key_dir[i]; v->baked_key[3 + i] = b->key[i]; }
+  }
+  Shader sh = v->trace;
   SetShaderValue(sh, v->pass_loc, &pass, SHADER_UNIFORM_INT);
   SetShaderValue(sh, v->samples_loc, &samples, SHADER_UNIFORM_INT);
   SetShaderValue(sh, v->row0_loc, &row0, SHADER_UNIFORM_INT);
@@ -162,7 +179,10 @@ void vgi_frame(Scene *s) {
   BeginTextureMode(v->accum);
   rlActiveDrawBuffers(1);
   rlEnableColorBlend();
-  rlSetBlendMode(RL_BLEND_ADD_COLORS);
+  float keep = v->pass < samples ? 1.0f : 1.0f - 1.0f / (float)samples;
+  glBlendColor(0.0f, 0.0f, 0.0f, keep);
+  rlSetBlendFactors(GL_ONE, GL_CONSTANT_ALPHA, GL_FUNC_ADD);
+  rlSetBlendMode(RL_BLEND_CUSTOM);
   BeginShaderMode(sh);
   DrawTextureRec(s->gpu.blue, (Rectangle){ 0, 0, (float)v->accum.texture.width, (float)v->accum.texture.height },
                  (Vector2){ 0, 0 }, WHITE);
@@ -178,7 +198,11 @@ void vgi_frame(Scene *s) {
   v->row = row1;
   if (row1 >= v->rows) {
     v->row = 0;
-    if (++v->pass >= s->light.vgi_samples) v->ready = 1;
+    v->pass++;
+    // Done once every stratum is in and the pass just finished saw a still key. The pass count
+    // stops growing past 2N so it cannot overflow over a long session; only pass >= N matters.
+    if (v->pass >= samples && !key_moved(v, b)) v->ready = 1;
+    if (v->pass >= 2 * samples) v->pass = samples + v->pass % samples;
   }
 }
 

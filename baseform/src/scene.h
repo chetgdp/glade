@@ -208,10 +208,78 @@ typedef struct Mantle {
     float t, duration;
 } Mantle;
 
-// Sun, sky and one-bounce lighting. The sun stays fixed and low so the long shadows carry
-// the shape of the low-poly town without any extra geometry.
+// Day-night cycle, ported from the oh-my-pi splash sky (packages/webgui/src/splash/sky.ts and the
+// sky() function of glsl/main.frag). The splash draws its sky in screen space; here every screen
+// quantity is re-expressed per view direction: height is d.y, the dusk band's horizontal offset is
+// the azimuth difference, and the discs and halos are angular radii. SKY_KEYS keyframes indexed by
+// the splash's sun elevation parameter el = sin(pi * phase / 12), -1 at midnight, 1 at noon.
+#define SKY_KEYS 7
+typedef struct SkySpec {
+    float ke[SKY_KEYS];         // [doc] keyframe elevations (sky.ts KE)
+    Vector3 kz[SKY_KEYS];       // [doc] zenith colour per keyframe, display space (KZ)
+    Vector3 kh[SKY_KEYS];       // [doc] horizon colour per keyframe (KH)
+    Vector3 ks[SKY_KEYS];       // [doc] sun colour per keyframe (KS)
+    float sunrise, sunset;      // [doc] hours; phase 0..12 is the day, 12..24 the night (sunPhase)
+    float cycle_s;              // [chosen] real seconds for one 24 h cycle
+    float start_hour;           // [chosen] hour the page opens at
+    float scrub_hours_s;        // [chosen] hours per real second while a scrub key is held
+    Vector3 set_dir;            // [chosen] horizontal direction the sun sets toward (and rises opposite)
+    float arc_tilt_deg;         // [chosen] the arc's plane leans this far from vertical; noon sits 90 - this high
+    // Key light (sky.ts skyAt): the sun while day > day_key, else the moon.
+    Vector3 day_sst;            // [doc] day = smoothstep(x, y, el); z = day amount above which the sun is the key
+    Vector4 warm_sst;           // [doc] warm = sst(x, y, el) * (1 - sst(z, w, el))
+    Vector4 moon_sst;           // [doc] moon = sst(x, y, mel) * (1 - sst(z, w, el)) * moon_peak
+    float moon_peak;            // [doc] 0.6
+    float sun_key_scale;        // [doc] key colour = ks * this * day (0.62)
+    Vector3 moon_key;           // [doc] key colour = this * moon (1.15, 1.25, 1.5)
+    float sun_gain, moon_gain;  // [derived] splash key colour -> baseform linear radiance (see default.h)
+    Vector2 sun_vis_sst;        // [doc] disc visibility = sst(x, y, el) (SP.z)
+    Vector2 star_sst;           // [doc] stars = 1 - sst(x, y, el) (MP.w)
+    Vector4 mid_sst;            // [doc] sunMid = sst(x, y, el) * sst(z, w, el)
+    float mist_h[8];            // [doc] mist window hours: morning ma1..ma4, dusk mp1..mp4 (MIST)
+    float mist_dusk;            // [doc] dusk mist amount (MIST.dm)
+    // Shader shape terms (main.frag sky()); angles in radians, falloffs per radian.
+    float grad_pow;             // [doc] horizon -> zenith mix exponent on d.y
+    Vector4 band;               // [doc]/[derived] dusk band: amp, falloff on d.y, falloff on azimuth, unused
+    Vector4 sun_disc;           // [derived] disc inner edge, outer edge, near halo falloff, far halo falloff
+    Vector4 sun_amp;            // [doc] disc, near halo, far halo, halo dim at mid sun
+    Vector4 moon_disc;          // [derived] as sun_disc
+    Vector4 moon_amp;           // [doc] disc, near halo, far halo, overall gain
+    Vector3 moon_col;           // [doc] moon disc colour
+    Vector4 haze;               // [doc]/[derived] haze scale clear, scale misty (on d.y), mix clear, mix misty
+    Vector4 stars;              // [doc] threshold, twinkle rate min, max, steady fraction (STU)
+    Vector4 star_shape;         // [derived]/[doc] cell size rad, outer and inner radius px, unused
+    Vector3 star_col;           // [doc]
+    Vector2 star_fade;          // [doc] stars fade in with sst(x, y, d.y)
+} SkySpec;
+
+// The std140 block every fragment program reads as `uniform Sky` (common.fs). Each vec3 shares its
+// 16-byte slot with one float, so the C mirror is plain floats in the same order.
+typedef struct SkyBlock {
+    float key_dir[3], sun_vis;
+    float key[3], moon_vis;
+    float sun_dir[3], warm;
+    float moon_dir[3], stars;
+    float zc[3], mist;
+    float hc[3], sun_mid;
+    float sc[3], time;
+    float sun_disc[4], sun_amp[4], moon_disc[4], moon_amp[4];
+    float moon_col[4], band[4], haze[4], star[4], star_shape[4], star_col[4];
+} SkyBlock;
+
+// Per-frame cycle state. hour advances with real time unless paused; block is what the GPU sees.
+typedef struct Sky {
+    float hour;             // 0..24
+    int paused;             // the J key flips it
+    int scrubbing;          // a scrub key was held this frame: temporal histories restart
+    float time;             // s since start, for star twinkle
+    float el;               // the splash elevation parameter of the sun, for the HUD and the caches
+    SkyBlock block;
+} Sky;
+
+// Sun, sky and one-bounce lighting. The key light (sun by day, moon by night) and the sky colours
+// come from the day-night cycle above, once per frame.
 typedef struct Lighting {
-    Vector3 sun;            // [chosen] linear radiance; warm, and bright enough that the low sun still reads
     float sky_gain;         // [chosen] share of the sky radiance that reaches a surface; the rest is the sun's
     float exposure;         // [chosen] ACES input scale, kept under the white shoulder so faces keep their colour
     int ray_step;           // index into DEFAULT_BOUNCE_RAYS; the R key cycles it
@@ -229,17 +297,14 @@ typedef struct Lighting {
     int path_max_bounces;   // path trace: cosine continuations after the first bounce, NEE at every hit
     // Work list item 3: many small lights. The generator records every emissive face it already
     // emits (lamp heads, windows) as one point light, a grid over the town stores the nearest few
-    // per cell, and the shading pass samples each with a shadow ray. The toggle also swaps in a
-    // dim, cool sun and a dark sky, because lamps and windows only read after dusk. All of it is
-    // read only while the toggle is on, so the day image keeps its exact shaders.
-    int lights;             // 1 = light grid + dusk sun; the L key flips it
+    // per cell, and the shading pass samples each with a shadow ray. The sky and the key light come
+    // from the day-night cycle in both sets, so the toggle only switches the lamps and windows.
+    int lights;             // 1 = light grid (lamps and windows); the L key flips it
     float light_gain;       // [chosen] linear multiplier on the grid's irradiance
     float light_emit;       // [chosen] an emissive face's albedo times this is its emitted radiance
     float light_cell;       // [chosen] light grid cell size, m
     float lamp_intensity;   // [chosen] a lamp head's emitted radiance * head area
     float window_radiance;  // [chosen] linear radiance per m^2 of window, times the window area
-    Vector3 night_sun;      // [chosen] linear radiance of the dim cool light that replaces the day sun
-    float night_sky_gain;   // [chosen] share of the night sky that reaches a surface
     // Work list item 4: soft sun shadow. The sun is a disk of finite angular size, so every shadow
     // ray aims at its own random point on it and a silhouette's step becomes a penumbra. Only the
     // shadow-ray direction changes, so it composes with every other mode; the O key flips it.
@@ -460,10 +525,10 @@ typedef struct VgiAccum {
     int pass;               // samples taken so far, also the elevation stratum of the next one
     int row;                // next row of the current pass
     int ready;              // 1 once every vertex holds every sample
-    Shader trace;           // one bounce per slot, additively accumulated (vgi_accum.fs)
-    Shader trace_night;     // same source against the dusk sky (work list item 3)
+    Shader trace;           // one bounce per slot, accumulated by blending (vgi_accum.fs)
     int pass_loc, row0_loc, rows_loc, count_loc, samples_loc, raw_loc, tri_count_loc, trace_mode_loc;
-    int sun_loc, sky_loc;
+    int sky_loc;
+    float baked_key[6];     // key direction and radiance the last pass traced against
 } VgiAccum;
 
 // Work list item 3: many small lights. One light per emissive face the generator emits, sampled by
@@ -575,9 +640,8 @@ typedef struct Gpu {
     // extra attribute or the third attachment.
     struct Lit lit_face;
     struct Lit lit_path_face;
-    // Work list item 3: every world program above compiled a second time against the dusk sky and
-    // the light grid (shaders/night.fs swaps skyCol at compile time, and u_sun is a constant per
-    // program). A second compile keeps every day program byte for byte the one it was.
+    // Work list item 3: every world program above compiled a second time with the light grid
+    // (LIT_LIGHTS). The sky and the key light are the cycle's in both sets.
     struct Lit lit_night[4];
     struct Lit lit_path_night[4];
     struct Lit lit_vgi_night;
@@ -605,8 +669,7 @@ typedef struct Gpu {
     int refl_obj_ready;     // 1 once the six object-aware mirror programs exist
     Texture2D refl_map;     // R32F, one texel per mesh corner: its flat face's reflection factor
     int refl_ready;         // 1 once the six programs above exist
-    Shader sh_sky_night;
-    int view_loc_sky_night;
+    unsigned int sky_ubo;   // the Sky uniform block (SkyBlock), bound at binding point 0
     LightGrid light_grid;
     // Work list item 9: the RIS reservoir chain and the two dusk screen programs it feeds. The
     // programs compile on the first Y press that asks for a sampling mode, so a page that never
@@ -915,6 +978,7 @@ typedef struct Scene {
     Bvh bvh;
     Trace trace;
     Lighting light;
+    Sky sky;                // day-night cycle state, from DEFAULT_SKY
     Perf perf;
     Gpu gpu;
     Cars cars;              // work list item 10: the moving object state and its GPU data
