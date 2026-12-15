@@ -250,7 +250,7 @@ static void frame(void) {
 
   float vp[3] = { eye.x, eye.y, eye.z };
   // The pill follows the interpolated eye so it moves at frame rate like the camera; the sim
-  // feet only advance at 64 Hz and made the shadow step on strafes. Render-only.
+  // feet only advance at the tick rate and made the shadow step on strafes. Render-only.
   Vector3 cur_eye = eye_of(&s->player);
   Vector3 feet = { s->player.feet.x + eye.x - cur_eye.x, s->player.feet.y + eye.y - cur_eye.y, s->player.feet.z + eye.z - cur_eye.z };
   float pill_r = s->buildings.player_radius;

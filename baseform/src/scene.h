@@ -71,7 +71,7 @@ typedef struct View {
 //   [Source1] Source SDK 2013 gamemovement default; Deadlock's own value is not public
 // Hero-dependent stats are Seven (hero_gigawatt), dash bucket 2. Not blended with other heroes.
 typedef struct MoveParams {
-    float tick_dt;               // [derived] 1/64 s: wiki 28 ticks = 0.44 s, 9 ticks = 0.14 s
+    float tick_dt;               // [chosen] 1/128 s (U cycles 128/32/64 Hz). Every timer is in seconds; the wiki's 64 Hz tick counts (28 = 0.44 s, 9 = 0.14 s) are converted once
     // walk / air
     float move_speed;            // [doc] 6.7 m/s, Seven (deadlock.wiki/Seven)
     float sprint_speed;          // [doc] 1.8 m/s, Seven. <= 2.5 so added at once (wiki Move Speed); no combat here, so always on
@@ -143,7 +143,7 @@ typedef struct MoveState {
     float slide_chain_t;
     int crouch_stored;      // Ctrl held before going airborne or dashing: no slide until released (wiki Crouch Storage)
     float stamina;          // bars
-    int tick;               // 64 Hz movement tick counter
+    int tick;               // movement tick counter (tick_dt apart); only differences times tick_dt are used
     float accum;            // frame time not yet simulated
 } MoveState;
 

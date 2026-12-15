@@ -1,14 +1,15 @@
 // sim_bench.c
 // Headless movement-simulation benchmark and replay. Loads a scene with the same
 // generator and triangle collision grid the game uses, then feeds a fixed scripted
-// input log straight to move_tick at 64 Hz. No window, no GPU, no raylib runtime.
+// input log straight to move_tick at tick_dt (default 128 Hz). No window, no GPU, no raylib runtime.
 //
 //   sim_bench --preset 2 --runs 20 --ticks 20000           # timing mode
-//   sim_bench --preset 2 --ticks 2000 --hash                # per-tick state dump
+//   sim_bench --preset 2 --ticks 4000 --hash                # per-tick state dump (31.25 s at 128 Hz)
+//   sim_bench --preset 2 --ticks 2000 --hash --hz 64        # the same 31.25 s at the old rate
 //
 // The script is one 2000-tick loop: walk up the centre ramp, return, run to the
 // wall-jump wall, chain wall jumps, cross to the mantle ledges and climb them, then
-// strafe-hop. Tick numbers repeat every 2000 ticks when --ticks is larger.
+// strafe-hop. The log repeats every 2000 steps of 1/64 s (31.25 s) when --ticks is larger.
 #include "game.h"
 
 #include <stdint.h>
@@ -35,8 +36,10 @@ bool IsMouseButtonDown(int button) { (void)button; return false; }
 #define SCRIPT_PERIOD 2000
 
 // Fixed input log. Only key bits; yaw stays 0 (spawn facing -z) like a run with no
-// mouse input, so every build replays the same commands.
-static enum KEYBINDS script_down(int t) {
+// mouse input, so every build replays the same commands. The log is written in 1/64 s steps, so
+// the same keys land at the same seconds at any tick rate: a tick maps to the 64 Hz step it falls in.
+static enum KEYBINDS script_down(int tick) {
+  int t = (int)((double)tick * (double)g.params.tick_dt * 64.0);
   t %= SCRIPT_PERIOD;
   enum KEYBINDS d = 0;
   if (t < 240) {
@@ -176,15 +179,16 @@ static uint64_t run_ticks(Scene *s, int ticks, int hash) {
 }
 
 int main(int argc, char **argv) {
-  int preset = 2, runs = 20, ticks = 20000, hash = 0, matched = 0;
+  int preset = 2, runs = 20, ticks = 20000, hash = 0, matched = 0, hz = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--preset") && i + 1 < argc) preset = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--runs") && i + 1 < argc) runs = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--ticks") && i + 1 < argc) ticks = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--matched") && i + 1 < argc) matched = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--hash")) hash = 1;
+    else if (!strcmp(argv[i], "--hz") && i + 1 < argc) hz = atoi(argv[++i]);   // 32, 64 or 128; default tick_dt
     else {
-      fprintf(stderr, "usage: %s [--preset 1..4] [--runs N] [--ticks N] [--matched N] [--hash]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--preset 1..4] [--runs N] [--ticks N] [--matched N] [--hash] [--hz 32|64|128]\n", argv[0]);
       return 2;
     }
   }
@@ -194,6 +198,7 @@ int main(int argc, char **argv) {
   }
 
   InitGame();
+  if (hz == 32 || hz == 64 || hz == 128) g.params.tick_dt = 1.0f / (float)hz;
   setup(&g, preset - 1);
 
   if (hash) {

@@ -1,5 +1,5 @@
 // update.c
-// frame input sampling, Source mouse mapping, and the 64 Hz movement simulation.
+// frame input sampling, Source mouse mapping, and the fixed-rate (default 128 Hz) movement simulation.
 #include "game.h"
 #include "coremath/cm_math.h"
 #include <stddef.h>

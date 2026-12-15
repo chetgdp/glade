@@ -7,7 +7,7 @@
 #include "scene.h"
 
 static const MoveParams DEFAULT_MOVE_PARAMS = {
-    .tick_dt = 1.0f / 64.0f,
+    .tick_dt = 1.0f / 128.0f,   // [chosen] 128 Hz: half the input-to-tick latency of 64 Hz; every timer is in seconds
     .move_speed = 6.7f, .sprint_speed = 1.8f, .crouch_speed = 4.8f,
     .sv_friction = 4.0f, .sv_stopspeed = 100.0f * HU, .sv_accelerate = 10.0f, .sv_airaccelerate = 20.0f,
     .air_speed_cap = 40.0f * HU, .air_drag = 0.0f,
