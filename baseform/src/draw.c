@@ -66,9 +66,9 @@ void draw_hud(const Scene *s) {
   int w = s->input.width, h = s->input.height;
   perf_draw(&s->perf);
   Color tc = { 255, 255, 255, 235 };
-  DrawText(TextFormat("%d tris  %d faces  %d nodes  depth %d  build %.1f ms  %d draws  %d cars", s->world.tri_count,
+  DrawText(TextFormat("%d tris  %d faces  %d nodes  depth %d  build %.1f ms  %d draws", s->world.tri_count,
                       s->world.face_count, s->bvh.node_count, s->bvh.depth, s->bvh.build_ms,
-                      s->world.model_count, s->cars.count), 10, 166, 20, tc);
+                      s->world.model_count), 10, 166, 20, tc);
   static const char *mode_name[] = { "BVH", "brute force", "off" };
   // The cycle rides the scene line so the HUD keeps its five rows: the hour, whether it runs, and
   // the key light's source (the moon takes over where the splash hands it the key).
@@ -125,10 +125,6 @@ void draw_hud(const Scene *s) {
   const char *spd = TextFormat("%.0f u/s", sqrtf(s->player.vel.x * s->player.vel.x +
                                                  s->player.vel.z * s->player.vel.z) / HU);
   DrawText(spd, w / 2 - MeasureText(spd, 20) / 2, y + bh + 8, 20, (Color){ 255, 255, 255, 220 });
-  if (s->enemy.live) {
-    const char *hp = TextFormat("enemy %d hp  -%d", s->enemy.hp, s->enemy.last_dmg);
-    DrawText(hp, w / 2 - MeasureText(hp, 20) / 2, y + bh + 32, 20, (Color){ 255, 80, 80, 220 });
-  }
 }
 
 // Largest fragment source: common + defines + trace + the bigger body; each array carries one NUL.
@@ -467,13 +463,6 @@ static void taa_resolve_with(Scene *s, Shader sh, TaaLoc *l, Matrix vp, Vector3 
   rlActiveTextureSlot(TAA_DEPTH_UNIT); rlEnableTexture(s->gpu.taa_cur.depth.id);
   rlActiveTextureSlot(TAA_HIST_UNIT); rlEnableTexture(s->gpu.taa_hist[prev].texture.id);
   rlActiveTextureSlot(TAA_LEN_UNIT); rlEnableTexture(s->gpu.taa_len[prev].id);
-  // Work list item 10: the per-pixel motion vector reads the cars' instance records. Count 0
-  // keeps the static resolve's loop empty (and is what an off page always sets).
-  int car_count = (s->light.cars && s->gpu.obj_ready) ? s->cars.count : 0;
-  SetShaderValue(sh, l->car_count_loc, &car_count, SHADER_UNIFORM_INT);
-  rlActiveTextureSlot(MV_UNIT);
-  if (car_count > 0 && s->cars.dyn.id) rlEnableTexture(s->cars.dyn.id); else rlDisableTexture();
-  rlActiveTextureSlot(0);
   float w = (float)s->gpu.taa_cur.texture.width, h = (float)s->gpu.taa_cur.texture.height;
   BeginTextureMode(s->gpu.taa_hist[cur]);
   rlActiveDrawBuffers(2);
@@ -597,12 +586,6 @@ void temporal_accumulate(Scene *s, Matrix vp, Vector3 eye) {
   rlActiveTextureSlot(HIST_UNIT); rlEnableTexture(s->gpu.hist[prev].texture.id);
   rlActiveTextureSlot(MOMENT_UNIT); rlEnableTexture(s->gpu.moments[prev].id);
   rlActiveTextureSlot(PRAUX_UNIT); rlEnableTexture(s->gpu.aux_prev.texture.id);
-  // Work list item 10: same instance records as the TAA resolve, for the moving-car motion vector.
-  int car_count = (s->light.cars && s->gpu.obj_ready) ? s->cars.count : 0;
-  SetShaderValue(sh, l->car_count_loc, &car_count, SHADER_UNIFORM_INT);
-  rlActiveTextureSlot(MV_UNIT);
-  if (car_count > 0 && s->cars.dyn.id) rlEnableTexture(s->cars.dyn.id); else rlDisableTexture();
-  rlActiveTextureSlot(0);
   float fw = (float)s->gpu.half.texture.width, fh = (float)s->gpu.half.texture.height;
   BeginTextureMode(s->gpu.hist[cur]);
   rlActiveDrawBuffers(2);
@@ -681,16 +664,13 @@ static void build_face_map(Scene *s) {
     UnloadTexture(s->gpu.face_map);
     s->gpu.face_map = (Texture2D){ 0 };
   }
-  // Work list item 10: the car models share the maps, appended after the town's corners, so the
-  // face pass and the mirror pass draw them through the same vertex shader and the same base.
-  int wc = 3 * s->world.tri_count, cc = 3 * s->cars.tri_total;
-  int corners = wc + cc;
+  int wc = 3 * s->world.tri_count;
+  int corners = wc;
   if (corners <= 0) return;
   int w = DATA_TEX_W, h = (corners + w - 1) / w;
   float *pad = calloc((size_t)w * (size_t)h, sizeof(float));
   if (!pad) return;
   for (int c = 0; c < wc; c++) pad[c] = (float)s->world.tris[c / 3].face;
-  for (int c = 0; c < cc; c++) pad[wc + c] = (float)s->cars.tris[c / 3].face;
   s->gpu.face_map = (Texture2D){ rlLoadTexture(pad, w, h, PIXELFORMAT_UNCOMPRESSED_R32, 1), w, h, 1,
                                  PIXELFORMAT_UNCOMPRESSED_R32 };
   free(pad);
@@ -708,14 +688,13 @@ static void build_refl_map(Scene *s) {
     UnloadTexture(s->gpu.refl_map);
     s->gpu.refl_map = (Texture2D){ 0 };
   }
-  int wc = 3 * s->world.tri_count, cc = 3 * s->cars.tri_total;
-  int corners = wc + cc;
+  int wc = 3 * s->world.tri_count;
+  int corners = wc;
   if (corners <= 0 || !s->world.face_refl) return;
   int w = DATA_TEX_W, h = (corners + w - 1) / w;
   float *pad = calloc((size_t)w * (size_t)h, sizeof(float));
   if (!pad) return;
   for (int c = 0; c < wc; c++) pad[c] = s->world.face_refl[s->world.tris[c / 3].face];
-  for (int c = 0; c < cc; c++) pad[wc + c] = s->world.face_refl[s->cars.tris[c / 3].face];
   s->gpu.refl_map = (Texture2D){ rlLoadTexture(pad, w, h, PIXELFORMAT_UNCOMPRESSED_R32, 1), w, h, 1,
                                  PIXELFORMAT_UNCOMPRESSED_R32 };
   free(pad);
@@ -782,37 +761,17 @@ EM_JS(void, depth_equal, (int on), {
   gl.depthMask(!on);
 });
 
-// Work list item 10: the object-aware programs are compiled on the first Q press. Until they
-// exist, and whenever the toggle is off, every selection below returns the static program it
-// always did, byte for byte.
-static int objects_on(const Scene *s) { return s->light.cars && s->gpu.obj_ready; }
-
-static struct Lit *obj_lit(Scene *s, enum LitPass pass) {
-  if (s->light.lights) return s->light.path_trace ? &s->gpu.lit_path_night_obj[pass] : &s->gpu.lit_night_obj[pass];
-  return s->light.path_trace ? &s->gpu.lit_path_obj[pass] : &s->gpu.lit_obj[pass];
-}
-
-static struct Lit *obj_face_lit(Scene *s) {
-  if (s->light.lights) return s->light.path_trace ? &s->gpu.lit_path_face_night_obj : &s->gpu.lit_face_night_obj;
-  return s->light.path_trace ? &s->gpu.lit_path_face_obj : &s->gpu.lit_face_obj;
-}
-
 // Work list item 3: the dusk set is a second compile of every world program, selected by the L
 // toggle. Each day program stays the byte-for-byte program it was.
-static int obj_ris_on(const Scene *s) { return objects_on(s) && s->gpu.ris_obj_ready; }
-
 static struct Lit *lit_prog(Scene *s, enum LitPass pass) {
   // Work list item 9: the reservoir chain not only changed the shading maths but was the only
-  // pass in the frame to run it, so the screen program is the RIS variant whenever it did. With
-  // the cars on (work list item 10) the winning light's shadow ray takes the object variant.
-  if (pass == LIT_COMPOSITE && s->gpu.ris.ran) return obj_ris_on(s) ? &s->gpu.lit_ris_obj : &s->gpu.lit_ris;
-  if (objects_on(s)) return obj_lit(s, pass);
+  // pass in the frame to run it, so the screen program is the RIS variant whenever it did.
+  if (pass == LIT_COMPOSITE && s->gpu.ris.ran) return &s->gpu.lit_ris;
   if (s->light.lights) return s->light.path_trace ? &s->gpu.lit_path_night[pass] : &s->gpu.lit_night[pass];
   return s->light.path_trace ? &s->gpu.lit_path[pass] : &s->gpu.lit[pass];
 }
 
 static struct Lit *lit_face_prog(Scene *s) {
-  if (objects_on(s)) return obj_face_lit(s);
   if (s->light.lights) return s->light.path_trace ? &s->gpu.lit_path_face_night : &s->gpu.lit_face_night;
   return s->light.path_trace ? &s->gpu.lit_path_face : &s->gpu.lit_face;
 }
@@ -821,74 +780,18 @@ static struct Lit *lit_face_prog(Scene *s) {
 // compile falls back to the plain screen pass instead of drawing with no shader bound.
 int reflections_on(const Scene *s) { return s->light.reflections && s->gpu.refl_ready; }
 
-// Work list item 10's follow-up: the same screen passes with the object walk, so the mirror ray
-// (and the reservoir's shadow ray) meets the cars. Only selected while both toggles are on and the
-// object variants compiled; otherwise the static mirror pair keeps drawing.
-static int obj_refl_on(const Scene *s) { return objects_on(s) && s->gpu.refl_obj_ready; }
-
 // The screen pass the mirror variants replace. LIT_COMPOSITE reads the half target back and
 // LIT_INLINE is the same screen pass when there is no half target (bounce off, brute force); the
 // per-vertex inline pass is selected in vgi_draw_world because it sets its own chunk base.
 static struct Lit *refl_prog(Scene *s, enum LitPass pass) {
   if (pass == LIT_COMPOSITE) {
-    if (s->gpu.ris.ran) return obj_ris_on(s) ? &s->gpu.lit_refl_ris_obj : &s->gpu.lit_refl_ris;
-    if (obj_refl_on(s)) return s->light.lights ? &s->gpu.lit_refl_night_obj : &s->gpu.lit_refl_obj;
+    if (s->gpu.ris.ran) return &s->gpu.lit_refl_ris;
     return s->light.lights ? &s->gpu.lit_refl_night : &s->gpu.lit_refl;
   }
-  if (obj_refl_on(s)) return s->light.lights ? &s->gpu.lit_inline_refl_night_obj : &s->gpu.lit_inline_refl_obj;
   return s->light.lights ? &s->gpu.lit_inline_refl_night : &s->gpu.lit_inline_refl;
 }
 
 
-// Work list item 10: the cars are separate models, so they get their own depth prepass and their
-// own EQUAL shading pass. Their programs come from the same object-aware set the world uses; with
-// V on they take the plain per-pixel inline program instead, because the baked vertex light has no
-// car vertices (see the shader notes and the spec).
-static void draw_cars(Scene *s, enum LitPass pass) {
-  if (!objects_on(s) || s->cars.count <= 0) return;
-  int face_pass = pass == LIT_HALF_AUX_FACE;
-  struct Lit *l = face_pass ? obj_face_lit(s) : obj_lit(s, pass);
-  if (!l->sh.id) return;
-  int wc = 3 * s->world.tri_count;
-  if (face_pass) {
-    // The face pass's vertex shader reads both per-corner maps; the world pass unbound the face
-    // map on its way out, so bind them again for the car models.
-    rlActiveTextureSlot(FACE_MAP_UNIT);
-    rlEnableTexture(s->gpu.face_map.id);
-    rlActiveTextureSlot(REFL_MAP_UNIT);
-    if (s->gpu.refl_map.id) rlEnableTexture(s->gpu.refl_map.id); else rlDisableTexture();
-    rlActiveTextureSlot(0);
-  }
-  Shader dsh = face_pass ? s->gpu.sh_depth_face : s->gpu.sh_depth;
-  rlColorMask(false, false, false, false);
-  for (int i = 0; i < s->cars.count; i++) {
-    Car *c = &s->cars.items[i];
-    if (face_pass) {
-      int base = wc + 3 * c->tri_first;
-      SetShaderValue(dsh, s->gpu.depth_face_base_loc, &base, SHADER_UNIFORM_INT);
-    }
-    c->mesh.materials[0].shader = dsh;
-    DrawModel(c->mesh, (Vector3){ 0, 0, 0 }, 1.0f, WHITE);
-  }
-  rlColorMask(true, true, true, true);
-  depth_equal(1);
-  Shader sh = l->sh;
-  for (int i = 0; i < s->cars.count; i++) {
-    Car *c = &s->cars.items[i];
-    if (face_pass) {
-      int base = wc + 3 * c->tri_first;
-      SetShaderValue(sh, l->face_base_loc, &base, SHADER_UNIFORM_INT);
-    }
-    c->mesh.materials[0].shader = sh;
-    DrawModel(c->mesh, (Vector3){ 0, 0, 0 }, 1.0f, WHITE);
-  }
-  depth_equal(0);
-  if (face_pass) {
-    rlActiveTextureSlot(FACE_MAP_UNIT);
-    rlDisableTexture();
-    rlActiveTextureSlot(0);
-  }
-}
 
 // Depth only first, then shading with EQUAL: each pixel runs the tracing shader once, for its
 // visible fragment, instead of once per overlapping fragment in draw order. A pass that brings its
@@ -897,16 +800,6 @@ static void draw_cars(Scene *s, enum LitPass pass) {
 // detail: one differing instruction in the vertex shader moves gl_Position by an ulp and the EQUAL
 // test drops whole scanlines.
 void draw_world(Scene *s, [[maybe_unused]] Camera3D cam, enum LitPass pass) {
-  // Work list item 10: hand the object textures to the object-aware programs. Units 13 and 5 are
-  // free in every pass that can select one of them (see scene.h) and are rebound by their own
-  // consumer later in the frame.
-  if (objects_on(s)) {
-    rlActiveTextureSlot(OBJ_GEO_UNIT);
-    if (s->cars.geo.id) rlEnableTexture(s->cars.geo.id); else rlDisableTexture();
-    rlActiveTextureSlot(OBJ_DYN_UNIT);
-    if (s->cars.dyn.id) rlEnableTexture(s->cars.dyn.id); else rlDisableTexture();
-    rlActiveTextureSlot(0);
-  }
   int face_pass = pass == LIT_HALF_AUX_FACE;      // writes the face id plane, work list item 2
   int vgi = pass == LIT_INLINE && s->light.vgi;   // per-vertex bounce, work list item 1
   // Work list item 8: the mirror variant of whichever pass reaches the screen. It reads its factor
@@ -934,7 +827,6 @@ void draw_world(Scene *s, [[maybe_unused]] Camera3D cam, enum LitPass pass) {
     draw_world_with_face(s, l->sh, l->face_base_loc);
   } else draw_world_with(s, lit_prog(s, pass)->sh);
   depth_equal(0);
-  draw_cars(s, pass);
   if (face_vs) {
     rlActiveTextureSlot(FACE_MAP_UNIT);
     rlDisableTexture();
@@ -958,8 +850,6 @@ static void init_taa_locs(Shader sh, struct TaaLoc *tl) {
   tl->has_history_loc = GetShaderLocation(sh, "u_has_history");
   tl->history_max_loc = GetShaderLocation(sh, "u_history_max");
   tl->depth_tol_loc = GetShaderLocation(sh, "u_depth_tol");
-  tl->cars_loc = GetShaderLocation(sh, "u_cars");
-  tl->car_count_loc = GetShaderLocation(sh, "u_car_count");
   // Work list item 12: mode 1 does not declare these, so the locations come back -1 and the
   // resolve skips them. The new resolves still carry the u_hist_len declaration the FBO shape
   // grew for mode 1; they do not read it and the compiler may or may not give it a location.
@@ -967,12 +857,11 @@ static void init_taa_locs(Shader sh, struct TaaLoc *tl) {
   tl->gamma_loc = GetShaderLocation(sh, "u_gamma");
   tl->edge_loc = GetShaderLocation(sh, "u_edge_tol");
   tl->ratio_loc = GetShaderLocation(sh, "u_edge_ratio");
-  int tcu = TAA_CUR_UNIT, tdu = TAA_DEPTH_UNIT, thu = TAA_HIST_UNIT, tlu = TAA_LEN_UNIT, tmu = MV_UNIT;
+  int tcu = TAA_CUR_UNIT, tdu = TAA_DEPTH_UNIT, thu = TAA_HIST_UNIT, tlu = TAA_LEN_UNIT;
   SetShaderValue(sh, tl->cur_loc, &tcu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, tl->depth_loc, &tdu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, tl->hist_loc, &thu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, tl->len_loc, &tlu, SHADER_UNIFORM_SAMPLER2D);
-  SetShaderValue(sh, tl->cars_loc, &tmu, SHADER_UNIFORM_SAMPLER2D);
 }
 
 // Work list item 12: compile a new resolve the first time its mode is selected. Kept off the
@@ -1007,15 +896,12 @@ static void init_temporal_locs(Shader sh, struct TemporalLoc *t) {
   t->var_floor_loc = GetShaderLocation(sh, "u_var_floor");
   t->depth_loc = GetShaderLocation(sh, "u_depth_tol");
   t->normal_loc = GetShaderLocation(sh, "u_normal_tol");
-  t->cars_loc = GetShaderLocation(sh, "u_cars");
-  t->car_count_loc = GetShaderLocation(sh, "u_car_count");
-  int cu = HALF_UNIT, tu = AUX_UNIT, pu = PRAUX_UNIT, hu = HIST_UNIT, mu = MOMENT_UNIT, mv = MV_UNIT;
+  int cu = HALF_UNIT, tu = AUX_UNIT, pu = PRAUX_UNIT, hu = HIST_UNIT, mu = MOMENT_UNIT;
   SetShaderValue(sh, t->cur_loc, &cu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, t->aux_loc, &tu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, t->prev_aux_loc, &pu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, t->hist_loc, &hu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, t->moments_loc, &mu, SHADER_UNIFORM_SAMPLER2D);
-  SetShaderValue(sh, t->cars_loc, &mv, SHADER_UNIFORM_SAMPLER2D);
 }
 
 // Compile one lit variant and cache its uniforms. A uniform a variant compiles out reads as -1,
@@ -1048,19 +934,10 @@ static void init_lit_program(Scene *s, struct Lit *l, const char *vs, const char
   l->light_dim_loc = GetShaderLocation(sh, "u_light_dim");
   l->sun_tan_loc = GetShaderLocation(sh, "u_sun_tan");
   l->ray_max_loc = GetShaderLocation(sh, "u_ray_max");
-  // Work list item 10: -1 in every program compiled without LIT_OBJECTS, so these setters are
-  // no-ops on the static set and one call site serves both.
-  l->obj_geo_loc = GetShaderLocation(sh, "u_obj_geo");
-  l->obj_dyn_loc = GetShaderLocation(sh, "u_obj_dyn");
-  l->obj_count_loc = GetShaderLocation(sh, "u_obj_count");
-  l->obj_tri_base_loc = GetShaderLocation(sh, "u_obj_tri_base");
   // -1 in the depth programs, which do not include trace.fs.
   l->pill_a_loc = GetShaderLocation(sh, "u_pill_a");
   l->pill_b_loc = GetShaderLocation(sh, "u_pill_b");
   l->pill_col_loc = GetShaderLocation(sh, "u_pill_col");
-  int ogu = OBJ_GEO_UNIT, odu = OBJ_DYN_UNIT;
-  SetShaderValue(sh, l->obj_geo_loc, &ogu, SHADER_UNIFORM_SAMPLER2D);
-  SetShaderValue(sh, l->obj_dyn_loc, &odu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, GetShaderLocation(sh, "u_nodes"), &nu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, GetShaderLocation(sh, "u_tris"), &tu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, GetShaderLocation(sh, "u_sky_gain"), &s->light.sky_gain, SHADER_UNIFORM_FLOAT);
@@ -1209,29 +1086,6 @@ void init_shaders(Scene *s) {
   enable_float_targets();
 }
 
-// Work list item 10's follow-up: the six mirror programs again with LIT_OBJECTS. Compiled only
-// while both M and Q are on, from whichever toggle came second, so a page that never combines them
-// keeps its earlier compile and the M-only programs stay the byte-for-byte pair they were.
-static void init_refl_obj_programs(Scene *s) {
-  if (s->gpu.refl_obj_ready || !s->gpu.refl_ready || !objects_on(s)) return;
-  init_lit_program(s, &s->gpu.lit_refl_obj, lit_face_vs,
-                   "#define LIT_MODE 2\n#define LIT_REFLECT\n#define LIT_OBJECTS\n");
-  init_lit_program(s, &s->gpu.lit_refl_night_obj, lit_face_vs,
-                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_REFLECT\n#define LIT_OBJECTS\n");
-  init_lit_program(s, &s->gpu.lit_inline_refl_obj, lit_face_vs,
-                   "#define LIT_MODE 0\n#define LIT_REFLECT\n#define LIT_OBJECTS\n");
-  init_lit_program(s, &s->gpu.lit_inline_refl_night_obj, lit_face_vs,
-                   "#define LIT_MODE 0\n#define LIT_LIGHTS\n#define LIT_REFLECT\n#define LIT_OBJECTS\n");
-  init_lit_program(s, &s->gpu.lit_vgi_refl_obj, lit_vgi_refl_vs,
-                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_REFLECT\n#define LIT_OBJECTS\n");
-  init_lit_program(s, &s->gpu.lit_vgi_refl_night_obj, lit_vgi_refl_vs,
-                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_LIGHTS\n#define LIT_REFLECT\n"
-                   "#define LIT_OBJECTS\n");
-  s->gpu.refl_obj_ready = s->gpu.lit_refl_obj.sh.id && s->gpu.lit_refl_night_obj.sh.id &&
-                          s->gpu.lit_inline_refl_obj.sh.id && s->gpu.lit_inline_refl_night_obj.sh.id &&
-                          s->gpu.lit_vgi_refl_obj.sh.id && s->gpu.lit_vgi_refl_night_obj.sh.id;
-  s->gpu.light_grid.uniforms_dirty = 1;
-}
 
 // Work list item 8: the mirror variants of the three passes the screen can be drawn with, compiled
 // on the first M toggle instead of at startup. A page that never asks for reflections keeps its exact
@@ -1258,24 +1112,8 @@ void init_reflect_programs(Scene *s) {
                       s->gpu.lit_vgi_refl_night.sh.id;
   // The dusk variants sample the light grid, whose cell constants are published once per scene.
   s->gpu.light_grid.uniforms_dirty = 1;
-  init_refl_obj_programs(s);
 }
 
-// Work list item 10's follow-up: both reservoir screen programs and the candidate stage again with
-// LIT_OBJECTS, so a car enters the reservoir's visibility and the screen's one shadow ray. Compiled
-// once, when Y and Q are both on and the chain already exists; the three plain programs above stay
-// exactly the ones a Q-off page draws.
-static void init_ris_obj_programs(Scene *s) {
-  if (s->gpu.ris_obj_ready || !s->gpu.ris.ready || !objects_on(s)) return;
-  if (!ris_init_object_program(s)) return;
-  init_lit_program(s, &s->gpu.lit_ris_obj, lit_vs,
-                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_RIS\n#define LIT_OBJECTS\n");
-  init_lit_program(s, &s->gpu.lit_refl_ris_obj, lit_face_vs,
-                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_RIS\n#define LIT_REFLECT\n"
-                   "#define LIT_OBJECTS\n");
-  s->gpu.ris_obj_ready = s->gpu.lit_ris_obj.sh.id && s->gpu.lit_refl_ris_obj.sh.id;
-  s->gpu.light_grid.uniforms_dirty = 1;
-}
 
 // Work list item 9: the two dusk screen programs that read the reservoir, compiled on the first Y
 // press that selects a sampling mode. Only the composite pass can see the chain (the bounce target
@@ -1292,74 +1130,8 @@ void init_ris_programs(Scene *s) {
   // A program that failed to compile comes back with id 0 and would draw nothing at all, so a
   // failed set leaves the toggle inert and the screen on the grid program.
   s->gpu.ris.ready = s->gpu.lit_ris.sh.id && s->gpu.lit_refl_ris.sh.id;
-  init_ris_obj_programs(s);
 }
 
-
-// Work list item 10: every world program that can trace a shadow or bounce ray, compiled a second
-// time with LIT_OBJECTS so the cars participate. The static programs are never touched. Compiled
-// on the first Q press: a page that never moves an object keeps its exact startup and its exact
-// shaders. The two reprojection passes get motion-vector variants for the same reason.
-void init_object_programs(Scene *s) {
-  if (s->gpu.obj_ready) return;
-  static const char *const obj[4] = {
-    "#define LIT_MODE 0\n#define LIT_OBJECTS\n", "#define LIT_MODE 1\n#define LIT_OBJECTS\n",
-    "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_OBJECTS\n", "#define LIT_MODE 2\n#define LIT_OBJECTS\n"
-  };
-  static const char *const obj_path[4] = {
-    "#define LIT_MODE 0\n#define LIT_PATH\n#define LIT_OBJECTS\n",
-    "#define LIT_MODE 1\n#define LIT_PATH\n#define LIT_OBJECTS\n",
-    "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_PATH\n#define LIT_OBJECTS\n",
-    "#define LIT_MODE 2\n#define LIT_PATH\n#define LIT_OBJECTS\n"
-  };
-  static const char *const obj_night[4] = {
-    "#define LIT_MODE 0\n#define LIT_LIGHTS\n#define LIT_OBJECTS\n",
-    "#define LIT_MODE 1\n#define LIT_LIGHTS\n#define LIT_OBJECTS\n",
-    "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_LIGHTS\n#define LIT_OBJECTS\n",
-    "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_OBJECTS\n"
-  };
-  static const char *const obj_path_night[4] = {
-    "#define LIT_MODE 0\n#define LIT_PATH\n#define LIT_LIGHTS\n#define LIT_OBJECTS\n",
-    "#define LIT_MODE 1\n#define LIT_PATH\n#define LIT_LIGHTS\n#define LIT_OBJECTS\n",
-    "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_PATH\n#define LIT_LIGHTS\n#define LIT_OBJECTS\n",
-    "#define LIT_MODE 2\n#define LIT_PATH\n#define LIT_LIGHTS\n#define LIT_OBJECTS\n"
-  };
-  for (int p = 0; p < 4; p++) {
-    init_lit_program(s, &s->gpu.lit_obj[p], lit_vs, obj[p]);
-    init_lit_program(s, &s->gpu.lit_path_obj[p], lit_vs, obj_path[p]);
-    init_lit_program(s, &s->gpu.lit_night_obj[p], lit_vs, obj_night[p]);
-    init_lit_program(s, &s->gpu.lit_path_night_obj[p], lit_vs, obj_path_night[p]);
-  }
-  init_lit_program(s, &s->gpu.lit_face_obj, lit_face_vs,
-                   "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_OBJECTS\n");
-  init_lit_program(s, &s->gpu.lit_path_face_obj, lit_face_vs,
-                   "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_PATH\n#define LIT_OBJECTS\n");
-  init_lit_program(s, &s->gpu.lit_face_night_obj, lit_face_vs,
-                   "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_LIGHTS\n#define LIT_OBJECTS\n");
-  init_lit_program(s, &s->gpu.lit_path_face_night_obj, lit_face_vs,
-                   "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_PATH\n#define LIT_LIGHTS\n#define LIT_OBJECTS\n");
-  init_lit_program(s, &s->gpu.lit_vgi_obj, lit_vgi_vs,
-                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_OBJECTS\n");
-  init_lit_program(s, &s->gpu.lit_vgi_night_obj, lit_vgi_vs,
-                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_LIGHTS\n#define LIT_OBJECTS\n");
-  int ok = s->cars.geo_ready;
-  for (int p = 0; p < 4 && ok; p++)
-    ok = s->gpu.lit_obj[p].sh.id && s->gpu.lit_path_obj[p].sh.id && s->gpu.lit_night_obj[p].sh.id &&
-         s->gpu.lit_path_night_obj[p].sh.id;
-  if (ok)
-    ok = s->gpu.lit_face_obj.sh.id && s->gpu.lit_path_face_obj.sh.id && s->gpu.lit_face_night_obj.sh.id &&
-         s->gpu.lit_path_face_night_obj.sh.id && s->gpu.lit_vgi_obj.sh.id && s->gpu.lit_vgi_night_obj.sh.id;
-  // A failed compile leaves the toggle inert: the cars are not drawn and no ray walks them, rather
-  // than the world vanishing with an empty program (the light-grid item's lesson).
-  s->gpu.obj_ready = ok;
-  if (s->gpu.obj_ready) {
-    s->gpu.light_grid.uniforms_dirty = 1;
-    // Work list item 10's follow-up: if the mirror or the reservoir chain was already selected,
-    // this press is what completes the pair, so their object-aware programs compile here.
-    init_refl_obj_programs(s);
-    init_ris_obj_programs(s);
-  }
-}
 
 static int svgf_active(const Scene *s) {
   return s->light.blur_mode == 3 && s->light.bounce && s->trace.mode == TRACE_BVH;
@@ -1389,12 +1161,6 @@ static void bind_lit(const Scene *s, struct Lit *l, int mode, const float *full)
   // adds no distance test to the ray.
   float ray_max = s->light.ray_cap ? s->light.bounce_ray_max : 0.0f;
   SetShaderValue(sh, l->ray_max_loc, &ray_max, SHADER_UNIFORM_FLOAT);
-  // Work list item 10: an object-aware program walks the top-level tree only while the toggle is
-  // on; 0 sends every object walk through its early out, so a stale texture cannot contribute.
-  int obj_count = objects_on(s) ? s->cars.count : 0;
-  SetShaderValue(sh, l->obj_count_loc, &obj_count, SHADER_UNIFORM_INT);
-  int tri_base = s->cars.tri_base;
-  SetShaderValue(sh, l->obj_tri_base_loc, &tri_base, SHADER_UNIFORM_INT);
 }
 
 void bind_trace_data(Scene *s) {
@@ -1431,25 +1197,6 @@ void bind_trace_data(Scene *s) {
       bind_lit(s, &s->gpu.lit_ris, mode, full);
       bind_lit(s, &s->gpu.lit_refl_ris, mode, full);
     }
-    if (s->gpu.ris_obj_ready) bind_lit(s, &s->gpu.lit_ris_obj, mode, full);
-    // Work list item 10's follow-up: the M and Y screen programs with the object walk. They are
-    // lit programs all the same, so missing them here left their u_full zero (item 9's lesson).
-    if (s->gpu.refl_obj_ready) {
-      bind_lit(s, &s->gpu.lit_refl_night_obj, mode, full);
-      bind_lit(s, &s->gpu.lit_inline_refl_night_obj, mode, full);
-      bind_lit(s, &s->gpu.lit_vgi_refl_night_obj, mode, full);
-    }
-    if (s->gpu.ris_obj_ready) bind_lit(s, &s->gpu.lit_refl_ris_obj, mode, full);
-    // Work list item 10: the object-aware set, compiled on the first Q press.
-    if (s->gpu.obj_ready) {
-      for (int p = 0; p < 4; p++) {
-        bind_lit(s, &s->gpu.lit_night_obj[p], mode, full);
-        bind_lit(s, &s->gpu.lit_path_night_obj[p], mode, full);
-      }
-      bind_lit(s, &s->gpu.lit_face_night_obj, mode, full);
-      bind_lit(s, &s->gpu.lit_path_face_night_obj, mode, full);
-      bind_lit(s, &s->gpu.lit_vgi_night_obj, mode, full);
-    }
     return;
   }
   for (int p = 0; p < 4; p++) {
@@ -1463,21 +1210,5 @@ void bind_trace_data(Scene *s) {
     bind_lit(s, &s->gpu.lit_refl, mode, full);
     bind_lit(s, &s->gpu.lit_inline_refl, mode, full);
     bind_lit(s, &s->gpu.lit_vgi_refl, mode, full);
-  }
-  // Work list item 10's follow-up: the day mirror programs with the object walk.
-  if (s->gpu.refl_obj_ready) {
-    bind_lit(s, &s->gpu.lit_refl_obj, mode, full);
-    bind_lit(s, &s->gpu.lit_inline_refl_obj, mode, full);
-    bind_lit(s, &s->gpu.lit_vgi_refl_obj, mode, full);
-  }
-  // Work list item 10: the object-aware set, compiled on the first Q press.
-  if (s->gpu.obj_ready) {
-    for (int p = 0; p < 4; p++) {
-      bind_lit(s, &s->gpu.lit_obj[p], mode, full);
-      bind_lit(s, &s->gpu.lit_path_obj[p], mode, full);
-    }
-    bind_lit(s, &s->gpu.lit_face_obj, mode, full);
-    bind_lit(s, &s->gpu.lit_path_face_obj, mode, full);
-    bind_lit(s, &s->gpu.lit_vgi_obj, mode, full);
   }
 }

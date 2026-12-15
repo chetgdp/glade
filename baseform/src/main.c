@@ -26,7 +26,6 @@ void load_scene_preset(Scene *s, int preset) {
   bvh_build(&s->bvh, s->world.tris, s->world.tri_count);
   bvh_upload(&s->bvh, s->world.tris, s->world.tri_count);
   init_world_meshes(s);
-  cars_build(s);    // work list item 10: the object BVHs, packed textures and car meshes
   vgi_build(s);
   light_build(s);   // work list item 3: the lights the generator just recorded, laid out in cells
   Player *p = &s->player;
@@ -37,23 +36,37 @@ void load_scene_preset(Scene *s, int preset) {
   p->prev_eye = eye_of(p);
   s->move.grounded = 1;
   s->knife = (Knife){ 0 };
-  s->enemy = (Enemy){ .feet = { 0.0f, 0.0f, -12.0f }, .live = s->spec.layout == SCENE_MOVEMENT, .hp = ENEMY_HP };
+  s->enemies = (Enemies){ 0 };   // off until Q
   s->move.mode = MODE_WALK;
   if (s->trace.mode == TRACE_BRUTE && s->world.tri_count > BRUTE_FORCE_MAX_TRIS) s->trace.mode = TRACE_BVH;
 }
 
+// Health is the colour: the body fades from full red toward grey as hp drops, by the fraction
+// (1 - hp / ENEMY_HP) * grey_at_zero. Grey is the colour's own luminance.
+static Color enemy_health_col(Color full, int hp) {
+  float t = 1.0f - (float)hp / (float)ENEMY_HP;
+  t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+  t *= DEFAULT_ENEMIES.grey_at_zero;
+  float lum = 0.299f * full.r + 0.587f * full.g + 0.114f * full.b;
+  return (Color){ (unsigned char)(full.r + (lum - full.r) * t), (unsigned char)(full.g + (lum - full.g) * t),
+                  (unsigned char)(full.b + (lum - full.b) * t), 255 };
+}
+
 // Unlit red target: box body, pyramid crit zone on top.
-static void draw_enemy(const Scene *s) {
-  const Enemy *e = &s->enemy;
-  if (!e->live) return;
-  float h = ENEMY_HALF, top = e->feet.y + ENEMY_BODY_H;
-  int flash = e->hit_t > 0.0f;
-  DrawCube((Vector3){ e->feet.x, e->feet.y + ENEMY_BODY_H * 0.5f, e->feet.z }, 2.0f * h, ENEMY_BODY_H, 2.0f * h, flash ? WHITE : (Color){ 200, 0, 0, 255 });
-  Vector3 a = { e->feet.x, top + ENEMY_CRIT_H, e->feet.z };
-  Vector3 c[4] = { { e->feet.x - h, top, e->feet.z - h }, { e->feet.x + h, top, e->feet.z - h },
-                   { e->feet.x + h, top, e->feet.z + h }, { e->feet.x - h, top, e->feet.z + h } };
-  Color pc = flash ? WHITE : (Color){ 255, 40, 40, 255 };
-  for (int i = 0; i < 4; i++) DrawTriangle3D(a, c[(i + 1) & 3], c[i], pc);
+static void draw_enemies(const Scene *s) {
+  for (int i = 0; i < MAX_ENEMIES; i++) {
+    const Enemy *e = &s->enemies.items[i];
+    if (!e->live) continue;
+    float h = ENEMY_HALF, top = e->feet.y + ENEMY_BODY_H;
+    int flash = e->hit_t > 0.0f;
+    Color body = enemy_health_col((Color){ 200, 0, 0, 255 }, e->hp);
+    DrawCube((Vector3){ e->feet.x, e->feet.y + ENEMY_BODY_H * 0.5f, e->feet.z }, 2.0f * h, ENEMY_BODY_H, 2.0f * h, flash ? WHITE : body);
+    Vector3 a = { e->feet.x, top + ENEMY_CRIT_H, e->feet.z };
+    Vector3 c[4] = { { e->feet.x - h, top, e->feet.z - h }, { e->feet.x + h, top, e->feet.z - h },
+                     { e->feet.x + h, top, e->feet.z + h }, { e->feet.x - h, top, e->feet.z + h } };
+    Color pc = flash ? WHITE : enemy_health_col((Color){ 255, 40, 40, 255 }, e->hp);
+    for (int j = 0; j < 4; j++) DrawTriangle3D(a, c[(j + 1) & 3], c[j], pc);
+  }
 }
 
 // Unlit tetrahedron, tip at the knife position, base trailing along the throw direction.
@@ -107,7 +120,7 @@ static Matrix draw_scene(Scene *s, Camera3D cam, int half) {
     rlActiveTextureSlot(0);
     draw_world(s, cam, half ? LIT_COMPOSITE : LIT_INLINE);
     draw_knife(s);
-    draw_enemy(s);
+    draw_enemies(s);
   EndMode3D();
   return vp;
 }
@@ -183,18 +196,8 @@ static void frame(void) {
     if (s->light.reflections) init_reflect_programs(s);
     reset = 1;
   }
-  // Work list item 10: moving cars. The object-aware world set and the motion-vector reprojection
-  // programs compile on the first press, so a page that never presses Q keeps its exact startup.
-  // The first frame after enabling takes the current transforms as the previous ones, so it has
-  // no motion and no history jump.
-  if (IsKeyPressed(KEY_Q)) {
-    s->light.cars = !s->light.cars;
-    if (s->light.cars) {
-      init_object_programs(s);
-      s->cars.prev_valid = 0;
-    }
-    reset = 1;
-  }
+  // Q toggles the follower enemies: on spawns the set around the player, off clears them.
+  if (IsKeyPressed(KEY_Q)) enemies_toggle(s);
   if (reset) { svgf_reset(s); taa_reset(s); ris_reset(s); }
 
   // Click captures the pointer (browsers require a gesture). After that, movement
@@ -276,50 +279,12 @@ static void frame(void) {
     set_pill(&s->gpu.lit_face_night, pill_a, pill_b, pill_col);
     set_pill(&s->gpu.lit_path_face_night, pill_a, pill_b, pill_col);
   }
-  // Work list item 10: the object-aware set is a second compile of every world program, so it
-  // needs the same per-frame camera the static set gets above; otherwise viewPos stays 0 and the
-  // view distance, the face orientation and the reflection direction are all measured from the
-  // world origin once the player walks away.
-  if (s->gpu.obj_ready) {
-    for (int p = 0; p < 4; p++) {
-      SetShaderValue(s->gpu.lit_obj[p].sh, s->gpu.lit_obj[p].view_loc, vp, SHADER_UNIFORM_VEC3);
-      SetShaderValue(s->gpu.lit_path_obj[p].sh, s->gpu.lit_path_obj[p].view_loc, vp, SHADER_UNIFORM_VEC3);
-      SetShaderValue(s->gpu.lit_night_obj[p].sh, s->gpu.lit_night_obj[p].view_loc, vp, SHADER_UNIFORM_VEC3);
-      SetShaderValue(s->gpu.lit_path_night_obj[p].sh, s->gpu.lit_path_night_obj[p].view_loc, vp, SHADER_UNIFORM_VEC3);
-      set_pill(&s->gpu.lit_obj[p], pill_a, pill_b, pill_col);
-      set_pill(&s->gpu.lit_path_obj[p], pill_a, pill_b, pill_col);
-      set_pill(&s->gpu.lit_night_obj[p], pill_a, pill_b, pill_col);
-      set_pill(&s->gpu.lit_path_night_obj[p], pill_a, pill_b, pill_col);
-    }
-    SetShaderValue(s->gpu.lit_face_obj.sh, s->gpu.lit_face_obj.view_loc, vp, SHADER_UNIFORM_VEC3);
-    SetShaderValue(s->gpu.lit_path_face_obj.sh, s->gpu.lit_path_face_obj.view_loc, vp, SHADER_UNIFORM_VEC3);
-    SetShaderValue(s->gpu.lit_face_night_obj.sh, s->gpu.lit_face_night_obj.view_loc, vp, SHADER_UNIFORM_VEC3);
-    SetShaderValue(s->gpu.lit_path_face_night_obj.sh, s->gpu.lit_path_face_night_obj.view_loc, vp, SHADER_UNIFORM_VEC3);
-    SetShaderValue(s->gpu.lit_vgi_obj.sh, s->gpu.lit_vgi_obj.view_loc, vp, SHADER_UNIFORM_VEC3);
-    SetShaderValue(s->gpu.lit_vgi_night_obj.sh, s->gpu.lit_vgi_night_obj.view_loc, vp, SHADER_UNIFORM_VEC3);
-    set_pill(&s->gpu.lit_face_obj, pill_a, pill_b, pill_col);
-    set_pill(&s->gpu.lit_path_face_obj, pill_a, pill_b, pill_col);
-    set_pill(&s->gpu.lit_face_night_obj, pill_a, pill_b, pill_col);
-    set_pill(&s->gpu.lit_path_face_night_obj, pill_a, pill_b, pill_col);
-    set_pill(&s->gpu.lit_vgi_obj, pill_a, pill_b, pill_col);
-    set_pill(&s->gpu.lit_vgi_night_obj, pill_a, pill_b, pill_col);
-  }
   // Work list item 8: the mirror programs exist only after the first M toggle.
   if (s->gpu.refl_ready) {
-    struct Lit *rp[12] = { &s->gpu.lit_refl, &s->gpu.lit_inline_refl, &s->gpu.lit_vgi_refl,
-                           &s->gpu.lit_refl_night, &s->gpu.lit_inline_refl_night,
-                           &s->gpu.lit_vgi_refl_night };
+    struct Lit *rp[6] = { &s->gpu.lit_refl, &s->gpu.lit_inline_refl, &s->gpu.lit_vgi_refl,
+                          &s->gpu.lit_refl_night, &s->gpu.lit_inline_refl_night,
+                          &s->gpu.lit_vgi_refl_night };
     int n = 6;
-    // Work list item 10's follow-up: the object-aware mirror programs need the same camera, or a
-    // mirror ray away from the spawn is measured from the world origin (item 10's viewPos bug).
-    if (s->gpu.refl_obj_ready) {
-      rp[n++] = &s->gpu.lit_refl_obj;
-      rp[n++] = &s->gpu.lit_inline_refl_obj;
-      rp[n++] = &s->gpu.lit_vgi_refl_obj;
-      rp[n++] = &s->gpu.lit_refl_night_obj;
-      rp[n++] = &s->gpu.lit_inline_refl_night_obj;
-      rp[n++] = &s->gpu.lit_vgi_refl_night_obj;
-    }
     for (int i = 0; i < n; i++) {
       SetShaderValue(rp[i]->sh, rp[i]->view_loc, vp, SHADER_UNIFORM_VEC3);
       set_pill(rp[i], pill_a, pill_b, pill_col);
@@ -327,24 +292,15 @@ static void frame(void) {
   }
   // Work list item 9: the reservoir screen programs read the camera for the fog and the face
   // orientation, and the mirror variant for its reflection direction. They were missing from every
-  // viewPos list, so both measured all of it from the world origin; fixed here, and the object
-  // variants (work list item 10) are added beside them.
+  // viewPos list, so both measured all of it from the world origin; fixed here.
   if (s->gpu.ris.ready) {
-    struct Lit *rp[4] = { &s->gpu.lit_ris, &s->gpu.lit_refl_ris, NULL, NULL };
+    struct Lit *rp[2] = { &s->gpu.lit_ris, &s->gpu.lit_refl_ris };
     int n = 2;
-    if (s->gpu.ris_obj_ready) {
-      rp[2] = &s->gpu.lit_ris_obj;
-      rp[3] = &s->gpu.lit_refl_ris_obj;
-      n = 4;
-    }
     for (int i = 0; i < n; i++) {
       SetShaderValue(rp[i]->sh, rp[i]->view_loc, vp, SHADER_UNIFORM_VEC3);
       set_pill(rp[i], pill_a, pill_b, pill_col);
     }
   }
-  // Work list item 10: one frame of driving before anything is drawn; the top-level tree and the
-  // instance records are rebuilt here. Off, this is a single branch.
-  cars_update(s, s->input.dt);
   sky_upload(s);
   bind_trace_data(s);
   int traced = s->light.bounce && s->trace.mode == TRACE_BVH;
@@ -478,7 +434,6 @@ int main(void) {
 
   init_shaders(&g);
   load_scene_preset(&g, g.trace.preset);
-  if (g.light.cars) { init_object_programs(&g); g.cars.prev_valid = 0; }   // MEASUREMENT ONLY
   perf_init(&g.perf);
 
   g.gpu.sky = LoadModelFromMesh(GenMeshCube(900, 900, 900));

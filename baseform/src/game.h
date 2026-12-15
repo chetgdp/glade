@@ -16,6 +16,7 @@ void InitGame(void);
 void sample_input(Scene *s);
 void update_fov(Scene *s);
 void move_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed);
+void enemies_toggle(Scene *s);   // the Q key: spawn the follower set around the player, or clear it
 Vector3 eye_of(const Player *p);
 Vector3 look_dir(float yaw, float pitch);
 void source_mouse_delta(SourceMouse *m, float inmousex, float inmousey, float *out_x, float *out_y);
@@ -54,17 +55,12 @@ void light_bind(Scene *s);    // publish the grid constants once, hand both text
 
 // ris.c: work list item 9, the many-light reservoir chain behind the L toggle's lights.
 int ris_init_programs(Scene *s);   // compile the three reservoir passes on first use
-int ris_init_object_program(Scene *s);  // the candidate stage with LIT_OBJECTS (work list item 10)
 void ris_reset(Scene *s);          // drop the temporal reservoir after a toggle, scene change or resize
 void ris_frame(Scene *s, Matrix vp, Vector3 eye);  // build this frame's reservoir, bind it for the screen
 void init_ris_programs(Scene *s);  // compile the two RIS screen programs on first use
 
-// objects.c: work list item 10, the moving cars' object BVHs, top-level BVH and motion vectors.
-void cars_build(Scene *s);          // object trees, packed static/dynamic textures, car meshes
-void cars_update(Scene *s, float dt);   // advance the cars, rebuild the top-level tree, upload it
 
 // draw.c
-void init_object_programs(Scene *s);   // the LIT_OBJECTS world set and the motion reprojection variants
 RenderTexture2D load_color_target(int w, int h, int fmt);  // colour-only FBO, no depth
 // sky.c: the day-night cycle (DEFAULT_SKY).
 void sky_compute(const SkySpec *k, float hour, float time, SkyBlock *b, float *el_out);  // one hour's light set

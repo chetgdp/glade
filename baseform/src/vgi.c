@@ -212,24 +212,10 @@ void vgi_bind(Scene *s) {
   int ready = (v->accum.id && v->map.id) ? 1 : 0;
   SetShaderValue(s->gpu.lit_vgi.sh, s->gpu.lit_vgi.vgi_ready_loc, &ready, SHADER_UNIFORM_INT);
   SetShaderValue(s->gpu.lit_vgi_night.sh, s->gpu.lit_vgi_night.vgi_ready_loc, &ready, SHADER_UNIFORM_INT);
-  // Work list item 10: the object-aware per-vertex variants read the same light, so they need the
-  // same ready flag while the cars are on.
-  if (s->gpu.obj_ready) {
-    SetShaderValue(s->gpu.lit_vgi_obj.sh, s->gpu.lit_vgi_obj.vgi_ready_loc, &ready, SHADER_UNIFORM_INT);
-    SetShaderValue(s->gpu.lit_vgi_night_obj.sh, s->gpu.lit_vgi_night_obj.vgi_ready_loc, &ready,
-                   SHADER_UNIFORM_INT);
-  }
   // Work list item 8: the mirror variant reads the same light, so it needs the same flag.
   if (s->gpu.refl_ready) {
     SetShaderValue(s->gpu.lit_vgi_refl.sh, s->gpu.lit_vgi_refl.vgi_ready_loc, &ready, SHADER_UNIFORM_INT);
     SetShaderValue(s->gpu.lit_vgi_refl_night.sh, s->gpu.lit_vgi_refl_night.vgi_ready_loc, &ready,
-                   SHADER_UNIFORM_INT);
-  }
-  // Work list item 10's follow-up: the mirror variant with the object walk reads it too.
-  if (s->gpu.refl_obj_ready) {
-    SetShaderValue(s->gpu.lit_vgi_refl_obj.sh, s->gpu.lit_vgi_refl_obj.vgi_ready_loc, &ready,
-                   SHADER_UNIFORM_INT);
-    SetShaderValue(s->gpu.lit_vgi_refl_night_obj.sh, s->gpu.lit_vgi_refl_night_obj.vgi_ready_loc, &ready,
                    SHADER_UNIFORM_INT);
   }
   rlActiveTextureSlot(VGI_UNIT);
@@ -254,19 +240,9 @@ void vgi_draw_depth(Scene *s) {
 // World pass with the per-vertex light. Chunks are drawn in upload order, so each one only needs
 // the corner index its first vertex has in the corner map.
 void vgi_draw_world(Scene *s) {
-  // Work list item 10: with the cars on, the world's shadow and bounce rays meet them. The mirror
-  // variants carry the object walk too (item 10's follow-up), so V + Q + M picks that pair.
-  int cars = s->light.cars && s->gpu.obj_ready;
   struct Lit *l;
-  if (reflections_on(s)) {
-    int obj = cars && s->gpu.refl_obj_ready;
-    if (s->light.lights) l = obj ? &s->gpu.lit_vgi_refl_night_obj : &s->gpu.lit_vgi_refl_night;
-    else l = obj ? &s->gpu.lit_vgi_refl_obj : &s->gpu.lit_vgi_refl;
-  } else if (cars) {
-    l = s->light.lights ? &s->gpu.lit_vgi_night_obj : &s->gpu.lit_vgi_obj;
-  } else {
-    l = s->light.lights ? &s->gpu.lit_vgi_night : &s->gpu.lit_vgi;
-  }
+  if (reflections_on(s)) l = s->light.lights ? &s->gpu.lit_vgi_refl_night : &s->gpu.lit_vgi_refl;
+  else l = s->light.lights ? &s->gpu.lit_vgi_night : &s->gpu.lit_vgi;
   Shader sh = l->sh;
   for (int i = 0; i < s->world.model_count; i++) {
     int base = i * MESH_CHUNK_TRIS * 3;

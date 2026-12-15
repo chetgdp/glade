@@ -80,11 +80,6 @@ static void ris_locs(Shader sh, struct RisLoc *l) {
   l->tris = GetShaderLocation(sh, "u_tris");
   l->trace_mode = GetShaderLocation(sh, "u_trace_mode");
   l->tri_count = GetShaderLocation(sh, "u_tri_count");
-  // Work list item 10's follow-up: -1 in every stage but the object-aware candidate pass.
-  l->obj_geo = GetShaderLocation(sh, "u_obj_geo");
-  l->obj_dyn = GetShaderLocation(sh, "u_obj_dyn");
-  l->obj_count = GetShaderLocation(sh, "u_obj_count");
-  l->obj_tri_base = GetShaderLocation(sh, "u_obj_tri_base");
   l->pill_a = GetShaderLocation(sh, "u_pill_a");
   l->pill_b = GetShaderLocation(sh, "u_pill_b");
   l->pill_col = GetShaderLocation(sh, "u_pill_col");
@@ -102,16 +97,10 @@ static void ris_bind_static(Shader sh, struct RisLoc *l) {
   SetShaderValue(sh, l->hist, &hu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, l->nodes, &nu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, l->tris, &tu, SHADER_UNIFORM_SAMPLER2D);
-  // Work list item 10's follow-up: the object-aware candidate stage walks the cars' trees. The top
-  // level goes on its own unit because the aux plane already holds RIS_AUX_UNIT, and the world
-  // pass rebinds that unit before anything else samples it. Both are -1 in the other stages.
-  int og = OBJ_GEO_UNIT, od = RIS_OBJ_DYN_UNIT;
-  SetShaderValue(sh, l->obj_geo, &og, SHADER_UNIFORM_SAMPLER2D);
-  SetShaderValue(sh, l->obj_dyn, &od, SHADER_UNIFORM_SAMPLER2D);
 }
 
 // The #defines of every stage: the candidate count and the proposal depth of the light grid. The
-// candidate count is clamped once, so the object variant compiles the same loop bound.
+// candidate count is clamped once, so every stage compiles the same loop bound.
 static int ris_candidate_count(const Scene *s) {
   int n = s->light.light_ris_candidates;
   return n < 1 ? 1 : n > 16 ? 16 : n;
@@ -141,21 +130,6 @@ int ris_init_programs(Scene *s) {
   return 1;
 }
 
-// Work list item 10's follow-up: the candidate stage again with LIT_OBJECTS, so a car's shadow ray
-// enters the reservoir's weights exactly as the world's tree does in the plain stage. Its own
-// program, because the three stages above are the ones a Q-off page draws; compiled by draw.c when
-// both Y and Q are selected. The reuse stages carry no rays, so they need no variant.
-int ris_init_object_program(Scene *s) {
-  Ris *r = &s->gpu.ris;
-  if (r->gen_obj.id) return 1;
-  char defs[96];
-  ris_defs(defs, sizeof defs, ris_candidate_count(s), "#define LIT_OBJECTS\n");
-  r->gen_obj = load_ris(defs, gen_fs, 1);
-  if (!r->gen_obj.id) return 0;
-  ris_locs(r->gen_obj, &r->loc_obj);
-  ris_bind_static(r->gen_obj, &r->loc_obj);
-  return 1;
-}
 
 // Drop the accumulated reservoir. Called from every toggle, scene change and resize, like the
 // SVGF and TAA histories; a reservoir reprojected through a stale view-projection is garbage.
@@ -256,28 +230,9 @@ void ris_frame(Scene *s, Matrix vp, Vector3 eye) {
   if (g->data.id) rlEnableTexture(g->data.id); else rlDisableTexture();
   rlActiveTextureSlot(0);
 
-  // Work list item 10's follow-up: while the cars are on, the candidate stage walks their trees
-  // too, so the reservoir's visibility weights and the screen's own shadow ray agree on what a car
-  // occludes. All or nothing with the screen variants: an object-aware chain feeding a static screen
-  // would pick lights the screen then zeroes, which reads as extra salt inside a car's shadow.
-  int objects = s->light.cars && s->gpu.obj_ready && s->gpu.ris_obj_ready && r->gen_obj.id;
-  Shader gen = objects ? r->gen_obj : r->gen;
-  struct RisLoc *gl = objects ? &r->loc_obj : &r->loc[0];
-  if (objects) {
-    // Units 13 and 14 are free here: the filter chain has finished, and the object stages that
-    // draw after this frame's chain bind their own copies again before they sample.
-    rlActiveTextureSlot(OBJ_GEO_UNIT);
-    if (s->cars.geo.id) rlEnableTexture(s->cars.geo.id); else rlDisableTexture();
-    rlActiveTextureSlot(RIS_OBJ_DYN_UNIT);
-    if (s->cars.dyn.id) rlEnableTexture(s->cars.dyn.id); else rlDisableTexture();
-    rlActiveTextureSlot(0);
-  }
+  Shader gen = r->gen;
+  struct RisLoc *gl = &r->loc[0];
   ris_uniforms(s, gen, gl, inv_vp, eye, frame);
-  if (objects) {
-    int oc = s->cars.count, tb = s->cars.tri_base;
-    SetShaderValue(gen, gl->obj_count, &oc, SHADER_UNIFORM_INT);
-    SetShaderValue(gen, gl->obj_tri_base, &tb, SHADER_UNIFORM_INT);
-  }
   ris_pass(gen, r->gen_tex, s->gpu.half_aux);
   Texture2D result = r->gen_tex.texture;
 

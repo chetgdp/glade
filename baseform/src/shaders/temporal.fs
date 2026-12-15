@@ -4,10 +4,6 @@
 // view-projection exactly. History is rejected where the previous depth or normal disagree (a
 // disocclusion) and where the new luma is far outside the accumulated variance (a lighting
 // change). Output: accumulated colour with the current view distance, and luma moments.
-//
-// Work list item 10: a moving car's point is first taken back through its previous transform, so a
-// car texel samples the history where the car was. The motion vector is current versus previous
-// object transform, per pixel, from the instance records the object pass uploaded.
 precision highp float;
 uniform sampler2D u_cur;       // current bounce rgb, a = view distance
 uniform sampler2D u_aux;       // current shading normal, a = view distance
@@ -27,33 +23,13 @@ uniform float u_moment_alpha;
 uniform float u_var_floor;
 uniform float u_depth_tol;
 uniform float u_normal_tol;
-// Work list item 10: the object instance records, the same texture the tracer walks.
-uniform highp sampler2D u_cars;
-uniform int u_car_count;
 layout(location = 0) out vec4 fragColor;
 layout(location = 1) out vec4 fragMoments;
 
 float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
-vec4 carRecord(int t) { return texelFetch(u_cars, ivec2(t & 63, t >> 6), 0); }
 
 // Same record layout and same box rule as taa.fs: outside every instance box the point is static.
-vec3 carPrevPoint(vec3 wp) {
-    for (int i = 0; i < u_car_count; i++) {
-        int b = 9 * i;
-        vec4 lo = carRecord(b);
-        vec4 r0 = carRecord(b + 2), r1 = carRecord(b + 3), r2 = carRecord(b + 4);
-        vec3 op = vec3(dot(r0.xyz, wp) + r0.w, dot(r1.xyz, wp) + r1.w, dot(r2.xyz, wp) + r2.w);
-        vec4 hi = carRecord(b + 1);
-        vec3 lo3 = lo.xyz + vec3(0.0, 0.15, 0.0);
-        if (all(greaterThanEqual(op, lo3)) && all(lessThanEqual(op, hi.xyz))) {
-            vec4 p0 = carRecord(b + 6), p1 = carRecord(b + 7), p2 = carRecord(b + 8);
-            return vec3(dot(p0.xyz, op) + p0.w, dot(p1.xyz, op) + p1.w, dot(p2.xyz, op) + p2.w);
-        }
-    }
-    return wp;
-}
-
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     ivec2 sz = textureSize(u_aux, 0);
@@ -71,7 +47,7 @@ void main() {
     vec4 fv = u_inv_vp * vec4(ndc, 1.0, 1.0);
     vec3 dir = normalize(fv.xyz / fv.w - nv.xyz / nv.w);
     vec3 wp = u_eye + dir * dist;
-    vec3 pw = carPrevPoint(wp);
+    vec3 pw = wp;
 
     bool valid = false;
     ivec2 pp = p;

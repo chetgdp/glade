@@ -25,30 +25,9 @@ uniform float u_depth_tol;
 uniform float u_alpha;          // weight of the current frame in the exponential history
 uniform float u_gamma;          // clip half-width in standard deviations
 uniform float u_edge_tol;       // relative view-distance step that makes the 3x3 not one surface
-// Work list item 10: the object instance records, the same texture the tracer walks.
-uniform highp sampler2D u_cars;
-uniform int u_car_count;
 layout(location = 0) out vec4 fragColor;
 layout(location = 1) out vec4 fragLen;
 
-vec4 carRecord(int t) { return texelFetch(u_cars, ivec2(t & 63, t >> 6), 0); }
-
-// Where this world point was under the previous frame's car transforms (work list item 10).
-vec3 carPrevPoint(vec3 wp) {
-    for (int i = 0; i < u_car_count; i++) {
-        int b = 9 * i;
-        vec4 lo = carRecord(b);
-        vec4 r0 = carRecord(b + 2), r1 = carRecord(b + 3), r2 = carRecord(b + 4);
-        vec3 op = vec3(dot(r0.xyz, wp) + r0.w, dot(r1.xyz, wp) + r1.w, dot(r2.xyz, wp) + r2.w);
-        vec4 hi = carRecord(b + 1);
-        vec3 lo3 = lo.xyz + vec3(0.0, 0.15, 0.0);
-        if (all(greaterThanEqual(op, lo3)) && all(lessThanEqual(op, hi.xyz))) {
-            vec4 p0 = carRecord(b + 6), p1 = carRecord(b + 7), p2 = carRecord(b + 8);
-            return vec3(dot(p0.xyz, op) + p0.w, dot(p1.xyz, op) + p1.w, dot(p2.xyz, op) + p2.w);
-        }
-    }
-    return wp;
-}
 
 // YCoCg keeps the clip box aligned with brightness (Y) and the two chroma axes, so a noisy edge
 // of the box cannot shift hue as much as an RGB box does.
@@ -140,7 +119,7 @@ void main() {
 
     vec3 col = cur;
     if (u_has_history != 0) {
-        vec3 pw = geom ? carPrevPoint(wp) : wp;
+        vec3 pw = wp;
         vec4 pc = u_prev_vp * vec4(pw, 1.0);
         if (pc.w > 1e-4) {
             vec2 uv = (pc.xy / pc.w) * 0.5 + 0.5;

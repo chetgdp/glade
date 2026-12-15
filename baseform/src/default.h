@@ -104,6 +104,15 @@ static const AgoraSpec DEFAULT_AGORA = {
 };
 #define DEFAULT_SCENE_PRESET 4   // [chosen]
 
+// Follower enemies, toggled with Q.
+static const EnemySpec DEFAULT_ENEMIES = {
+    .count = 5,            // [chosen] a handful, spread around the player
+    .speed = 3.0f,         // [chosen] m/s: slower than a walk, so the player can always outrun them
+    .stop_dist = 1.6f,     // [chosen] m: stops just outside knife reach's inner edge, close enough to stab
+    .spawn_radius = 8.0f,  // [chosen] m: in view around the player, a couple of seconds of walking away
+    .grey_at_zero = 1.0f,  // [chosen] fully grey when hp reaches 0, so the colour alone reads the health
+};
+
 // Flat albedo palette: few, saturated hues, so colour bounce reads once the tracer lands.
 static const Color DEFAULT_PALETTE[] = {
     { 196,  92,  38, 255 },   // rust
@@ -195,12 +204,6 @@ static const Lighting DEFAULT_LIGHTING = {
     .light_sampling = 0,       // [chosen] the four nearest lights stay the default
     .light_ris_candidates = 4, // [chosen] four draws, about one shadow ray a pixel at the half-res chain; 2 is 1.0-1.5 ms cheaper in a same-session A/B and visibly grainier
     .light_ris_history = 20,   // [chosen] a temporal reservoir stops accumulating at 20 samples, so a stale history cannot pin the estimate
-    // Work list item 10: moving cars. Five object-space car meshes drive the town streets, each
-    // with its own BVH under a per-frame top-level BVH, so shadows and bounce meet them. TAA and
-    // SVGF reproject them through rasterised motion vectors. The Q key flips the whole thing; off,
-    // the static programs and the static image are exactly what they were.
-    .cars = 0,                 // [chosen] the empty street stays the default
-    .car_speed = 6.0f,         // [chosen] m/s: a car crosses the ~8 m street frontage in a second or so, and a capture a few seconds after the toggle shows it mid-block
 };
 
 // Day-night cycle. Sky maths and colours are the oh-my-pi splash's, unchanged, so the port can be

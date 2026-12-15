@@ -556,10 +556,66 @@ static Vector3 knife_hand(const Player *pl) { return knife_at(pl, 0.52f, 0.40f);
 #define KNIFE_WINDUP_U 0.20f
 
 static void enemy_damage(Enemy *e, int base, int crit) {
-  e->last_dmg = crit ? 2 * base : base;
-  e->hp -= e->last_dmg;
-  if (e->hp <= 0) e->hp = ENEMY_HP;
+  e->hp -= crit ? 2 * base : base;
+  if (e->hp <= 0) e->live = 0;   // killed: it disappears
   e->hit_t = 0.125f;  // [chosen] s of white flash
+}
+
+// The nearest live enemy a segment enters, or NULL. *f is the entry fraction, *crit which part.
+static Enemy *enemies_hit(Scene *s, Vector3 a, Vector3 b, float *f, int *crit) {
+  Enemy *best = NULL;
+  *f = 2.0f;
+  *crit = 0;
+  for (int i = 0; i < MAX_ENEMIES; i++) {
+    Enemy *e = &s->enemies.items[i];
+    int c;
+    float fe = enemy_hit(e, a, b, &c);
+    if (fe < *f) { *f = fe; *crit = c; best = e; }
+  }
+  return best;
+}
+
+// Q: on spawns the full set on a ring around the player, off clears it.
+void enemies_toggle(Scene *s) {
+  Enemies *es = &s->enemies;
+  es->on = !es->on;
+  int n = DEFAULT_ENEMIES.count < MAX_ENEMIES ? DEFAULT_ENEMIES.count : MAX_ENEMIES;
+  for (int i = 0; i < MAX_ENEMIES; i++) {
+    Enemy *e = &es->items[i];
+    *e = (Enemy){ 0 };
+    if (!es->on || i >= n) continue;
+    float t = 2.0f * PI * (float)i / (float)n;
+    e->feet = (Vector3){ s->player.feet.x + DEFAULT_ENEMIES.spawn_radius * cr_cosf(t), s->player.feet.y,
+                         s->player.feet.z + DEFAULT_ENEMIES.spawn_radius * cr_sinf(t) };
+    e->live = 1;
+    e->hp = ENEMY_HP;
+  }
+}
+
+// Each live enemy walks toward the player's feet along the ground and stops at stop_dist. It is a
+// capsule like the player's, pushed out of the solids, so it slides along walls and rests on floors.
+static void enemies_tick(Scene *s) {
+  const EnemySpec *k = &DEFAULT_ENEMIES;
+  float dt = s->params.tick_dt;
+  Vector3 pf = s->player.feet;
+  for (int i = 0; i < MAX_ENEMIES; i++) {
+    Enemy *e = &s->enemies.items[i];
+    if (e->hit_t > 0.0f) e->hit_t -= dt;
+    if (!e->live) continue;
+    float dx = pf.x - e->feet.x, dz = pf.z - e->feet.z;
+    float d = sqrtf(dx * dx + dz * dz);
+    Vector3 vel = { 0, 0, 0 };
+    if (d > k->stop_dist && d > 1e-4f) {
+      float step = fminf(k->speed * dt, d - k->stop_dist);
+      vel.x = dx / d * step / dt;
+      vel.z = dz / d * step / dt;
+      e->feet.x += vel.x * dt;
+      e->feet.z += vel.z * dt;
+    }
+    e->feet.y -= 0.1f;   // [chosen] m per tick: settle onto whatever is under it
+    int ground = 0;
+    resolve_body(s, &e->feet, ENEMY_BODY_H, &vel, &ground);
+  }
 }
 
 // A melee hit lands on the press-release tick: swipe fans five rays across 90 degrees, stab casts one.
@@ -572,9 +628,10 @@ static void knife_melee(Scene *s, Vector3 eye, int stab) {
     Vector3 fwd = { cr_sinf(yaw) * cp, sp, -cr_cosf(yaw) * cp };
     Vector3 to = Vector3Add(eye, Vector3Scale(fwd, stab ? KNIFE_STAB_REACH : KNIFE_SWIPE_REACH));
     int crit;
-    float fe = enemy_hit(&s->enemy, eye, to, &crit);
-    if (fe <= 1.0f && fe < segment_hit(s, eye, to)) {
-      enemy_damage(&s->enemy, stab ? KNIFE_DMG_STAB : KNIFE_DMG_SWIPE, crit);
+    float fe;
+    Enemy *e = enemies_hit(s, eye, to, &fe, &crit);
+    if (e && fe <= 1.0f && fe < segment_hit(s, eye, to)) {
+      enemy_damage(e, stab ? KNIFE_DMG_STAB : KNIFE_DMG_SWIPE, crit);
       return;
     }
   }
@@ -585,7 +642,6 @@ static void knife_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed) {
   Knife *k = &s->knife;
   float dt = p->tick_dt;
   k->prev_pos = k->pos;
-  if (s->enemy.hit_t > 0.0f) s->enemy.hit_t -= dt;
   if (k->state == KNIFE_AWAY || k->state == KNIFE_READY) {
     // The held knife points at whatever the crosshair is on, so the aim point comes from a ray.
     Player *pl = &s->player;
@@ -594,7 +650,9 @@ static void knife_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed) {
     Vector3 eye = eye_of(pl);
     Vector3 far = Vector3Add(eye, Vector3Scale(fwd, 100.0f));  // [chosen] aim ray length, m
     int crit;
-    float f = fminf(segment_hit(s, eye, far), enemy_hit(&s->enemy, eye, far, &crit));
+    float fe;
+    enemies_hit(s, eye, far, &fe, &crit);
+    float f = fminf(segment_hit(s, eye, far), fe);
     Vector3 aim = Vector3Lerp(eye, far, f <= 1.0f ? f : 1.0f);
     float w = k->state == KNIFE_READY ? fminf(k->hold_t / p->beat, 1.0f) : 0.0f;
     w = w * w * (3.0f - 2.0f * w);
@@ -654,14 +712,16 @@ static void knife_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed) {
     float step = p->knife_speed * dt;
     Vector3 to = { k->pos.x + k->dir.x * step, k->pos.y + k->dir.y * step, k->pos.z + k->dir.z * step };
     int crit;
-    float fw = segment_hit(s, k->pos, to), fe = enemy_hit(&s->enemy, k->pos, to, &crit);
+    float fe;
+    Enemy *e = enemies_hit(s, k->pos, to, &fe, &crit);
+    float fw = segment_hit(s, k->pos, to);
     float f = fminf(fw, fe);
     if (f <= 1.0f) {
       k->pos = (Vector3){ k->pos.x + k->dir.x * step * f, k->pos.y + k->dir.y * step * f, k->pos.z + k->dir.z * step * f };
       k->state = KNIFE_STUCK;
       // Counted from the hit, which is beat 1: wall back on 4, body on 3, crit on 2.
       k->crit = (unsigned char)(fe < fw && crit);
-      if (fe < fw) enemy_damage(&s->enemy, KNIFE_DMG_THROW, crit);
+      if (e && fe < fw) enemy_damage(e, KNIFE_DMG_THROW, crit);
       k->back = k->t + (fe < fw ? (crit ? 1.0f : 2.0f) : 3.0f) * p->beat;
     } else {
       k->pos = to;
@@ -724,4 +784,5 @@ void move_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed) {
   }
   m->stamina = p->stamina_max;
   knife_tick(s, down, pressed);
+  enemies_tick(s);
 }

@@ -190,14 +190,29 @@ typedef struct Knife {
 #define KNIFE_DMG_STAB 40        // [chosen]
 #define KNIFE_DMG_THROW 25       // [chosen]
 
-// Static target on the movement course: red box body with a pyramid crit zone on top.
+// Follower enemy, toggled on with Q: red box body with a pyramid crit zone on top. It walks toward
+// the player along the ground and disappears when its HP reaches 0.
 typedef struct Enemy {
     Vector3 feet;
-    unsigned char live;     // only the movement course has one
-    int hp;                 // refills when it reaches 0
-    int last_dmg;           // shown under the crosshair
-    float hit_t;            // seconds left on the hit flash
+    unsigned char live;     // 0 = gone (killed, or the set is off)
+    int hp;
+    float hit_t;            // seconds left on the white hit flash
 } Enemy;
+#define MAX_ENEMIES 8       // size of the fixed array in Scene
+
+typedef struct Enemies {
+    Enemy items[MAX_ENEMIES];
+    int on;                 // the Q toggle: 1 while the set exists
+} Enemies;
+
+// Tunables of the follower enemies (DEFAULT_ENEMIES in default.h).
+typedef struct EnemySpec {
+    int count;              // enemies spawned per Q press, at most MAX_ENEMIES
+    float speed;            // m/s toward the player
+    float stop_dist;        // m, centre to centre: it stops closing in at this distance
+    float spawn_radius;     // m, the ring around the player they appear on
+    float grey_at_zero;     // 0..1, how far the body colour moves from full red toward grey at 0 hp
+} EnemySpec;
 #define ENEMY_HP 100        // [chosen]
 #define ENEMY_HALF 0.25f    // [chosen] m, half width of body and pyramid base
 #define ENEMY_BODY_H 1.4f   // [chosen] m
@@ -339,7 +354,7 @@ typedef struct Lighting {
     int reflections;        // 1 = trace the mirror ray on reflective faces, 0 = the plain shading
     float refl_ground;      // [chosen] the wet street: a sheen over every ground cell
     float refl_window;      // [chosen] a glass pane, still lit by its own emission underneath
-    float refl_metal;       // [chosen] lamp heads, car bodies, barrels
+    float refl_metal;       // [chosen] lamp heads, parked car bodies, barrels
     float refl_water;       // [chosen] the fountain basin's water disc
     float refl_jade;        // [chosen] polished jade (scene 6's cong and bi): a faint sheen, not a mirror
     // Work list item 9: importance sampling of the item-3 lights, then ReSTIR spatial and temporal
@@ -350,13 +365,6 @@ typedef struct Lighting {
     int light_sampling;     // 0 grid 4, 1 RIS over the cell's 8, 2 + spatial reuse, 3 + temporal reuse
     int light_ris_candidates; // [chosen] candidate lights a half-res reservoir draws each frame
     float light_ris_history;  // [chosen] cap on the samples a temporal reservoir may accumulate
-    // Work list item 10: moving cars. Each is a separate object-space mesh with its own BVH; a
-    // per-frame top-level BVH over the instances lets every shadow and bounce ray meet them, and
-    // a rasterised motion-vector pass lets TAA and SVGF reproject a moving car through its own
-    // previous transform instead of leaving a trail. Off, no car is drawn, no ray walks them and
-    // the world programs are the byte-identical static ones.
-    int cars;               // 1 = the cars drive and are traced; the Q key flips it
-    float car_speed;        // [chosen] m/s along the street
     // Per-vertex GI (work list item 1): one bounce estimate per welded mesh vertex in a texture,
     // interpolated across the face by the world vertex shader. The V key flips it; it replaces the
     // per-pixel bounce of every pass, so H (bounce res) and N (bounce filter) do nothing while on.
@@ -476,19 +484,12 @@ enum TraceMode { TRACE_BVH, TRACE_BRUTE, TRACE_OFF };
 // targets it owns, and the screen pass reads its result afterwards. The chain's units are free at
 // that point (no filter pass is in flight) and the result borrows the per-vertex vertex-light slot,
 // which only a V sweep uses and a V sweep and the reservoir chain never run in the same mode. It
-// must NOT borrow OBJ_GEO_UNIT (the per-vertex tracer's other slot): work list item 10 binds the
-// cars' packed tree there for every object-aware pass, and that bind used to land between the
-// chain and the screen and turn the reservoir fetch into object-node fetches (a black frame with
-// Q and Y both on).
+// It must not borrow VGI_RAW_UNIT, the per-vertex tracer's other slot, which a bind between the
+// chain and the screen once turned into the wrong fetch.
 #define RIS_AUX_UNIT AUX_UNIT   // this frame's half-res normal + view distance plane
 #define RIS_SRC_UNIT VAR_UNIT   // the previous stage of the chain, sampled read-only
 #define RIS_HIST_UNIT PRAUX_UNIT // last frame's reservoir, for the temporal merge
 #define RIS_RES_UNIT VGI_UNIT   // the reservoir the screen pass reads
-// Work list item 10's follow-up: the object-aware candidate stage needs the top-level tree on a
-// unit of its own, because it already reads the aux plane on RIS_AUX_UNIT and the world tree holds
-// NODE_UNIT/TRI_UNIT. This slot's other user is the filter chain, which has finished by then, and
-// the world pass rebinds it (the reflection map) before anything draws against it.
-#define RIS_OBJ_DYN_UNIT FACE_UNIT
 // Work list item 5: the TAA resolve runs after every world pass in the frame and each of these
 // units is rebound by the pass that samples it before that pass draws, so it borrows existing
 // slots instead of asking WebGL2 for a 17th unit. Unit 0 is left alone: the resolve's own draw
@@ -519,8 +520,6 @@ struct Lit {
     int light_origin_loc, light_cell_loc, light_dim_loc;   // the grid's cell space
     int sun_tan_loc;                          // u_sun_tan: tan of the sun's angular radius, 0 = point sun
     int ray_max_loc;                          // u_ray_max: bounce ray distance cap, 0 = uncapped
-    // Work list item 10: -1 in every program compiled without LIT_OBJECTS.
-    int obj_geo_loc, obj_dyn_loc, obj_count_loc, obj_tri_base_loc;
     // The player's capsule, traced by every program that includes trace.fs (see trace.fs).
     int pill_a_loc, pill_b_loc, pill_col_loc;
 };
@@ -592,15 +591,12 @@ typedef struct Ris {
     Shader gen;         // draw candidate lights per bounce texel (ris_gen.fs)
     Shader spatial;     // merge the 3x3 reservoirs (ris_spatial.fs)
     Shader temporal;    // merge last frame's reprojected reservoir (ris_temporal.fs)
-    Shader gen_obj;     // the candidate stage with LIT_OBJECTS (work list item 10's follow-up)
     struct RisLoc {
         int aux, src, hist, data, prop, count, inv_vp, eye, prev_vp, prev_eye, has_hist, frame, m_max;
         int origin, cell, dim;               // the town cell space of the proposal grid
         int nodes, tris, trace_mode, tri_count;   // the candidate stage's shadow rays
-        int obj_geo, obj_dyn, obj_count, obj_tri_base;  // its object walk (LIT_OBJECTS only, else -1)
         int pill_a, pill_b, pill_col;   // the player's capsule, traced by the candidate stage
     } loc[3];                   // one per stage: uniform locations are per-program
-    struct RisLoc loc_obj;      // the object-aware candidate stage's locations
     RenderTexture2D gen_tex;
     RenderTexture2D spatial_tex;
     RenderTexture2D hist[2];    // previous frames, ping-pong: the pass never samples its own target
@@ -620,7 +616,6 @@ typedef struct Ris {
 typedef struct TaaLoc {
     int cur_loc, depth_loc, hist_loc, len_loc, inv_vp_loc, prev_vp_loc;
     int eye_loc, prev_eye_loc, has_history_loc, history_max_loc, depth_tol_loc;
-    int cars_loc, car_count_loc;   // work list item 10: the instance records the resolve reads
     int alpha_loc, gamma_loc, edge_loc, ratio_loc;   // work list item 12: mode 2/3 tunables
 } TaaLoc;
 
@@ -669,16 +664,6 @@ typedef struct Gpu {
     struct Lit lit_refl_night;
     struct Lit lit_inline_refl_night;
     struct Lit lit_vgi_refl_night;
-    // Work list item 10's follow-up: the same six programs with LIT_OBJECTS, so a mirror ray finds
-    // the cars while Q is on. Compiled only while both toggles ask for them, on top of the six
-    // above, which stay the byte-for-byte programs the M-only path draws.
-    struct Lit lit_refl_obj;
-    struct Lit lit_inline_refl_obj;
-    struct Lit lit_vgi_refl_obj;
-    struct Lit lit_refl_night_obj;
-    struct Lit lit_inline_refl_night_obj;
-    struct Lit lit_vgi_refl_night_obj;
-    int refl_obj_ready;     // 1 once the six object-aware mirror programs exist
     Texture2D refl_map;     // R32F, one texel per mesh corner: its flat face's reflection factor
     int refl_ready;         // 1 once the six programs above exist
     unsigned int sky_ubo;   // the Sky uniform block (SkyBlock), bound at binding point 0
@@ -689,12 +674,6 @@ typedef struct Gpu {
     Ris ris;
     struct Lit lit_ris;         // composite pass reading the reservoir
     struct Lit lit_refl_ris;    // the same with the work list item 8 mirror ray
-    // Work list item 10's follow-up: both screen programs with LIT_OBJECTS, so the winning light's
-    // shadow ray and the mirror ray meet the cars. The chain's candidate stage gets its own
-    // LIT_OBJECTS program too (Ris.gen_obj), so the reservoir weighs car visibility consistently.
-    struct Lit lit_ris_obj;
-    struct Lit lit_refl_ris_obj;
-    int ris_obj_ready;          // 1 once the three object-aware programs exist
     Texture2D face_map;     // R32F, one texel per mesh corner: its flat face id (work list item 2)
     Texture2D blue;         // R8 BLUE_NOISE_SIZE square, built by noise.c
     Texture2D blue2;        // RGBA8: two 16-bit rank maps packed low byte / high byte, for the 2D jitter
@@ -716,8 +695,7 @@ typedef struct Gpu {
         int cur_loc, aux_loc, prev_aux_loc, hist_loc, moments_loc;
         int inv_vp_loc, prev_vp_loc, eye_loc, prev_eye_loc;
         int has_history_loc, alpha_loc, hist_max_loc, reject_loc, reset_loc, moment_loc, var_floor_loc, depth_loc, normal_loc;
-        int cars_loc, car_count_loc;   // work list item 10: the instance records the resolve reads
-    } temporal;
+        } temporal;
     RenderTexture2D hist[2];   // rgb accumulated bounce, a = view distance; attachment 1 = moments
     Texture2D moments[2];      // RGBA32F: mean luma, mean square, variance, history length
     RenderTexture2D aux_prev;  // previous frame normal plane, copied after each temporal pass
@@ -752,16 +730,6 @@ typedef struct Gpu {
     unsigned int msaa_color;
     unsigned int msaa_depth;
     int msaa_w, msaa_h;
-    // Work list item 10: the whole world set compiled with LIT_OBJECTS, so its shadow and bounce
-    // rays also walk the cars. Compiled on the first Q press; the static programs stay untouched.
-    int obj_ready;
-    struct Lit lit_obj[4];
-    struct Lit lit_path_obj[4];
-    struct Lit lit_night_obj[4];
-    struct Lit lit_path_night_obj[4];
-    struct Lit lit_face_obj, lit_path_face_obj;
-    struct Lit lit_face_night_obj, lit_path_face_night_obj;
-    struct Lit lit_vgi_obj, lit_vgi_night_obj;
     TaaLoc taa;
 } Gpu;
 
@@ -877,62 +845,6 @@ typedef struct Bvh {
     Texture2D tri_tex;      // RGBA32F, 3 texels per triangle in leaf order: v0, v1 - v0, v2 - v0
 } Bvh;
 
-// Work list item 10: moving cars. Each car is its own object-space mesh with its own small BVH;
-// a top-level BVH over the instance boxes is rebuilt every frame, so the tracer walks two levels:
-// the instance tree in world space, then the car's tree with the ray taken into object space.
-// Traced hits carry the instance, so the router can shade the hit with its own albedo and normal.
-// Motion vectors come from a second raster of the cars with their previous transform; TAA and SVGF
-// reproject moving pixels through them. Toggle off draws none of it and leaves every program the
-// static scene selects untouched.
-#define MAX_CARS 7   // the packed dynamic texture holds 7 nine-texel records plus the top-level tree
-#define MAX_CAR_TRIS 1024
-// The dynamic object texture: instance records from texel 0, the top-level nodes from
-// CAR_TLAS_BASE. It is small and rewritten every frame, so it has its own 64-texel row stride
-// instead of the 4096 of the static data textures.
-#define CAR_DYN_W 64
-#define CAR_TLAS_BASE 64
-#define CAR_INST_TEXELS 9   // box lo/root, box hi, inverse rows, previous model rows
-// Static object data (nodes then triangles, one 4096-texel row layout so trace.fs's fetch works)
-// goes on the slot the per-vertex tracer and the reservoir result otherwise use; neither runs in
-// the same pass as an object-aware program.
-#define OBJ_GEO_UNIT VGI_RAW_UNIT   // packed object nodes + object triangles
-#define OBJ_DYN_UNIT AUX_UNIT       // instance records + top-level nodes, rewritten every frame
-// The motion vectors are read by the TAA resolve and the SVGF temporal pass, both of which run
-// after every world pass and bind their own units then.
-#define MV_UNIT VGI_MAP_UNIT
-
-typedef struct Car {
-    Tri *tris;              // object-space mesh, a slice of Cars.tris
-    int tri_first;          // first triangle of the slice
-    int tri_count;
-    int face_base;          // first flat face id of this car, continuing the world's ids
-    Bvh bvh;                // object-space tree; order indices are local to the slice
-    Model mesh;             // raylib mesh, object space, one draw per pass
-    Matrix xf, prev_xf, inv_xf;   // current, previous and world-to-object transforms
-    int root_entry;         // this car's root entry in the packed object-node texture
-    Vector3 local_lo, local_hi;   // object-space bounds, from its triangles
-    Vector3 lo, hi;         // world AABB this frame
-    int axis;               // 0 drives along x at fixed z, 1 along z at fixed x
-    float dir;              // +1 or -1 along the axis
-    float street;           // the fixed coordinate
-    float phase;            // metres along the street at clock 0
-    float speed;            // m/s
-} Car;
-
-typedef struct Cars {
-    Car items[MAX_CARS];
-    int count;
-    Tri *tris;              // heap, MAX_CAR_TRIS: every car's object-space triangles, packed
-    int tri_total;
-    int tri_base;           // texel offset of the triangle data inside the geo texture
-    Texture2D geo;          // RGBA32F: object nodes then object triangles
-    Texture2D dyn;          // RGBA32F: instance records then top-level nodes
-    BvhNode tlas[2 * MAX_CARS];   // the per-frame top-level tree over the instances
-    int tlas_nodes;
-    float clock;            // seconds of driving while the toggle is on
-    int prev_valid;         // 1 once prev_xf holds the previous frame's transform
-    int geo_ready;          // 1 once the static object texture and the BVHs exist
-} Cars;
 
 
 typedef struct Trace {
@@ -980,7 +892,7 @@ typedef struct Scene {
     Air air;
     Slide slide;
     Knife knife;
-    Enemy enemy;
+    Enemies enemies;
     Mantle mantle;
     Buildings buildings;
     CollGrid coll;          // triangle collision grid, built from world.tris on scene load
@@ -993,7 +905,6 @@ typedef struct Scene {
     Sky sky;                // day-night cycle state, from DEFAULT_SKY
     Perf perf;
     Gpu gpu;
-    Cars cars;              // work list item 10: the moving object state and its GPU data
 } Scene;
 
 #endif // SCENE_H

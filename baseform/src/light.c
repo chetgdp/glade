@@ -154,12 +154,6 @@ void light_bind(Scene *s) {
       progs[n++] = &s->gpu.lit_inline_refl_night;
       progs[n++] = &s->gpu.lit_vgi_refl_night;
     }
-    // Work list item 10's follow-up: the object-aware dusk mirror programs sample the same grid.
-    if (s->gpu.refl_obj_ready) {
-      progs[n++] = &s->gpu.lit_refl_night_obj;
-      progs[n++] = &s->gpu.lit_inline_refl_night_obj;
-      progs[n++] = &s->gpu.lit_vgi_refl_night_obj;
-    }
     float origin[2] = { g->origin_x, g->origin_z };
     int dim[2] = { g->w, g->h };
     for (int i = 0; i < n; i++) {

@@ -23,7 +23,7 @@ typedef struct Gen {
   float refl;             // factor stamped into the next faces
   Convex *solids;         // the scene's convex collision solids, grown as shapes are emitted
   int nsolids, cap_solids;
-  int collide;            // 0 while an object-space mesh (a moving car) must not be a world solid
+  int collide;            // 0 while a render-only shape must not be a world solid
 } Gen;
 
 static Gen gen;
@@ -707,72 +707,6 @@ static void block_props(int i, int j, const SceneSpec *sp, int pass) {
       prop(x, z, along_x);
     }
   }
-}
-
-// Work list item 10: the moving cars, as separate object-space meshes. Each instance gets its own
-// mesh slice (a few boxes, one colour), so its BVH and its triangles live in object space and the
-// top-level BVH only has to carry the instance box. Local +z is forward and the wheels' bottom is
-// y = 0, so a transform that only yaws and translates keeps the car on the street.
-static void car_mesh(Color body) {
-  refl_faces(gen.light->refl_metal);   // painted metal, like the parked cars (unused by the car programs)
-  box((Vector3){ 0, 0.55f, 0 }, (Vector3){ 1.9f, 0.50f, 4.2f }, body);
-  box((Vector3){ 0, 1.02f, -0.15f }, (Vector3){ 1.56f, 0.50f, 1.85f }, jit(body, 8));
-  refl_faces(0.0f);
-  for (int sx = -1; sx <= 1; sx += 2) {
-    for (int sz = -1; sz <= 1; sz += 2) {
-      box((Vector3){ (float)sx * 0.92f, 0.28f, (float)sz * 1.45f },
-          (Vector3){ 0.22f, 0.56f, 0.62f }, DARK);
-    }
-  }
-}
-
-// Streets at x, z = 0, +-26, +-52 m (block pitch 26, blocks 18 wide). Cars drive the side streets
-// beside the spawn so they cross the view instead of driving through the player; the two lanes of
-// the z = -26 street are 3 m apart, the street is 8 m wide.
-static void cars_generate(Scene *s) {
-  Cars *cs = &s->cars;
-  if (!cs->tris) cs->tris = malloc(sizeof(Tri) * MAX_CAR_TRIS);
-  if (!cs->tris) return;
-  gen.tris = cs->tris;
-  gen.cap = MAX_CAR_TRIS;
-  gen.n = 0;
-  gen.face_refl = s->world.face_refl;
-  gen.emit = 0;
-  gen.refl = 0.0f;
-  gen.collide = 0;   // object space: a car's boxes are never world solids
-  gen.faces = s->world.face_count;   // car face ids continue the town's, so the maps stay one texture
-  cs->count = 7;   // every route below
-  static const struct { int axis; float street, dir, phase; } route[MAX_CARS] = {
-    { 0, -27.3f,  1.0f, -58.0f },   // street z = -26, eastbound lane
-    { 0, -24.7f, -1.0f,  34.0f },   // the same street, westbound lane
-    { 0,  24.7f, -1.0f,  -8.0f },   // street z = +26, behind the spawn
-    { 1, -24.7f,  1.0f, -46.0f },   // street x = -26, northbound
-    { 1,  27.3f, -1.0f,  22.0f },   // street x = +26, southbound
-    // The central street crosses the spawn plaza, so these two pass close enough to be in the
-    // clear part of the view: one toward the camera, one away, 2.9 m either side of the player.
-    { 1, -2.9f,  1.0f, -20.0f },    // northbound, passes on the left
-    { 1,  2.9f, -1.0f,   6.0f },    // southbound, passes on the right
-  };
-  for (int i = 0; i < cs->count; i++) {
-    Car *c = &cs->items[i];
-    c->tri_first = gen.n;
-    c->face_base = gen.faces;
-    car_mesh(pal());
-    c->tri_count = gen.n - c->tri_first;
-    c->tris = cs->tris + c->tri_first;
-    c->axis = route[i].axis;
-    c->street = route[i].street;
-    c->dir = route[i].dir;
-    c->phase = route[i].phase;
-    c->speed = s->light.car_speed;   // one tunable, so the A/B has one number to change
-  }
-  cs->tri_total = gen.n;
-  // Give the generator back to the town's arrays; generate_world ends here, but the next scene
-  // load starts from gen.tris = world.tris again.
-  gen.tris = s->world.tris;
-  gen.cap = MAX_TRIANGLES;
-  gen.faces = s->world.face_count;
-  gen.face_refl = s->world.face_refl;
 }
 
 // Movement course (preset 5). Collision is the drawn triangles, so the slope quad IS the ramp:
@@ -1532,7 +1466,6 @@ void generate_world(Scene *s) {
     s->world.solids = gen.solids;
     s->world.solid_count = gen.nsolids;
     s->world.solid_cap = gen.cap_solids;
-    cars_generate(s);
     return;
   }
 
@@ -1573,5 +1506,4 @@ void generate_world(Scene *s) {
   s->world.solids = gen.solids;
   s->world.solid_count = gen.nsolids;
   s->world.solid_cap = gen.cap_solids;
-  cars_generate(s);   // work list item 10: separate object-space meshes, after the town's counts
 }
