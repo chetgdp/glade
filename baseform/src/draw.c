@@ -940,6 +940,8 @@ static void init_lit_program(Scene *s, struct Lit *l, const char *vs, const char
   l->light_origin_loc = GetShaderLocation(sh, "u_light_origin");
   l->light_cell_loc = GetShaderLocation(sh, "u_light_cell");
   l->light_dim_loc = GetShaderLocation(sh, "u_light_dim");
+  l->light_gain_loc = GetShaderLocation(sh, "u_light_gain");
+  l->light_emit_loc = GetShaderLocation(sh, "u_light_emit");
   l->sun_tan_loc = GetShaderLocation(sh, "u_sun_tan");
   l->ray_max_loc = GetShaderLocation(sh, "u_ray_max");
   // -1 in the depth programs, which do not include trace.fs.
@@ -949,13 +951,9 @@ static void init_lit_program(Scene *s, struct Lit *l, const char *vs, const char
   SetShaderValue(sh, GetShaderLocation(sh, "u_nodes"), &nu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, GetShaderLocation(sh, "u_tris"), &tu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, GetShaderLocation(sh, "u_sky_gain"), &s->light.sky_gain, SHADER_UNIFORM_FLOAT);
-  // The arena's night fade scales both the lights' irradiance and the glow of their blocks; it is 1
-  // in every other scene and whenever the lights are forced on.
-  float fade = lights_level(s);
-  float light_gain = s->light.light_gain * fade;
-  float light_emit = s->light.light_emit * fade;
-  SetShaderValue(sh, GetShaderLocation(sh, "u_light_gain"), &light_gain, SHADER_UNIFORM_FLOAT);
-  SetShaderValue(sh, GetShaderLocation(sh, "u_light_emit"), &light_emit, SHADER_UNIFORM_FLOAT);
+  // u_light_gain and u_light_emit follow the arena's night fade, so bind_lit sets them every frame: a
+  // value written here would be frozen at whatever the fade was when the program compiled (0 at
+  // startup, since the lamps start off).
   SetShaderValue(sh, GetShaderLocation(sh, "u_exposure"), &s->light.exposure, SHADER_UNIFORM_FLOAT);
   SetShaderValue(sh, GetShaderLocation(sh, "u_blue"), &bu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, GetShaderLocation(sh, "u_blue2"), &ou, SHADER_UNIFORM_SAMPLER2D);
@@ -1173,6 +1171,13 @@ static void bind_lit(const Scene *s, struct Lit *l, int mode, const float *full)
   // adds no distance test to the ray.
   float ray_max = s->light.ray_cap ? s->light.bounce_ray_max : 0.0f;
   SetShaderValue(sh, l->ray_max_loc, &ray_max, SHADER_UNIFORM_FLOAT);
+  // The arena's night fade scales both the lights' irradiance and the glow of their blocks; it is 1
+  // in every other scene whenever the lamps are on. -1 (a no-op) in the programs without lights.
+  float fade = lights_level(s);
+  float light_gain = s->light.light_gain * fade;
+  float light_emit = s->light.light_emit * fade;
+  SetShaderValue(sh, l->light_gain_loc, &light_gain, SHADER_UNIFORM_FLOAT);
+  SetShaderValue(sh, l->light_emit_loc, &light_emit, SHADER_UNIFORM_FLOAT);
 }
 
 void bind_trace_data(Scene *s) {

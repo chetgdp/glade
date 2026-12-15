@@ -551,6 +551,7 @@ struct Lit {
     int vgi_ready_loc;                        // 0 while the light texture is missing
     int light_grid_loc, light_data_loc;       // light grid cell indices and the light records
     int light_origin_loc, light_cell_loc, light_dim_loc;   // the grid's cell space
+    int light_gain_loc, light_emit_loc;       // u_light_gain, u_light_emit: set every frame, they follow the arena's night fade
     int sun_tan_loc;                          // u_sun_tan: tan of the sun's angular radius, 0 = point sun
     int ray_max_loc;                          // u_ray_max: bounce ray distance cap, 0 = uncapped
     // The player's capsule, traced by every program that includes trace.fs (see trace.fs).
