@@ -98,6 +98,11 @@ void sky_frame(Scene *s, float dt, int dir) {
   y->hour = fmodf(fmodf(y->hour, 24.0f) + 24.0f, 24.0f);
   y->time += dt;
   sky_compute(k, y->hour, y->time, &y->block, &y->el);
+  // The brightness step lands in the block itself, so every lighting path that reads the key
+  // radiance sees it, and so does the per-vertex sweep's check for a changed key (vgi.c).
+  if (y->sun_step && y->block.key_dir[0] == y->block.sun_dir[0] && y->block.key_dir[1] == y->block.sun_dir[1] &&
+      y->block.key_dir[2] == y->block.sun_dir[2])
+    for (int i = 0; i < 3; i++) y->block.key[i] *= DEFAULT_SUN_BRIGHT[y->sun_step];
 }
 
 // common.fs reads the block by std140 offsets; the C mirror has to land on the same bytes.

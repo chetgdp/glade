@@ -260,6 +260,11 @@ static const SkySpec DEFAULT_SKY = {
     .star_fade = { 0.02f, 0.25f },                   // [doc, from the splash]
 };
 
+// Sun key-light brightness steps the I key cycles through, for testing the noon brightness. Only
+// the sun's key radiance is scaled; the moon's key, the sky fill and the exposure stay as they are.
+static const float DEFAULT_SUN_BRIGHT[] = { 1.0f, 0.75f, 0.5f, 0.35f };   // [chosen] full, three quarters, half, about a third
+#define SUN_BRIGHT_STEPS ((int)(sizeof(DEFAULT_SUN_BRIGHT) / sizeof(DEFAULT_SUN_BRIGHT[0])))
+
 // Bounce rays per pixel the R key steps through: the counts step 4 of the spec measures.
 static const int DEFAULT_BOUNCE_RAYS[] = { 1, 2, 4, 8, 16, 32, 64 };   // [chosen]
 #define BOUNCE_RAY_STEPS ((int)(sizeof(DEFAULT_BOUNCE_RAYS) / sizeof(DEFAULT_BOUNCE_RAYS[0])))

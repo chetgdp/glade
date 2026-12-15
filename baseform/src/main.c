@@ -143,6 +143,12 @@ static void frame(void) {
   // light faster than the temporal histories can follow, so they restart on every scrubbed frame;
   // the per-vertex sweep blends toward the new key on its own (vgi_frame).
   if (IsKeyPressed(KEY_J)) s->sky.paused = !s->sky.paused;
+  // Sun brightness steps (DEFAULT_SUN_BRIGHT): a step changes the lit image at once, like a scrub,
+  // so the temporal histories restart the same way.
+  if (IsKeyPressed(KEY_I)) {
+    s->sky.sun_step = (s->sky.sun_step + 1) % SUN_BRIGHT_STEPS;
+    reset = 1;
+  }
   int scrub = (IsKeyDown(KEY_PERIOD) ? 1 : 0) - (IsKeyDown(KEY_COMMA) ? 1 : 0);
   sky_frame(s, s->input.dt, scrub);
   if (s->sky.scrubbing) reset = 1;

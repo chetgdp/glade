@@ -274,6 +274,7 @@ typedef struct Sky {
     int scrubbing;          // a scrub key was held this frame: temporal histories restart
     float time;             // s since start, for star twinkle
     float el;               // the splash elevation parameter of the sun, for the HUD and the caches
+    int sun_step;           // index into DEFAULT_SUN_BRIGHT; the I key cycles it (0 = 1.0, the default)
     SkyBlock block;
 } Sky;
 
