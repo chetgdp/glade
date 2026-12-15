@@ -30,8 +30,8 @@ layout(std140) uniform Sky {
 // The splash's sky() per view direction: height is d.y, the dusk band's horizontal offset is the
 // azimuth difference to the sun, the discs and halos are angular distances. Display space, so the
 // fog and the unlit sky match; lighting converts it to linear where needed. extra is added before
-// the horizon haze, where the splash adds its stars; disc scales the two discs (the halos stay).
-vec3 skyColAdd(vec3 d, vec3 extra, float disc) {
+// the horizon haze, where the splash adds its stars; disc scales the two discs, glow their halos.
+vec3 skyColAdd(vec3 d, vec3 extra, float disc, float glow) {
     d = normalize(d);
     float ys = clamp(d.y, 0.0, 1.0);
     vec3 c = mix(u_hc, u_zc, pow(ys, u_moon_col.w));
@@ -41,19 +41,25 @@ vec3 skyColAdd(vec3 d, vec3 extra, float disc) {
     float sd = acos(clamp(dot(d, u_sun_dir), -1.0, 1.0));
     c += u_sc * u_sun_vis * (smoothstep(u_sun_disc.y, u_sun_disc.x, sd) * u_sun_amp.x * disc +
                              (exp(-sd * u_sun_disc.z) * u_sun_amp.y + exp(-sd * u_sun_disc.w) * u_sun_amp.z) *
-                             (1.0 - u_sun_amp.w * u_sun_mid));
+                             (1.0 - u_sun_amp.w * u_sun_mid) * glow);
     c += extra;
     float md = acos(clamp(dot(d, u_moon_dir), -1.0, 1.0));
     c += u_moon_col.rgb * u_moon_vis * u_moon_amp.w *
-         (smoothstep(u_moon_disc.y, u_moon_disc.x, md) * u_moon_amp.x * disc + exp(-md * u_moon_disc.z) * u_moon_amp.y +
-          exp(-md * u_moon_disc.w) * u_moon_amp.z);
+         (smoothstep(u_moon_disc.y, u_moon_disc.x, md) * u_moon_amp.x * disc +
+          (exp(-md * u_moon_disc.z) * u_moon_amp.y + exp(-md * u_moon_disc.w) * u_moon_amp.z) * glow);
     float hz = exp(-ys / mix(u_haze.x, u_haze.y, u_mist));
     return mix(c, u_hc, hz * (u_haze.z + u_haze.w * u_mist));
 }
-vec3 skyCol(vec3 d) { return skyColAdd(d, vec3(0.0), 1.0); }
+vec3 skyCol(vec3 d) { return skyColAdd(d, vec3(0.0), 1.0, 1.0); }
 // The fog colour along the horizon: the halos scatter into it, but a disc must not show through a
 // fogged building when the sun or the moon sits on the horizon.
-vec3 skyFog(vec3 d) { return skyColAdd(d, vec3(0.0), 0.0); }
+vec3 skyFog(vec3 d) { return skyColAdd(d, vec3(0.0), 0.0, 1.0); }
+// The sky as a light source: gradient, dusk band and horizon haze only. The sun and the moon light
+// surfaces as the key light, so their discs and halos must not also arrive through sky samples: a
+// small bright disc hit by a few stochastic rays leaves fireflies (sparkle on the ground while the
+// moon is high, 23:15-01:45, or the sun at noon) and counts the same light twice. Stars are drawn
+// only by sky.fs, so no lighting path ever samples them.
+vec3 skyLight(vec3 d) { return skyColAdd(d, vec3(0.0), 0.0, 0.0); }
 float hash(vec2 p) { p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
 float vnoise(vec2 p) {
     vec2 i = floor(p), f = fract(p);

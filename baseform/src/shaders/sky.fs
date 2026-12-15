@@ -26,5 +26,5 @@ vec3 stars(vec3 d) {
 }
 void main() {
     vec3 d = normalize(v_lp);
-    fragColor = vec4(skyColAdd(d, stars(d), 1.0), 1.0);
+    fragColor = vec4(skyColAdd(d, stars(d), 1.0, 1.0), 1.0);
 }

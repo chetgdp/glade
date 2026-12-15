@@ -55,7 +55,7 @@ void main() {
     int j = closest_hit(ro, d, th, 0.0);
     vec3 rad;
     if (j < 0) {
-        rad = toLinear(skyCol(d)) * u_sky_gain;
+        rad = toLinear(skyLight(d)) * u_sky_gain;
     } else {
         vec3 hp = ro + d * th;
         vec3 hn = tri_normal(j);

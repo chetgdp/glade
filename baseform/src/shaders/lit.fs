@@ -159,6 +159,8 @@ vec3 reflectionRadiance(vec3 p, vec3 n, float eps) {
     float t;
     // Work list item 7's cap applies here too: a reflection that finds no surface this close is sky.
     int j = closest_hit(ro, rd, t, u_ray_max);
+    // One deterministic ray per pixel off a flat face, so the discs and halos show as a steady
+    // reflection, not noise: the mirror keeps the visible sky.
     if (j < 0) return toLinear(skyCol(rd)) * u_sky_gain;
     vec3 hp = ro + rd * t;
     vec3 hn = tri_normal(j);
@@ -169,7 +171,7 @@ vec3 reflectionRadiance(vec3 p, vec3 n, float eps) {
     // Sun with its own shadow ray (so work list item 4's disk reaches the reflection too) plus the
     // same flat sky fill the primary surface gets, so a mirrored wall is not a hole in a lit scene.
     float vis = (u_trace_mode != 2 && ndl > 0.0 && !occluded(hp + hn * he, sunShadowDir())) ? 1.0 : 0.0;
-    vec3 sky = toLinear(skyCol(normalize(vec3(0.0, 0.35, 0.4)))) * u_sky_gain;
+    vec3 sky = toLinear(skyLight(normalize(vec3(0.0, 0.35, 0.4)))) * u_sky_gain;
     return toLinear(tri_albedo(j)) * (u_key * (ndl * vis / PI) + sky);
 }
 #endif
@@ -212,7 +214,7 @@ vec3 indirectLight(vec3 p, vec3 n, float eps) {
         float t;
         // The bounce ray carries the cap (work list item 7): past it there is no surface, only sky.
         int j = closest_hit(ro, d, t, u_ray_max);
-        if (j < 0) { sum += toLinear(skyCol(d)) * u_sky_gain; continue; }
+        if (j < 0) { sum += toLinear(skyLight(d)) * u_sky_gain; continue; }
         vec3 hp = ro + d * t;
         vec3 hn = tri_normal(j);
         if (dot(hn, -d) < 0.0) hn = -hn;
@@ -280,7 +282,7 @@ vec3 pathIndirect(vec3 p, vec3 n, float eps) {
             // Every path segment carries the same cap as the one-bounce ray: a segment that cannot
             // reach a surface within u_ray_max ends the path in sky.
             int j = closest_hit(ro, d, t, u_ray_max);
-            if (j < 0) { rad += T * toLinear(skyCol(d)) * u_sky_gain; break; }
+            if (j < 0) { rad += T * toLinear(skyLight(d)) * u_sky_gain; break; }
             vec3 hp = ro + d * t;
             vec3 hn = tri_normal(j);
             if (dot(hn, -d) < 0.0) hn = -hn;
@@ -350,7 +352,7 @@ void main() {
     vec3 direct = alb * u_key * (ndl * vis / PI);
     // A vertical face sees mostly the bright horizon, not the zenith: flat ambient for bounce off,
     // and the stand-in for a vertex the per-vertex tracer has not reached yet.
-    vec3 ambient = toLinear(skyCol(normalize(vec3(0.0, 0.35, 0.4)))) * u_sky_gain;
+    vec3 ambient = toLinear(skyLight(normalize(vec3(0.0, 0.35, 0.4)))) * u_sky_gain;
     vec3 bounce;
     if (u_bounce == 0 || u_trace_mode != 0) bounce = ambient;
 #ifdef LIT_VERTEX_GI
