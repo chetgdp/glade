@@ -21,6 +21,13 @@ Concretely: 2026 late AI releases have made it possible for fucking XQC to make 
 
 What is deadlockconfig.com doing to deadlock? Their style removes textures from a lot of the map. This is interesting and validates our idea.
 
+motion from an nvidia skeleton? https://nvlabs.github.io/motionbricks/
+take their skeleton and base our character on it
+
+the hands are what is important for the animation
+
+
+
 ## mechanics
 combat serves movement and movement serves combat.
 
@@ -55,9 +62,21 @@ dagger that you throw and it comes back to you (cyberpunk style)
 ## sound
 
 ### music
-piano
+piano, drum and bass, edm
+strudel? low asset math/code based soundscape?
 
 ### effects
 how do we generate sound effects in a simple way? just pure mathematical wave forms?
 
+---
 
+## fantasy
+https://www.youtube.com/watch?v=G34RFzc-FuQ
+https://www.youtube.com/watch?v=oMHB3GD8bR0
+cyberpunk throwing knives + movement build. very fun to play as a cyberninja. stealth and lethality, insanely fast, parkour around. Knife spinning animations are pure juice.
+
+for this we need to render hands and the knife flipping animations.
+
+https://research.nvidia.com/labs/sil/projects/kimodo/docs/key_concepts/skeleton.html
+
+we can use the kimodo full soma skeleton with 77 joints, where most of the extra joints are in the hands. 
