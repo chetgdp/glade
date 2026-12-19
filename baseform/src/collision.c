@@ -121,6 +121,33 @@ void collide_build(Scene *s) {
     g->ncells = cells;
 }
 
+// ---- heightfield terrain (scene 5) ----
+// The generator draws each cell as two triangles split along the anti-diagonal (x1, z0)-(x0, z1)
+// and stores the corner heights. Sampling the same two planes here means the body stands exactly on
+// the surface that is rendered; there is no second copy of the ground to keep in step.
+static int terrain_sample(const Terrain *t, float x, float z, float *h, Vector3 *n) {
+  if (!t->h || t->n <= 0) return 0;
+  float fx = (x - t->x0) / t->cell, fz = (z - t->z0) / t->cell;
+  if (fx < 0.0f || fz < 0.0f || fx >= (float)t->n || fz >= (float)t->n) return 0;
+  int ix = (int)fx, iz = (int)fz;
+  float u = fx - (float)ix, v = fz - (float)iz;
+  const float *row = t->h + iz * (t->n + 1) + ix;
+  float h00 = row[0], h10 = row[1], h01 = row[t->n + 1], h11 = row[t->n + 2];
+  float hu, hv;
+  if (u + v <= 1.0f) {
+    *h = h00 + u * (h10 - h00) + v * (h01 - h00);
+    hu = h10 - h00;
+    hv = h01 - h00;
+  } else {
+    *h = h11 + (1.0f - u) * (h01 - h11) + (1.0f - v) * (h10 - h11);
+    hu = h11 - h01;
+    hv = h11 - h10;
+  }
+  Vector3 nn = { -hu / t->cell, 1.0f, -hv / t->cell };
+  *n = Vector3Normalize(nn);
+  return 1;
+}
+
 // ---- capsule vs convex solid ----
 
 // Closest point on triangle abc to p (Ericson, Real-Time Collision Detection 5.1.5).
@@ -323,6 +350,43 @@ static void push_out(Vector3 *feet, Vector3 n, float gap, Vector3 *vel, int *gro
     }
 }
 
+// The heightfield's surface at (x, z), for callers outside this file: the scene loader puts the
+// spawn on it. Returns 0 when the scene has no terrain.
+int terrain_height(const Scene *s, float x, float z, float *h, Vector3 *n) {
+  return terrain_sample(&s->world.terrain, x, z, h, n);
+}
+
+// Push the body out of the heightfield. A walkable facet carries it up and reports ground; a steeper
+// one pushes it downhill in the plan only, never upward, so a held forward key cannot climb it and
+// gravity slides the body off it. A body that two such pushes leave under the surface is wedged
+// between steep facets (a notch): it is lifted onto the surface and stands there, so nothing can
+// sink through the ground.
+static void terrain_resolve(const Terrain *t, Vector3 *feet, Vector3 *vel, int *ground) {
+  float th;
+  Vector3 n;
+  for (int pass = 0; pass < 2; pass++) {
+    if (!terrain_sample(t, feet->x, feet->z, &th, &n) || feet->y >= th) return;
+    if (n.y > COLL_GROUND) {
+      feet->y = th;
+      if (vel) clip_vel(vel, n);
+      *ground = 1;
+      return;
+    }
+    // Depth under the facet's plane is (th - y) * n.y; a plan move of depth / |n_h| along n_h leaves it.
+    float nh = sqrtf(n.x * n.x + n.z * n.z), out = (th - feet->y) * n.y / nh;
+    feet->x += n.x / nh * out;
+    feet->z += n.z / nh * out;
+    if (vel) {
+      float vn = (vel->x * n.x + vel->z * n.z) / nh;
+      if (vn < 0.0f) { vel->x -= n.x / nh * vn; vel->z -= n.z / nh * vn; }
+    }
+  }
+  if (!terrain_sample(t, feet->x, feet->z, &th, &n) || feet->y >= th) return;
+  feet->y = th;
+  if (vel && vel->y < 0.0f) vel->y = 0.0f;
+  *ground = 1;
+}
+
 // Push the body out of the solids it overlaps. Removes the velocity component into each contact
 // (so walls and slopes slide) and sets *ground when a contact faces up.
 #define COLL_MAX_CONTACTS 256
@@ -370,6 +434,7 @@ void resolve_body(const Scene *s, Vector3 *feet, float eye_h, Vector3 *vel, int 
         }
         if (!hit) break;
     }
+    terrain_resolve(&s->world.terrain, feet, vel, ground);
     if (feet->y < 0.0f) {   // the ground plane is the floor of every scene
         feet->y = 0.0f;
         if (vel && vel->y < 0.0f) vel->y = 0.0f;
@@ -380,6 +445,9 @@ void resolve_body(const Scene *s, Vector3 *feet, float eye_h, Vector3 *vel, int 
 // Is a standing body at feet clear of every solid? Used to validate a mantle target.
 int body_free(const Scene *s, Vector3 feet, float eye_h) {
     if (feet.y < -1e-3f) return 0;
+    float th;
+    Vector3 tn;
+    if (terrain_sample(&s->world.terrain, feet.x, feet.z, &th, &tn) && feet.y < th - 1e-3f) return 0;
     float r = s->buildings.player_radius;
     if (!grid_ready(s)) return 1;
     int ix0, ix1, iz0, iz1;
@@ -459,7 +527,19 @@ int ground_probe(Scene *s, Vector3 *gn) {
         }
         if (!hit) break;
     }
-    if (f.y < 0.0f) { f.y = 0.0f; ground = 1; }
+    // Terrain: the probe starts one step down, so a walkable facet above it is the ground the feet
+    // settle onto. A facet too steep to walk is not ground; resolve_body then slides the body off it.
+    // Where the terrain stands over y = 0 the floor plane is buried, so it is not ground there either:
+    // snapping to it would pull the feet under a steep shore.
+    float th = 0.0f;
+    Vector3 tn;
+    int land = terrain_sample(&s->world.terrain, f.x, f.z, &th, &tn);
+    if (land && tn.y > COLL_GROUND && f.y <= th) {
+        f.y = th;
+        if (gn) *gn = tn;
+        ground = 1;
+    }
+    if (f.y < 0.0f && !(land && th > 0.0f)) { f.y = 0.0f; ground = 1; }
     if (ground && !gn) s->player.feet.y = f.y;   // only the height changes
     return ground;
 }

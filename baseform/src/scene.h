@@ -417,16 +417,16 @@ typedef struct SceneSpec {
     float block_size;       // [chosen] m, building footprint allowance
     float street_width;     // [chosen] m, street between blocks
     float ground_cell;      // [chosen] m, ground grid cell; the ground is the first thing the budget pays for
-    int layout;             // SCENE_TOWN, SCENE_MOVEMENT, SCENE_AGORA or SCENE_VERTICAL
+    int layout;             // SCENE_TOWN, SCENE_MOVEMENT, SCENE_AGORA, SCENE_VERTICAL or SCENE_MAP
 } SceneSpec;
 
 // What generate_world builds for a preset: the procedural town, the movement test course, the jade
-// agora (scene 3) or the vertical court (scene 4).
-enum SceneLayout { SCENE_TOWN, SCENE_MOVEMENT, SCENE_AGORA, SCENE_VERTICAL };
+// agora (scene 3), the vertical court (scene 4) or the heightfield island map (scene 5).
+enum SceneLayout { SCENE_TOWN, SCENE_MOVEMENT, SCENE_AGORA, SCENE_VERTICAL, SCENE_MAP };
 
-// Scenes the 1-4 keys switch between: the small town, the movement test course, the jade agora, then
-// the vertical court.
-#define SCENE_PRESETS 4
+// Scenes the 1-5 keys switch between: the small town, the movement test course, the jade agora, the
+// vertical court, then the island map.
+#define SCENE_PRESETS 5
 
 // Scene 3, the jade agora: a movement sandbox in Liangzhu cong/bi geometry. Its layout is fixed in
 // generate.c; these are the numbers the layout is measured from. Plan axes: +x east, -z north, the
@@ -502,6 +502,32 @@ typedef struct VerticalSpec {
     float lamp_el_on;       // sun elevation where the lights start to come on at dusk (and are fully off after dawn)
     float lamp_el_full;     // sun elevation where they are fully on; the fade is a smoothstep between the two
 } VerticalSpec;
+
+// Scene 5, the island map: 512 x 512 m of heightfield, green hills in the west, a raised desert
+// plateau in the east, a river between them, a snowy massif to the north and sea all round. The
+// plan axes are the other scenes': +x east, -z north, sea level y = 0. The heightfield is the
+// ground and the collision floor at once: the generator writes it and collision.c samples the same
+// two planes per cell. The water is one plane at sea level.
+typedef struct MapSpec {
+    float half;             // m, the map runs -half..half in x and z
+    float cell;             // m, heightfield facet; 4 m is 128 x 128 cells, 32768 triangles
+    float sea_level;        // m, the water plane
+    float sea_bed;          // m, where the heightfield bottoms out beyond the coast
+    float coast;            // fraction of the half-extent: land inside, deep water outside
+    float coast_band;       // fraction of the half-extent that the shore falls over
+    float river_x;          // m, the river's centre line at z = 0 (it meanders either side)
+    float river_w;          // m, the whole carved valley; the channel is about a third of it
+    float river_bed;        // m, the channel's floor
+    float plateau;          // m, the desert's raised floor
+    float massif_z;         // m, the snowy massif's crest line, north of the spawn
+    float massif_w;         // m, the massif's half-width in z
+    float massif_h;         // m, how far the massif rises over the land around it
+    float south_h;          // m, the softer ridge on the south side of the island
+    float snow_line;        // m, above it a facet is MAT_SNOW
+    float rock_slope;       // n.y below it is MAT_ROCK (0.80 is about 37 degrees)
+    float spawn_x, spawn_z; // m, where the body starts; its height is the terrain's
+    float spawn_yaw;        // rad, 0 = north, positive towards east
+} MapSpec;
 
 // Brute force tests every triangle per ray; above this count one frame could stall the GPU
 // long enough for the browser to drop the context.
@@ -850,6 +876,16 @@ typedef struct Tri {
     int face;
 } Tri;
 
+// A heightfield: the corner heights of an n x n grid of cells, x/z fixed by the origin and the cell
+// size. Scene 5's ground is one; the generator fills it with the plane it draws, and collision.c
+// samples the same two triangles per cell, so the body stands on the surface that is rendered.
+typedef struct Terrain {
+    float *h;               // heap, (n + 1)^2 heights: h[iz * (n + 1) + ix]
+    int n;                  // cells across; 0 when the scene has no heightfield
+    float x0, z0;           // world x/z of height (0, 0)
+    float cell;             // m per cell
+} Terrain;
+
 #define MAX_TRIANGLES 60000
 // raylib indices are 16-bit: one Model holds at most 65535 vertices, 21845 triangles.
 // 16384 keeps a margin and bounds the upload buffer.
@@ -857,6 +893,7 @@ typedef struct Tri {
 
 typedef struct World {
     Tri *tris;              // heap, MAX_TRIANGLES entries, filled once by generate.c
+    Terrain terrain;        // scene 5's heightfield; n = 0 for every other scene
     int tri_count;
     int face_count;         // flat faces: a quad counts once here, its two triangles in tri_count
     FaceMaterial *face_mat; // heap, one per flat face

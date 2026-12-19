@@ -27,9 +27,9 @@ static const MoveParams DEFAULT_MOVE_PARAMS = {
     .beat = 0.46875f, .knife_speed = 128.0f, .knife_cooldown_beats = 1.0f,
 };
 
-// The four scenes the 1-4 keys switch between: the small town on 1, the movement course on 2, the jade agora on 3
-// and the vertical court on 4. The town generator walks the blocks in a fixed order and stops when the next object
-// would pass the budget, so each preset is one fixed triangle count.
+// The five scenes the 1-5 keys switch between: the small town on 1, the movement course on 2, the jade agora on 3,
+// the vertical court on 4 and the island map on 5. The town generator walks the blocks in a fixed order and stops
+// when the next object would pass the budget, so each preset is one fixed triangle count.
 // Preset 1 stays under BRUTE_FORCE_MAX_TRIS so brute force can run against the BVH on the same scene.
 static const SceneSpec DEFAULT_SCENE_PRESETS[SCENE_PRESETS] = {
     { .triangle_budget = 1000,   .seed = 1, .blocks_x = 1, .blocks_z = 1, .block_size = 18.0f, .street_width = 8.0f, .ground_cell = 16.0f },  // [chosen]
@@ -42,6 +42,9 @@ static const SceneSpec DEFAULT_SCENE_PRESETS[SCENE_PRESETS] = {
     // Vertical court: block_size is the 64 m footprint; ground() adds 8 m of apron past the perimeter wall. Every
     // colour is fixed in DEFAULT_VERTICAL, so the seed and the cell size are unused.
     { .triangle_budget = 4000,   .seed = 1, .blocks_x = 1, .blocks_z = 1, .block_size = 64.0f, .street_width = 0.0f, .ground_cell = 1.0f, .layout = SCENE_VERTICAL },  // [chosen]
+    // Island map: one 512 x 512 m heightfield (DEFAULT_MAP) and one sea plane; the budget holds the 4 m terrain grid plus
+    // the water quad. block_size is the map's width, so the light grid and the ground extents cover it.
+    { .triangle_budget = 34000,  .seed = 5, .blocks_x = 1, .blocks_z = 1, .block_size = 512.0f, .street_width = 0.0f, .ground_cell = 4.0f, .layout = SCENE_MAP },  // [chosen]
 };
 
 // Scene 3 (the agora). [doc] values come from the measured monuments in the synthesis notes; [derived] from those
@@ -149,6 +152,29 @@ static const VerticalSpec DEFAULT_VERTICAL = {
     .lamp_el_on = 0.05f,        // [chosen] just before sunset (18:30), when the sky starts to warm
     .lamp_el_full = -0.20f,     // [chosen] past the stars' own fade band (-0.12 to -0.35): full by deep dusk
 };
+// Scene 5, the island map. One heightfield of `cell`-metre facets over 2 * half metres each way, and
+// one water plane at sea level. Every biome is a range of the same height function, so the coast,
+// the river, the lake and the sea all meet the water at the same level and nothing is authored twice.
+static const MapSpec DEFAULT_MAP = {
+    .half = 256.0f,          // [chosen] 512 m: about a minute of walking across, and 32768 facets at 4 m
+    .cell = 4.0f,            // [chosen] 128 x 128 cells: a facet reads as a low-poly plane, not a mesh
+    .sea_level = 0.0f,       // [chosen] the floor plane of every other scene too, so the water sits where the old ground did
+    .sea_bed = -9.0f,        // [chosen] deep enough that the water plane hides the bed from any shore
+    .coast = 0.78f,          // [chosen] land inside 200 m of the centre; the corners of the map are open sea
+    .coast_band = 0.14f,     // [chosen] 36 m of shore: a beach, then a steep drop to the bed
+    .river_x = 64.0f,        // [chosen] east of the spawn: the green west and the desert east, a river between
+    .river_w = 20.0f,        // [chosen] a 20 m channel; the west bank rises over 24 m and the desert bank over 44 m
+    .river_bed = -1.5f,      // [chosen] shallow: the river reads as a river, not a canyon, and its water plane is thin
+    .plateau = 26.0f,        // [chosen] the desert floor sits 16 m over the meadow, and rises further east
+    .massif_z = -178.0f,     // [chosen] the snowy massif is the wall at the north end of the map
+    .massif_w = 118.0f,      // [chosen] it runs the whole width, its crest wandering +-20 m
+    .massif_h = 150.0f,      // [chosen] 150 m over the surrounding land: the snow line crosses most of it
+    .south_h = 58.0f,        // [chosen] a lower ridge closes the south, so the island is not a half disc
+    .snow_line = 78.0f,      // [chosen] above 78 m facets go to MAT_SNOW
+    .rock_slope = 0.80f,     // [chosen] n.y below it (37 degrees) is MAT_ROCK: cliffs, the coast, the river gorge
+    .spawn_x = 40.0f, .spawn_z = -10.0f, // [chosen] the lip of the river's west bank, where the meadow starts to fall
+    .spawn_yaw = 0.75f,      // [chosen] north-east: the river below, the desert wall across it, the massif upstream
+};
 #define DEFAULT_SCENE_PRESET 1   // [chosen] index of the movement course, scene 2
 
 // Follower enemy, toggled with Q.
@@ -201,6 +227,16 @@ static const SurfaceMaterial MAT_OAK = { { 0.30f, 0.16f, 0.07f }, 0.75f, 0.0f, 0
 static const SurfaceMaterial MAT_VARNISHED_WOOD = { { 0.16f, 0.08f, 0.035f }, 0.6f, 0.0f, 1.0f, GRAIN_WOOD, 0.0f };
 // [chosen] demo: brushed stainless steel (F0 ~0.56), streaked along the brush direction
 static const SurfaceMaterial MAT_BRUSHED_STEEL = { { 0.56f, 0.57f, 0.58f }, 0.35f, 1.0f, 0.0f, GRAIN_BRUSHED, 0.0f };
+// Scene 5's terrain, one material per biome: all rough dielectrics, so the facets read by their flat
+// colour and the sun's angle, and the grain only keeps a large facet from looking like a decal.
+// [chosen] grass: linear green under a matte, fully diffuse surface
+static const SurfaceMaterial MAT_GRASS = { { 0.16f, 0.32f, 0.10f }, 0.95f, 0.0f, 0.0f, GRAIN_SPECKLE, 0.0f };
+// [chosen] sand: warm and matte; the speckle is the only structure a beach has
+static const SurfaceMaterial MAT_SAND = { { 0.62f, 0.52f, 0.32f }, 0.9f, 0.0f, 0.0f, GRAIN_SPECKLE, 0.0f };
+// [chosen] rock: the roughest and darkest ground, so cliffs read as shadow even facing the sun
+static const SurfaceMaterial MAT_ROCK = { { 0.30f, 0.29f, 0.27f }, 0.85f, 0.0f, 0.0f, GRAIN_SPECKLE, 0.0f };
+// [chosen] snow: bright, slightly less rough than rock, so the massif catches a sheen at grazing angles
+static const SurfaceMaterial MAT_SNOW = { { 0.85f, 0.88f, 0.92f }, 0.6f, 0.0f, 0.0f, GRAIN_NONE, 0.0f };
 
 // The key light's radiance comes from DEFAULT_SKY; the sky fill only has to keep shadowed faces readable.
 static const Lighting DEFAULT_LIGHTING = {

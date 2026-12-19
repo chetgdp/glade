@@ -24,6 +24,7 @@ typedef struct Gen {
   Convex *solids;         // the scene's convex collision solids, grown as shapes are emitted
   int nsolids, cap_solids;
   int collide;            // 0 while a render-only shape must not be a world solid
+  Terrain *terrain;       // scene 5's heightfield, filled by map_ground and read by collision.c
 } Gen;
 
 static Gen gen;
@@ -411,9 +412,207 @@ static void vertical_ground(void) {
   hull_emit(&h);
 }
 
+// ---- Scene 5: the island map ----
+// One heightfield over the whole map and one water plane at sea level. Every biome is a range of
+// the same height function: the west's hills, the desert plateau, the river's valley, the lake, the
+// north massif and the coast are all contours of map_height(), so the shoreline and the snow line
+// meet the water and the air at exactly the level they are drawn at.
+
+// Value noise: a hash at every integer corner, smoothed bilinearly. Pure and independent of the
+// generator's stream, because collision.c samples the field this fills and both must agree.
+static uint32_t map_hash(int x, int z) {
+  uint32_t h = (uint32_t)x * 0x8DA6B343u ^ (uint32_t)z * 0xD8163841u;
+  h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12; h *= 0x297A2D39u; h ^= h >> 15;
+  return h;
+}
+
+static float map_rand(int x, int z) { return (float)(map_hash(x, z) & 0xFFFFFFu) * (1.0f / 16777215.0f); }
+
+static float map_noise(float x, float z) {
+  float fx = floorf(x), fz = floorf(z);
+  int i = (int)fx, j = (int)fz;
+  float u = x - fx, v = z - fz;
+  u = u * u * (3.0f - 2.0f * u);
+  v = v * v * (3.0f - 2.0f * v);
+  float a = map_rand(i, j), b = map_rand(i + 1, j), c = map_rand(i, j + 1), d = map_rand(i + 1, j + 1);
+  float lo = a + (b - a) * u, hi = c + (d - c) * u;
+  return lo + (hi - lo) * v;
+}
+
+// Fractal sum of the value noise, normalised to 0..1.
+static float map_fbm(float x, float z, int octaves) {
+  float sum = 0.0f, amp = 0.5f, norm = 0.0f;
+  for (int i = 0; i < octaves; i++) {
+    sum += amp * map_noise(x, z);
+    norm += amp;
+    x = x * 2.03f + 17.0f;
+    z = z * 2.03f + 31.0f;
+    amp *= 0.5f;
+  }
+  return sum / norm;
+}
+
+// 0 at a, 1 at b, smooth between: every blend in the map uses this one shape.
+static float map_ramp(float v, float a, float b) {
+  float t = (v - a) / (b - a);
+  t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+  return t * t * (3.0f - 2.0f * t);
+}
+
+// The height at (x, z), sea level 0: a low green west, a raised desert east, the river between
+// them, a lake in the western hills, a snowy massif in the north and a softer ridge in the south;
+// outside the coast the ground falls to the sea bed.
+static float map_height(const MapSpec *m, float x, float z) {
+  // West: low rolling hills, 7-22 m over the meadow.
+  float hills = 7.0f + 12.0f * map_fbm(x * 0.0075f + 11.0f, z * 0.0075f + 3.0f, 4)
+                     + 2.5f * map_fbm(x * 0.03f, z * 0.03f, 2);
+  // East: the desert plateau, rising as it runs east, with dune-scale noise on top.
+  float desert = m->plateau + 9.0f * map_ramp(x, 90.0f, 240.0f)
+                           + 4.5f * map_fbm(x * 0.02f + 5.0f, z * 0.02f + 9.0f, 3);
+  float h = hills + (desert - hills) * map_ramp(x, -30.0f, 90.0f);
+  // The river's centre line, meandering between the biomes; the valley itself is carved below,
+  // after the ridges, so it cuts through whatever stands on its line.
+  float xr = m->river_x + 14.0f * cr_sinf(z * 0.012f) + 7.0f * cr_sinf(z * 0.033f + 1.3f);
+  float half = 0.5f * m->river_w, dr = fabsf(x - xr);
+  // The lake in the western hills: a bowl with a wobbling rim, shallow enough to walk around.
+  float dxl = x + 138.0f, dzl = z - 34.0f;
+  float dl = sqrtf(dxl * dxl + dzl * dzl) / (48.0f + 12.0f * map_fbm(x * 0.02f, z * 0.02f, 2));
+  h += (-3.0f - h) * (1.0f - map_ramp(dl, 0.45f, 1.0f));
+  // The north massif: a broad ridge whose crest wanders with x, tall enough to cross the snow line.
+  float ridge = m->massif_z + 20.0f * cr_sinf(x * 0.014f);
+  float dm = 1.0f - fabsf(z - ridge) / m->massif_w;
+  if (dm > 0.0f) {
+    float k = dm * dm * (3.0f - 2.0f * dm);
+    h += m->massif_h * k * (0.45f + 0.55f * map_fbm(x * 0.012f + 3.0f, z * 0.012f, 3));
+  }
+  // The south ridge: lower, and broken into shoulders by its own noise.
+  float south = 1.0f - fabsf(z - (220.0f + 14.0f * cr_sinf(x * 0.02f))) / 92.0f;
+  if (south > 0.0f) {
+    float k = south * south * (3.0f - 2.0f * south);
+    // The ridge opens around the river's line, so the river has a mouth on the south coast.
+    h += m->south_h * k * (0.35f + 0.65f * map_fbm(x * 0.014f + 29.0f, z * 0.014f, 3)) * map_ramp(dr, half, half + 70.0f);
+  }
+  // The river: one valley from its head at the foot of the massif to the sea. Its west bank runs
+  // 24 m up to the meadow and its east bank 44 m up to the plateau, so the green side is a walkable
+  // ford and the desert side is the canyon wall.
+  float bank = x < xr ? 24.0f : 44.0f;
+  float valley = (1.0f - map_ramp(dr, half, half + bank)) * map_ramp(z, m->massif_z + 40.0f, m->massif_z + 90.0f);
+  h += (m->river_bed - h) * valley;
+  // The coast: the island is an ellipse in the map's own coordinates, its edge pushed in and out by
+  // the noise. Land eases down to a beach 1 m over the water across the 26 m inside the edge (only
+  // downward, so the river's mouth stays open), and everything past the edge falls to the sea bed.
+  float nx = x / m->half, nz = z / m->half;
+  float d = sqrtf(nx * nx + nz * nz) + 0.07f * (map_fbm(x * 0.02f, z * 0.02f, 3) - 0.5f);
+  if (h > 1.0f) h += (1.0f - h) * map_ramp(d, m->coast - 0.10f, m->coast);
+  h += (m->sea_bed - h) * map_ramp(d, m->coast, m->coast + m->coast_band);
+  // Islands in the open sea, so the horizon is not one empty plane.
+  static const struct { float x, z, r, h; } isles[] = {
+    { -222.0f, -138.0f, 34.0f, 16.0f },
+    { 214.0f, 150.0f, 28.0f, 11.0f },
+    { -196.0f, 206.0f, 22.0f, 8.0f },
+    { 188.0f, -214.0f, 20.0f, 7.0f },
+  };
+  for (int i = 0; i < (int)(sizeof isles / sizeof isles[0]); i++) {
+    float dx = x - isles[i].x, dz = z - isles[i].z;
+    float k = 1.0f - sqrtf(dx * dx + dz * dz) / isles[i].r;
+    if (k > 0.0f) h = fmaxf(h, m->sea_bed + (isles[i].h - m->sea_bed) * k * k);
+  }
+  // The spawn meadow: flat within 24 m at 7 m, blending into the hills out to 80 m, so the body
+  // starts on level ground with the whole map in view and no bowl of its own.
+  float sp = sqrtf(x * x + z * z);
+  h += (7.0f - h) * (1.0f - map_ramp(sp, 24.0f, 80.0f));
+  return h;
+}
+
+// Scene 5's four ground materials, picked per facet by height and slope.
+enum { MAP_GRASS, MAP_SAND, MAP_ROCK, MAP_SNOW };
+static const SurfaceMaterial *const MAP_MATS[] = { &MAT_GRASS, &MAT_SAND, &MAT_ROCK, &MAT_SNOW };
+
+// A facet's flat colour: snow above the snow line, rock on any facet too steep to be anything else,
+// sand along the water; the desert east of the river is sand, the green west is grass with a jungle
+// tint in its low south-west corner.
+static Color map_facet_color(const MapSpec *m, float x, float z, float h, float ny, int salt, int *mat) {
+  Color c;
+  if (h > m->snow_line) {
+    c = (Color){ 236, 240, 246, 255 };
+    *mat = MAP_SNOW;
+  } else if (ny < m->rock_slope) {
+    c = (Color){ 118, 112, 102, 255 };
+    *mat = MAP_ROCK;
+  } else if (h < 1.6f) {
+    c = (Color){ 214, 198, 156, 255 };
+    *mat = MAP_SAND;
+  } else if (x > m->river_x + 6.0f) {
+    float v = map_fbm(x * 0.05f, z * 0.05f, 2);
+    c = (Color){ (unsigned char)(210.0f + 22.0f * v), (unsigned char)(176.0f + 26.0f * v),
+                 (unsigned char)(116.0f + 22.0f * v), 255 };
+    *mat = MAP_SAND;
+  } else {
+    float v = map_fbm(x * 0.045f + 7.0f, z * 0.045f + 3.0f, 3);   // patches about 20 m across
+    float jungle = map_ramp(h, 2.0f, 12.0f) * map_ramp(-x, 10.0f, 80.0f) * map_ramp(z, -10.0f, 80.0f);
+    c = (Color){ (unsigned char)(112.0f + 34.0f * v - 34.0f * jungle),
+                 (unsigned char)(150.0f + 30.0f * v - 22.0f * jungle),
+                 (unsigned char)(82.0f + 24.0f * v - 18.0f * jungle), 255 };
+    *mat = MAP_GRASS;
+  }
+  int j = (int)(map_hash(salt, salt * 7 + 3) % 19u) - 9;   // +-9 a channel: neighbouring facets differ in tone
+  int cc[3] = { c.r + j, c.g + j, c.b + j };
+  for (int i = 0; i < 3; i++) cc[i] = cc[i] < 0 ? 0 : cc[i] > 255 ? 255 : cc[i];
+  return (Color){ (unsigned char)cc[0], (unsigned char)cc[1], (unsigned char)cc[2], 255 };
+}
+
+// Draw one facet with its own material, so the face map and the face-aware filter see a plane.
+static void map_facet(Vector3 a, Vector3 b, Vector3 c, Color col, int mat) {
+  material_faces(MAP_MATS[mat]);
+  tri(a, b, c, col);
+}
+
+// The map's ground: the heightfield, then the sea. Each cell is drawn as the two triangles collision.c
+// samples: (a, c, b) over u + v <= 1 and (d, b, c) over the rest, split along b-c.
+static void map_ground(void) {
+  const MapSpec *m = &DEFAULT_MAP;
+  Terrain *t = gen.terrain;
+  int n = (int)(2.0f * m->half / m->cell + 0.5f);
+  if (n < 1) return;
+  t->n = n;
+  t->x0 = t->z0 = -m->half;
+  t->cell = m->cell;
+  t->h = malloc(sizeof(float) * (size_t)(n + 1) * (size_t)(n + 1));
+  if (!t->h) { t->n = 0; return; }
+  for (int iz = 0; iz <= n; iz++)
+    for (int ix = 0; ix <= n; ix++)
+      t->h[iz * (n + 1) + ix] = map_height(m, t->x0 + (float)ix * m->cell, t->z0 + (float)iz * m->cell);
+  for (int iz = 0; iz < n && !gen.full; iz++) {
+    for (int ix = 0; ix < n; ix++) {
+      if (gen.n + 2 > gen.cap) { gen.full = 1; break; }
+      float x0 = t->x0 + (float)ix * m->cell, x1 = x0 + m->cell;
+      float z0 = t->z0 + (float)iz * m->cell, z1 = z0 + m->cell;
+      const float *row = t->h + iz * (n + 1) + ix;
+      float h00 = row[0], h10 = row[1], h01 = row[n + 1], h11 = row[n + 2];
+      Vector3 a = { x0, h00, z0 }, b = { x1, h10, z0 }, c = { x0, h01, z1 }, d = { x1, h11, z1 };
+      // Each facet's own plane normal, for the slope test.
+      float ny0 = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(c, a), Vector3Subtract(b, a))).y;
+      float ny1 = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(b, d), Vector3Subtract(c, d))).y;
+      int salt = iz * (n + 1) + ix, mat0, mat1;
+      Color c0 = map_facet_color(m, 0.5f * (x0 + x1), z0 + 0.33f * m->cell, (h00 + h10 + h01) / 3.0f, ny0, salt, &mat0);
+      Color c1 = map_facet_color(m, 0.5f * (x0 + x1), z1 - 0.33f * m->cell, (h11 + h10 + h01) / 3.0f, ny1, salt + 1, &mat1);
+      map_facet(a, c, b, c0, mat0);
+      map_facet(d, b, c, c1, mat1);
+    }
+  }
+  // The sea, the river and the lake are one plane at sea level, far past the map's edge so the
+  // horizon is water wherever the sky box starts.
+  material_faces(&MAT_WATER);
+  float e = 1024.0f, y = m->sea_level - 0.02f;   // 2 cm low, so a facet at exactly 0 cannot z-fight
+  quad((Vector3){ -e, y, -e }, (Vector3){ -e, y, e }, (Vector3){ e, y, -e }, (Vector3){ e, y, e },
+       material_color(&MAT_WATER));
+  material_faces(&MAT_MATTE);
+}
+
 // Ground grid: the only ground, emitted before every other face.
 static void ground(const SceneSpec *sp) {
   if (sp->layout == SCENE_VERTICAL) { vertical_ground(); return; }
+  if (sp->layout == SCENE_MAP) { map_ground(); return; }
   float pitch = sp->block_size + sp->street_width;
   float ex = 0.5f * (float)sp->blocks_x * pitch + 40.0f;
   float ez = 0.5f * (float)sp->blocks_z * pitch + 40.0f;
@@ -1570,6 +1769,9 @@ void generate_world(Scene *s) {
   if (!s->world.face_mat) s->world.face_mat = malloc(sizeof(FaceMaterial) * MAX_TRIANGLES);
   gen.tris = s->world.tris;
   gen.face_mat = s->world.face_mat;
+  gen.terrain = &s->world.terrain;
+  if (s->world.terrain.h) free(s->world.terrain.h);
+  s->world.terrain = (Terrain){ 0 };
   material_faces(&MAT_MATTE);
   gen.n = 0;
   gen.cap = sp->triangle_budget;
@@ -1600,7 +1802,8 @@ void generate_world(Scene *s) {
   if (sp->layout != SCENE_TOWN) {
     if (sp->layout == SCENE_MOVEMENT) movement_course();
     else if (sp->layout == SCENE_AGORA) agora();
-    else vertical();
+    else if (sp->layout == SCENE_VERTICAL) vertical();
+    // SCENE_MAP is the heightfield and its water plane alone: ground() has built all of it.
     s->world.tri_count = gen.n;
     s->world.face_count = gen.faces;
     s->world.solids = gen.solids;

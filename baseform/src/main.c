@@ -55,6 +55,17 @@ void load_scene_preset(Scene *s, int preset) {
   p->vel = (Vector3){ 0, 0, 0 };
   p->yaw = 0.0f;
   p->pitch = 0.10f;
+  // The map's spawn stands at the east edge of its meadow, on the lip of the river's west bank,
+  // looking north-east: the river below, the desert's wall across it, the snowy massif upstream.
+  if (s->spec.layout == SCENE_MAP) {
+    float th;
+    Vector3 tn;
+    p->feet.x = DEFAULT_MAP.spawn_x;
+    p->feet.z = DEFAULT_MAP.spawn_z;
+    if (terrain_height(s, p->feet.x, p->feet.z, &th, &tn)) p->feet.y = th;
+    p->yaw = DEFAULT_MAP.spawn_yaw;
+    p->pitch = 0.0f;
+  }
   p->prev_eye = eye_of(p);
   s->move.grounded = 1;
   s->knife = (Knife){ 0 };
@@ -300,6 +311,13 @@ static void frame(void) {
   }
   if (n == max_ticks) s->move.accum = 0.0f;
 
+  // ?pos=1 publishes the feet to the page, so a headless recorder can check where the body is
+  // on the terrain without a window.
+  static int pos_hook;
+  if (pos_hook == 0) pos_hook = EM_ASM_INT(return /[?&]pos=1/.test(location.search) ? 1 : -1;);
+  // The parentheses keep the array's commas inside EM_ASM's one code argument.
+  if (pos_hook > 0) EM_ASM((window["__pos"] = [$0, $1, $2]), s->player.feet.x, s->player.feet.y, s->player.feet.z);
+
   Vector3 eye = Vector3Lerp(s->player.prev_eye, eye_of(&s->player), s->move.accum / tick);
   Vector3 fwd = look_dir(s->player.yaw, s->player.pitch);
   Camera3D cam = {
@@ -501,6 +519,9 @@ int main(void) {
   sky_frame(&g, 0.0f, 0);   // the Sky block holds the start hour before the first program links
 
   init_shaders(&g);
+  // ?scene=N opens a preset straight away, so an unattended recorder needs no key presses.
+  int url_scene = EM_ASM_INT({ var m = /[?&]scene=([1-9])/.exec(location.search); return m ? parseInt(m[1]) : 0; });
+  if (url_scene >= 1 && url_scene <= SCENE_PRESETS) g.trace.preset = url_scene - 1;
   load_scene_preset(&g, g.trace.preset);
   perf_init(&g.perf);
 

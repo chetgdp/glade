@@ -79,7 +79,7 @@ void draw_hud(const Scene *s) {
   // the key light's source (the moon takes over where the splash hands it the key).
   int hh = (int)s->sky.hour, mm = (int)((s->sky.hour - (float)hh) * 60.0f);
   int sun_key = s->sky.block.key_dir[0] == s->sky.block.sun_dir[0] && s->sky.block.key_dir[1] == s->sky.block.sun_dir[1];
-  DrawText(TextFormat("[1-4] scene %d  [U] tick %d Hz  [T] shadows: %s%s  [J] %02d:%02d %s%s  [,.] scrub  [I] sun x%.2f",
+  DrawText(TextFormat("[1-5] scene %d  [U] tick %d Hz  [T] shadows: %s%s  [J] %02d:%02d %s%s  [,.] scrub  [I] sun x%.2f",
                       s->trace.preset + 1, (int)(1.0f / s->params.tick_dt + 0.5f), mode_name[s->trace.mode],
                       s->world.tri_count > BRUTE_FORCE_MAX_TRIS ? "  (brute force <= 1024 tris)" : "",
                       hh, mm, s->sky.paused ? "paused " : "", sun_key ? "sun" : "moon",

@@ -41,6 +41,7 @@ int ground_probe(Scene *s, Vector3 *gn);
 float wall_probe(const Scene *s, float reach, Vector3 *n);
 float segment_hit(const Scene *s, Vector3 a, Vector3 b);   // first entry into a solid along a->b, above 1 for none
 int body_free(const Scene *s, Vector3 feet, float eye_h);
+int terrain_height(const Scene *s, float x, float z, float *h, Vector3 *n);  // scene 5's heightfield; 0 = none
 
 // generate.c: fills s->world.tris (allocated on first call, reused after) and s->buildings from s->spec.
 void generate_world(Scene *s);
