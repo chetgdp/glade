@@ -135,10 +135,17 @@ JUMP_SRC, JUMP_LIFT, JUMP_LAND, JUMP_END = f"{clips}/jump/jump_02.npz", 42, 58, 
 #          the rear leg coming forward). The game picks the frame by the dash's progress.
 # Source take: anim/raw/gdash_s1/gdash_s1_00.npz (Kimodo, seed 1, sample 0 of 2, 3 s; prompt not
 # kept with the file).
+#   ADASH  a leap with both arms reaching ahead, not a loop, in place, shown over the game's air
+#          dash: clips/anim/adash.npz (`clip_tool.py cut ... 40 54 --face --pitch 25 --low 0 --pin`:
+#          one long step of the take, tipped forward 25 degrees about the hips, its lowest foot
+#          joint at the capsule's bottom). The game picks the frame by the dash's progress.
+# Source take: anim/raw/adash_s2/adash_s2_01.npz (Kimodo, seed 2, sample 1 of 2, 3 s; prompt not
+# kept with the file).
 CLIPS = [("DANCE", f"{clips}/dance1.npz", 0, None), ("STAND", JUMP_SRC, 0, 0), ("JUMP", JUMP_SRC, JUMP_LIFT, JUMP_END),
          ("WALK", f"{clips}/anim/walk.npz", 0, None), ("UPHILL", f"{clips}/anim/uphill.npz", 0, None),
          ("CROUCH", f"{clips}/anim/crouch.npz", 0, None), ("CROUCH_IDLE", f"{clips}/anim/crouch_idle.npz", 0, 0),
-         ("SLIDE", f"{clips}/anim/slide.npz", 0, None), ("GDASH", f"{clips}/anim/gdash.npz", 0, None)]
+         ("SLIDE", f"{clips}/anim/slide.npz", 0, None), ("GDASH", f"{clips}/anim/gdash.npz", 0, None),
+         ("ADASH", f"{clips}/anim/adash.npz", 0, None)]
 
 def load(path, a, b):
     d = np.load(path)

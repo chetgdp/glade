@@ -375,3 +375,87 @@ Pose for the game's ground dash (`dash.active && dash.ground` in `update.c`: Shi
 - First person view not checked: the arms swing wide at shoulder height and may enter the view.
 - The source take's prompt is not stored with the file.
 - No automated test: the rig links only into the web build.
+
+## Air dash
+Pose for the game's air dash (`dash.active && !dash.ground` in `update.c`: Shift off the ground,
+once per airtime, +17 m/s along the dash direction for 0.47 s, height held at the start). On top
+of the ground dash setup (941dc34). Not committed.
+
+### What
+- Clip `ADASH` (15 frames, not a loop) added to `CLIPS` in `bake_soma77.py`; header adds
+  `SOMA77_CLIP_ADASH`. Clips now: DANCE 150, STAND 1, JUMP 29, WALK 21, UPHILL 24, CROUCH 36,
+  CROUCH_IDLE 1, SLIDE 20, GDASH 21, ADASH 15 (318 frames).
+- Source: an existing Kimodo take, `~/sequences/soma/kimodo/anim/raw/adash_s2/adash_s2_01.npz`
+  (seed 2, sample 1, 3 s). Nothing new was generated. The take stands with both arms held out
+  ahead at shoulder height and makes one long step (0.58 m of travel in the cut), on the ground.
+- Cut: `anim/clip_tool.py cut ... 40 54 --face --pitch 25 --low 0 --pin` -> `anim/adash.npz`:
+  from the lifted right knee (40) to the widest split of the legs (54). 15 frames are 0.47 s at
+  30 fps, the air dash's time. The largest joint step between frames is 10.3 cm.
+- Edited by hand, through two additions to `clip_tool.py cut`: `--pitch 25` tips the whole body
+  forward by 25 degrees about the hips (the take is upright, which reads as a step, not a leap;
+  tipped, the rear leg trails up behind and the arms reach ahead and down). `--low 0` (the loop's
+  option, now for a cut as well) shifts the whole cut by one amount so that its lowest joint, the
+  front foot in the last frames, is at the capsule's bottom; hips at 1.04-1.08 m, head joint at
+  1.55-1.62 m. The body's parts keep the take's own motion.
+- Of the 4 `adash_s*` takes: `s1_00` is a small step with the arms spread sideways; `s1_01` hops
+  (7 frames off the ground) and then drops into a squat with the hips at 0.37 m; `s2_00` goes
+  down onto the ground and lies there. `s2_01` is the only one with a reach along the travel.
+- The file a killed run had left at `anim/adash.npz` (the same 15 frames of the same take, without
+  the tilt, feet on the ground) is kept at `/tmp/s77/ad/adash_prev_killed_run.npz`.
+- State machine (`live_pose` in `player_rig.c`): new state adash, off the ground while the game's
+  air dash runs; it comes before the air state and needs no grace time. The frame is picked by
+  the dash's progress (`dash.t / air_dash_time`), as in the ground dash. The body turns toward the
+  motion (14 1/s) as in walk; dashing backward it keeps facing the view. The dash's end, or a jump
+  that cuts it, goes to the air state (which holds that facing; the dash starts with `vel.y` 0, so
+  the flight frame is near the apex); a landing goes to the landing or walk state as from air.
+  0.1 s cross-fade in and out.
+- `RigMove` gains `adash` (0 = no air dash, else progress up to 1), filled in `main.c`.
+- `record_gameplay.py`, movement code: unchanged.
+
+### Measured
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0; warnings are the 6 `FENV_ACCESS`
+  ones and emcc's binaryen version notice, as before. `baseform.html` 655,561 -> 660,024 bytes
+  (+0.7 %); `scene.wasm.js` 653,003 -> 657,466. New data: 15 frames * 192 bytes = 2,880.
+- Per frame: one compare more in the air; the pose cost in the dash is a jump frame's.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync`,
+  941dc34 build and this one served side by side, three windows per page, two rounds (baseline
+  170-182): standing (2.5 s windows) 170-174, before 172-174; Space, Shift 0.3 s later, measured
+  over the 0.45 s after the key (three air dashes per page) 164-187, before 167-182; the same with
+  `cam3=3` 168-172, before 166-177. Windows under 170 are there in both builds.
+- Bake check: FK against `posed_joints` 0.09 mm.
+
+### Proof
+- `recordings/anim_adash.mp4` (default scene, `?hud=0&cam3=3`, 20.5 s): jump from the stand and
+  air dash, then the same out of a run forward, backward, to the right and to the left, then run,
+  jump, air dash and Space 0.2 s into it (the jump cuts the dash). `recordings/anim_adash.png`:
+  in the first air dash, 0.25 s in.
+  Script: `"600 +Space 80 -Space 300 +Shift 80 -Shift 170 shot:recordings/anim_adash.png 1800 +w 400 +Space 80 -Space 300 +Shift 80 -Shift 900 -w 1500 +s 400 +Space 80 -Space 300 +Shift 80 -Shift 900 -s 1500 +d 400 +Space 80 -Space 300 +Shift 80 -Shift 900 -d 1500 +a 400 +Space 80 -Space 300 +Shift 80 -Shift 900 -a 1500 +w 300 +Space 80 -Space 250 +Shift 80 -Shift 200 +Space 80 -Space 1300 -w 1000"`.
+  Checked on the still and on a contact sheet of the video at 6 frames per second: the leap shows
+  in the first two dashes. The later ones run toward the yellow walls of the scene and are too
+  small or too close to a wall on the sheet to judge; whether each of them was an air dash was not
+  confirmed.
+- The recordings of the same name from the killed run are replaced; copies in `/tmp/s77/ad/old/`.
+
+### Gaps
+- The source is a step on the ground, tipped by hand. It is a leap with one foot under the body,
+  not a dive: the front leg still reaches down as if to land. No take on disk has a flying pose.
+- One clip for every direction. A sideways air dash turns the body into the motion (most of the
+  turn takes 0.15 s of the 0.47); a backward one shows the forward leap while the body travels
+  backward facing the view.
+- The clip is not matched to the flight frame before or after it: both ends rely on the 0.1 s
+  fade, so of the 0.47 s about 0.2 s are in a fade. After the dash the legs go from the wide
+  split to the jump clip's apex frame.
+- The facing reached in the dash stays for the rest of the airtime (the air state holds it), also
+  when the view turns.
+- An air dash that reaches the ground ends there (the game clears it); the way out is the walk
+  or landing state from whatever frame the leap is at. Not recorded.
+- Down dash (Ctrl twice in the air), air jump and wall jump still show the flight frames; the
+  down dash cuts the air dash and fades to them.
+- A dash into a wall keeps the pose for the dash's time with the arms inside the wall. Not checked.
+- The arms reach ahead at head height for the whole dash. First person view not checked: they
+  are likely to be in the view.
+- The 0.45 s fps windows are short and noisy (164-187).
+- The source take's prompt is not stored with the file.
+- `clip_tool.py` is outside the repo (`~/sequences/soma/kimodo/anim/`); its copy from before this
+  change is at `/tmp/s77/ad/clip_tool.before.py`.
+- No automated test: the rig links only into the web build.
