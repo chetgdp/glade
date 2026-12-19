@@ -25,7 +25,7 @@ static int g_hud = 1;
 // The player's body (player_rig.c). F cycles the pose, E the debug camera; ?rig=N and ?cam3=N set
 // them for an unattended recorder.
 static int g_rig = RIG_LIVE; // F cycles RIG_LIVE, RIG_CLIP, RIG_TPOSE, RIG_HIDDEN
-static int g_cam3;           // 0 first person, 1 behind the body, 2 in front of it looking back
+static int g_cam3;           // 0 first person, 1 behind the body, 2 in front of it looking back, 3 from its right side
 static int g_rig_trace = 1;  // ?bodytrace=0: shadow rays see the capsule, not the body's triangles (an A/B switch)
 static Vector3 g_rig_feet;   // the body's feet this frame, interpolated like the camera
 
@@ -296,11 +296,11 @@ static void frame(void) {
     int rig = EM_ASM_INT({ var m = /[?&]rig=([0-3])/.exec(location.search); return m ? parseInt(m[1]) : -1; });
     if (rig >= 0) g_rig = rig;
     if (EM_ASM_INT(return /[?&]bodytrace=0/.test(location.search) ? 1 : 0;)) g_rig_trace = 0;
-    g_cam3 = EM_ASM_INT({ var m = /[?&]cam3=([12])/.exec(location.search); return m ? parseInt(m[1]) : 0; });
+    g_cam3 = EM_ASM_INT({ var m = /[?&]cam3=([123])/.exec(location.search); return m ? parseInt(m[1]) : 0; });
   }
   if (IsKeyPressed(KEY_Q)) enemies_spawn(s);
   if (IsKeyPressed(KEY_F)) g_rig = (g_rig + 1) % 4;
-  if (IsKeyPressed(KEY_E)) { g_cam3 = (g_cam3 + 1) % 3; reset = 1; }
+  if (IsKeyPressed(KEY_E)) { g_cam3 = (g_cam3 + 1) % 4; reset = 1; }
   if (reset) { svgf_reset(s); taa_reset(s); ris_reset(s); }
 
   // Click captures the pointer (browsers require a gesture). After that, movement
@@ -373,9 +373,10 @@ static void frame(void) {
   g_rig_feet = Vector3Add(s->player.feet, Vector3Subtract(fp_eye, eye_of(&s->player)));
   // Debug view of the body from 3.2 m, level with its chest. [chosen]
   if (g_cam3 && top_view <= 0) {
-    float side = g_cam3 == 1 ? -3.2f : 3.2f;
+    float sy = sinf(s->player.yaw), cy = cosf(s->player.yaw);
+    float along = g_cam3 == 1 ? -3.2f : g_cam3 == 2 ? 3.2f : 0.0f, across = g_cam3 == 3 ? 3.2f : 0.0f;
     cam.target = (Vector3){ g_rig_feet.x, g_rig_feet.y + 1.0f, g_rig_feet.z };
-    eye = (Vector3){ cam.target.x + side * sinf(s->player.yaw), cam.target.y + 0.3f, cam.target.z - side * cosf(s->player.yaw) };
+    eye = (Vector3){ cam.target.x + along * sy + across * cy, cam.target.y + 0.3f, cam.target.z - along * cy + across * sy };
     cam.position = eye;
   }
 
@@ -390,7 +391,9 @@ static void frame(void) {
   float pill_col[3] = { 0.72f, 0.78f, 0.86f };
   bones_update(s);
   if (g_rig) {
-    RigMove mv = { s->move.grounded, s->player.vel.y, s->params.jump_speed };
+    float sy = sinf(s->player.yaw), cy = cosf(s->player.yaw);
+    RigMove mv = { s->move.grounded, s->player.vel.y, s->params.jump_speed,
+                   s->player.vel.x * sy - s->player.vel.z * cy, s->player.vel.x * cy + s->player.vel.z * sy };
     player_rig_pose(&s->bvh, g_rig_trace, g_rig_feet, s->player.yaw, g_rig, (float)GetTime(), &mv);
   }
   else player_rig_untrace(&s->bvh);

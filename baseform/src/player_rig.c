@@ -28,9 +28,12 @@ _Static_assert(4 * RIG_NT <= BODY_NODE_ROWS * DATA_TEX_W, "body nodes must fit t
 // Local rotations (x, y, z, w) of the 77 joints and the root's position in the model.
 typedef struct { float q[SOMA77_NJ][4]; float root[3]; } Pose;
 
-enum { ST_GROUND, ST_AIR, ST_LAND };
+enum { ST_GROUND, ST_WALK, ST_AIR, ST_LAND };
 #define BLEND_TIME 0.1f   // [chosen] s: a change of state cross-fades from the pose shown at that moment
 #define AIR_GRACE 0.08f   // [chosen] s off the ground without a jump before the flight pose, so a step or a seam does not start it
+#define WALK_START 0.5f   // [chosen] m/s: ground speed that starts the walk cycle
+#define WALK_STOP 0.3f    // [chosen] m/s: and the lower speed that ends it, so it does not flicker around one value
+#define FACE_RATE 14.0f   // [chosen] 1/s: how fast the body turns toward the direction it moves in
 
 static struct {
   Pose cur, from;                // the pose shown, and the one the current cross-fade started from
@@ -39,6 +42,9 @@ static struct {
   float state_t, blend;          // s in the state; s since the cross-fade started
   float air_t;                   // s off the ground
   float last_t, last_vy;
+  float phase;                   // 0..1 through the walk cycle
+  float face;                    // rad the body is turned from the view's yaw, toward its motion
+  int back;                      // moving backward: the cycle runs in reverse and the body faces away from the motion
   Mesh mesh;
   Material mat;
   int bone_loc, light_loc;
@@ -89,12 +95,9 @@ static void mix_q(const float a[4], const float b[4], float k, float o[4]) {
   o[0] = x * n; o[1] = y * n; o[2] = z * n; o[3] = w * n;
 }
 
-// Frame `frame` of a clip, clamped to the clip; a fraction mixes the two frames around it.
-static void clip_pose(int clip, float frame, Pose *o) {
-  int n = soma77_clip_frames[clip], first = soma77_clip_first[clip];
-  frame = fminf(fmaxf(frame, 0.0f), (float)(n - 1));
-  int f0 = (int)frame, f1 = f0 + 1 < n ? f0 + 1 : f0;
-  float k = frame - (float)f0;
+// A clip's stored frames f0 and f1 mixed by k.
+static void frames_pose(int clip, int f0, int f1, float k, Pose *o) {
+  int first = soma77_clip_first[clip];
   const short *a = soma77_anim_q + (first + f0) * SOMA77_NA * 3, *b = soma77_anim_q + (first + f1) * SOMA77_NA * 3;
   for (int j = 0; j < SOMA77_NJ; j++) unpack(soma77_still_q + j * 3, o->q[j]);
   for (int i = 0; i < SOMA77_NA; i++) {
@@ -107,19 +110,43 @@ static void clip_pose(int clip, float frame, Pose *o) {
   for (int r = 0; r < 3; r++) o->root[r] = ra[r] + (rb[r] - ra[r]) * k;
 }
 
+// Frame `frame` of a clip, clamped to the clip; a fraction mixes the two frames around it.
+static void clip_pose(int clip, float frame, Pose *o) {
+  int n = soma77_clip_frames[clip];
+  frame = fminf(fmaxf(frame, 0.0f), (float)(n - 1));
+  int f0 = (int)frame;
+  frames_pose(clip, f0, f0 + 1 < n ? f0 + 1 : f0, frame - (float)f0, o);
+}
+
+// A looping clip at phase 0..1 of its cycle: the last frame mixes into the first.
+static void loop_pose(int clip, float phase, Pose *o) {
+  int n = soma77_clip_frames[clip];
+  float frame = (phase - floorf(phase)) * (float)n;
+  int f0 = (int)frame % n;
+  frames_pose(clip, f0, (f0 + 1) % n, frame - floorf(frame), o);
+}
+
 // The pose for the movement state:
-//   ground  the standing frame.
+//   ground  the standing frame, facing the view.
+//   walk    the walk cycle while the ground speed is above WALK_START, advanced by the distance
+//           covered over the clip's stride, so the feet hold the ground at any speed. The body
+//           turns toward its motion; moving backward it keeps facing the view (within 90 degrees)
+//           and the cycle runs in reverse.
 //   air     a flight frame of the jump clip picked by vertical speed: lift-off at +jump_speed, the
 //           apex at 0, touchdown at -jump_speed and below. A fall off a ledge enters at the apex.
-//   land    the jump clip from touchdown on, in time, then ground.
+//   land    the jump clip from touchdown on, in time, then ground. A landing with ground speed
+//           goes to walk instead: the recovery frames stand still and would slide.
 // An upward kick in the air (air jump, wall jump, pad) fades to the lift-off frame again.
 static void live_pose(const RigMove *mv, float dt) {
   int kicked = !mv->grounded && mv->vy - rig.last_vy > 0.25f * mv->jump_speed;
   rig.last_vy = mv->vy;
+  float hs = sqrtf(mv->vf * mv->vf + mv->vr * mv->vr);
   int next = rig.state;
   if (mv->grounded) {
     rig.air_t = 0.0f;
-    if (rig.state == ST_AIR) next = ST_LAND;
+    if (hs > (rig.state == ST_WALK ? WALK_STOP : WALK_START)) next = ST_WALK;
+    else if (rig.state == ST_AIR) next = ST_LAND;
+    else if (rig.state == ST_WALK) next = ST_GROUND;
     else if (rig.state == ST_LAND && SOMA77_JUMP_LAND + rig.state_t * SOMA77_FPS >= soma77_clip_frames[SOMA77_CLIP_JUMP] - 1) next = ST_GROUND;
   } else {
     rig.air_t += dt;
@@ -133,8 +160,22 @@ static void live_pose(const RigMove *mv, float dt) {
     rig.state_t += dt;
     rig.blend += dt;
   }
+  // The facing: toward the motion while walking, back to the view when standing, held in the air.
+  if (rig.state == ST_WALK || rig.state == ST_GROUND) {
+    float face = 0.0f;
+    if (rig.state == ST_WALK) {
+      if (mv->vf < -0.3f * hs) rig.back = 1; else if (mv->vf > 0.3f * hs) rig.back = 0;
+      face = rig.back ? atan2f(-mv->vr, -mv->vf) : atan2f(mv->vr, mv->vf);
+      rig.phase += (rig.back ? -hs : hs) / SOMA77_WALK_STRIDE * dt;
+      rig.phase -= floorf(rig.phase);
+    }
+    float turn = face - rig.face;
+    turn -= 2.0f * PI * floorf(turn / (2.0f * PI) + 0.5f);   // the short way round
+    rig.face += turn * fminf(FACE_RATE * dt, 1.0f);
+  }
   Pose target, *o = rig.blend < BLEND_TIME ? &target : &rig.cur;
   if (rig.state == ST_GROUND) clip_pose(SOMA77_CLIP_STAND, 0.0f, o);
+  else if (rig.state == ST_WALK) loop_pose(SOMA77_CLIP_WALK, rig.phase, o);
   else if (rig.state == ST_AIR) {
     float u = fminf(fmaxf((mv->jump_speed - mv->vy) / (2.0f * mv->jump_speed), 0.0f), 1.0f);
     clip_pose(SOMA77_CLIP_JUMP, u * SOMA77_JUMP_LAND, o);
@@ -268,8 +309,10 @@ void player_rig_pose(const Bvh *world, int trace, Vector3 feet, float yaw, int m
     for (int j = 0; j < SOMA77_NJ; j++) { rig.cur.q[j][0] = rig.cur.q[j][1] = rig.cur.q[j][2] = 0.0f; rig.cur.q[j][3] = 1.0f; }
     memcpy(rig.cur.root, soma77_offset, sizeof rig.cur.root);
   }
+  if (mode != RIG_LIVE) rig.face = 0.0f;
   rig.mode = mode;
   // World = feet + yaw * model: the model's +Z (its front) onto the facing direction.
+  yaw += rig.face;
   float fx = sinf(yaw), fz = -cosf(yaw);
   const float w[12] = { fz, 0, fx, feet.x, 0, 1, 0, feet.y, -fx, 0, fz, feet.z };
   float g[SOMA77_NJ][12];
