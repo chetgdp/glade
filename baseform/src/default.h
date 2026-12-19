@@ -42,9 +42,9 @@ static const SceneSpec DEFAULT_SCENE_PRESETS[SCENE_PRESETS] = {
     // Vertical court: block_size is the 64 m footprint; ground() adds 8 m of apron past the perimeter wall. Every
     // colour is fixed in DEFAULT_VERTICAL, so the seed and the cell size are unused.
     { .triangle_budget = 4000,   .seed = 1, .blocks_x = 1, .blocks_z = 1, .block_size = 64.0f, .street_width = 0.0f, .ground_cell = 1.0f, .layout = SCENE_VERTICAL },  // [chosen]
-    // Island map: one 512 x 512 m heightfield (DEFAULT_MAP) and one sea plane; the budget holds the 4 m terrain grid plus
-    // the water quad. block_size is the map's width, so the light grid and the ground extents cover it.
-    { .triangle_budget = 34000,  .seed = 5, .blocks_x = 1, .blocks_z = 1, .block_size = 512.0f, .street_width = 0.0f, .ground_cell = 4.0f, .layout = SCENE_MAP },  // [chosen]
+    // Island map: one 512 x 512 m heightfield (DEFAULT_MAP), one sea plane, the waterfall's quads and about 1300 trees of
+    // 11 triangles each. block_size is the map's width, so the light grid and the ground extents cover it.
+    { .triangle_budget = 52000,  .seed = 5, .blocks_x = 1, .blocks_z = 1, .block_size = 512.0f, .street_width = 0.0f, .ground_cell = 4.0f, .layout = SCENE_MAP },  // [chosen]
 };
 
 // Scene 3 (the agora). [doc] values come from the measured monuments in the synthesis notes; [derived] from those
@@ -160,20 +160,42 @@ static const MapSpec DEFAULT_MAP = {
     .cell = 4.0f,            // [chosen] 128 x 128 cells: a facet reads as a low-poly plane, not a mesh
     .sea_level = 0.0f,       // [chosen] the floor plane of every other scene too, so the water sits where the old ground did
     .sea_bed = -9.0f,        // [chosen] deep enough that the water plane hides the bed from any shore
-    .coast = 0.78f,          // [chosen] land inside 200 m of the centre; the corners of the map are open sea
+    .coast = 0.80f,          // [chosen] land inside 205 m of the centre; the corners of the map are open sea
     .coast_band = 0.14f,     // [chosen] 36 m of shore: a beach, then a steep drop to the bed
-    .river_x = 64.0f,        // [chosen] east of the spawn: the green west and the desert east, a river between
-    .river_w = 20.0f,        // [chosen] a 20 m channel; the west bank rises over 24 m and the desert bank over 44 m
+    .river_x = 16.0f,        // [chosen] just east of the centre: the green half west of it, the desert half east
+    .river_w = 20.0f,        // [chosen] a 20 m channel; each bank rises over 34 m
     .river_bed = -1.5f,      // [chosen] shallow: the river reads as a river, not a canyon, and its water plane is thin
-    .plateau = 26.0f,        // [chosen] the desert floor sits 16 m over the meadow, and rises further east
-    .massif_z = -178.0f,     // [chosen] the snowy massif is the wall at the north end of the map
-    .massif_w = 118.0f,      // [chosen] it runs the whole width, its crest wandering +-20 m
-    .massif_h = 150.0f,      // [chosen] 150 m over the surrounding land: the snow line crosses most of it
-    .south_h = 58.0f,        // [chosen] a lower ridge closes the south, so the island is not a half disc
-    .snow_line = 78.0f,      // [chosen] above 78 m facets go to MAT_SNOW
-    .rock_slope = 0.80f,     // [chosen] n.y below it (37 degrees) is MAT_ROCK: cliffs, the coast, the river gorge
-    .spawn_x = 40.0f, .spawn_z = -10.0f, // [chosen] the lip of the river's west bank, where the meadow starts to fall
-    .spawn_yaw = 0.75f,      // [chosen] north-east: the river below, the desert wall across it, the massif upstream
+    .desert_h = 20.0f,       // [chosen] the desert floor stands over the green side, so the canyon has 17 m to cut
+    .massif_z = -138.0f,     // [chosen] the massif's crest: far enough from the north coast to keep its north face
+    .massif_w = 50.0f,       // [chosen] 100 m from foot to foot
+    .massif_h = 125.0f,      // [chosen] peaks at 70-120 m
+    .snow_line = 66.0f,      // [chosen] the upper third of the massif
+    .rock_slope = 0.80f,     // [chosen] n.y below it (37 degrees) is bare rock: cliffs, mesa walls, the canyon
+    .lake_x = -120.0f, .lake_z = -6.0f, // [chosen] in the western hills, under the forest shelf's cliff
+    .lake_r = 64.0f,         // [chosen] about 36 m of water radius, and a shore gentle enough to walk
+    .lake_bed = -3.0f,       // [chosen]
+    .cliff_z = -52.0f,       // [chosen] a grid line, so the cliff is exactly one 4 m cell deep in plan
+    .cliff_h = 30.0f,        // [chosen] a 30 m fall
+    .fall_x = -120.0f,       // [chosen] over the lake's north shore
+    .stream_z = -112.0f,     // [chosen] the stream runs 60 m over the shelf before the lip
+    .fall_w = 12.0f,         // [chosen] three cells: the channel floor is two cells, its banks one each side
+    .volcano_x = 92.0f, .volcano_z = -100.0f, // [chosen] north-east, clear of the coast's beach band
+    .volcano_r = 66.0f,      // [chosen] the lower half of the cone is walkable
+    .volcano_h = 72.0f,      // [chosen] the rim stands about 52 m over the desert
+    .crater_r = 13.0f,       // [chosen] three cells: enough facets for a lava floor
+    .canyon_z = 56.0f,       // [chosen] between the mesas and the dunes; it joins the river from the east
+    .canyon_w = 16.0f,       // [chosen] four cells of floor
+    .canyon_floor = 2.5f,    // [chosen] dry, just over the river
+    .dune_z = 105.0f,        // [chosen] the south-east quarter
+    .dune_h = 6.5f,          // [chosen] with dune_len gives 30 degree faces: walkable
+    .dune_len = 44.0f,       // [chosen] crests 22 m apart, about five facets a dune
+    .forest_z = -30.0f,      // [chosen] the forest fills the north-west, up to the massif
+    .jungle_z = 62.0f,       // [chosen] the jungle fills the south-west
+    .tree_step = 4.5f,       // [chosen] canopies of 2-5 m radius overlap at this spacing
+    .forest_fill = 0.8f,     // [chosen]
+    .jungle_fill = 0.95f,    // [chosen] denser than the forest
+    .spawn_x = -30.0f, .spawn_z = 10.0f, // [chosen] a flat meadow in the hills, west of the river
+    .spawn_yaw = 0.6f,       // [chosen] north-east: the river, the mesas, the volcano and the massif's east end
 };
 #define DEFAULT_SCENE_PRESET 1   // [chosen] index of the movement course, scene 2
 
@@ -237,6 +259,18 @@ static const SurfaceMaterial MAT_SAND = { { 0.62f, 0.52f, 0.32f }, 0.9f, 0.0f, 0
 static const SurfaceMaterial MAT_ROCK = { { 0.30f, 0.29f, 0.27f }, 0.85f, 0.0f, 0.0f, GRAIN_SPECKLE, 0.0f };
 // [chosen] snow: bright, slightly less rough than rock, so the massif catches a sheen at grazing angles
 static const SurfaceMaterial MAT_SNOW = { { 0.85f, 0.88f, 0.92f }, 0.6f, 0.0f, 0.0f, GRAIN_NONE, 0.0f };
+// [chosen] jungle floor and canopy: deep green with a thin wet coat
+static const SurfaceMaterial MAT_JUNGLE = { { 0.05f, 0.22f, 0.07f }, 0.6f, 0.0f, 0.25f, GRAIN_SPECKLE, 0.0f };
+// [chosen] conifer needles: dark and matte
+static const SurfaceMaterial MAT_PINE = { { 0.03f, 0.10f, 0.05f }, 0.85f, 0.0f, 0.0f, GRAIN_SPECKLE, 0.0f };
+// [chosen] red sandstone: mesa walls and the canyon
+static const SurfaceMaterial MAT_SANDSTONE = { { 0.50f, 0.22f, 0.12f }, 0.9f, 0.0f, 0.0f, GRAIN_SPECKLE, 0.0f };
+// [chosen] volcanic ash and basalt: the darkest ground
+static const SurfaceMaterial MAT_ASH = { { 0.08f, 0.07f, 0.07f }, 0.95f, 0.0f, 0.0f, GRAIN_SPECKLE, 0.0f };
+// [chosen] lava: fully emissive, so it glows at any hour
+static const SurfaceMaterial MAT_LAVA = { { 1.0f, 0.25f, 0.03f }, 0.5f, 0.0f, 0.0f, GRAIN_NONE, 1.0f };
+// [chosen] the waterfall's sheet and the foam under it: pale and smooth
+static const SurfaceMaterial MAT_FOAM = { { 0.72f, 0.84f, 0.90f }, 0.25f, 0.0f, 0.0f, GRAIN_NONE, 0.0f };
 
 // The key light's radiance comes from DEFAULT_SKY; the sky fill only has to keep shadowed faces readable.
 static const Lighting DEFAULT_LIGHTING = {

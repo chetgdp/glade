@@ -503,11 +503,13 @@ typedef struct VerticalSpec {
     float lamp_el_full;     // sun elevation where they are fully on; the fade is a smoothstep between the two
 } VerticalSpec;
 
-// Scene 5, the island map: 512 x 512 m of heightfield, green hills in the west, a raised desert
-// plateau in the east, a river between them, a snowy massif to the north and sea all round. The
-// plan axes are the other scenes': +x east, -z north, sea level y = 0. The heightfield is the
-// ground and the collision floor at once: the generator writes it and collision.c samples the same
-// two planes per cell. The water is one plane at sea level.
+// Scene 5, the island map: 512 x 512 m of heightfield holding thirteen biomes. West of the river:
+// rolling hills, a lake, a forest on a raised shelf whose cliff carries a waterfall into the lake,
+// and a jungle in the south. East of it: a desert with mesas, a canyon and a dune field. North: a
+// snowy massif and a volcano. The river runs from the massif to the south coast; sea and four
+// islands surround the land. The plan axes are the other scenes': +x east, -z north, sea level
+// y = 0. The heightfield is the ground and the collision floor at once: the generator writes it and
+// collision.c samples the same two planes per cell. The sea, river and lake are one plane at sea level.
 typedef struct MapSpec {
     float half;             // m, the map runs -half..half in x and z
     float cell;             // m, heightfield facet; 4 m is 128 x 128 cells, 32768 triangles
@@ -516,18 +518,47 @@ typedef struct MapSpec {
     float coast;            // fraction of the half-extent: land inside, deep water outside
     float coast_band;       // fraction of the half-extent that the shore falls over
     float river_x;          // m, the river's centre line at z = 0 (it meanders either side)
-    float river_w;          // m, the whole carved valley; the channel is about a third of it
+    float river_w;          // m, the channel's width
     float river_bed;        // m, the channel's floor
-    float plateau;          // m, the desert's raised floor
-    float massif_z;         // m, the snowy massif's crest line, north of the spawn
+    float desert_h;         // m, the desert floor east of the river
+    float massif_z;         // m, the snowy massif's crest line
     float massif_w;         // m, the massif's half-width in z
     float massif_h;         // m, how far the massif rises over the land around it
-    float south_h;          // m, the softer ridge on the south side of the island
-    float snow_line;        // m, above it a facet is MAT_SNOW
-    float rock_slope;       // n.y below it is MAT_ROCK (0.80 is about 37 degrees)
+    float snow_line;        // m, above it a massif facet is MAT_SNOW
+    float rock_slope;       // n.y below it is bare rock (0.80 is about 37 degrees)
+    float lake_x, lake_z;   // m, the lake's centre
+    float lake_r;           // m, the basin's radius; the water covers about the inner 0.6 of it
+    float lake_bed;         // m, the basin's floor
+    float cliff_z;          // m, the lip of the forest shelf's south cliff; a multiple of cell
+    float cliff_h;          // m, the shelf's height: the waterfall's drop
+    float fall_x;           // m, the stream that crosses the shelf and falls off the cliff
+    float stream_z;         // m, the stream's head at the foot of the massif
+    float fall_w;           // m, width of the stream's water and of the fall's sheet
+    float volcano_x, volcano_z; // m, the cone's centre
+    float volcano_r;        // m, the cone's base radius
+    float volcano_h;        // m, the height of the cone's apex before the crater is cut
+    float crater_r;         // m, the crater's rim radius
+    float canyon_z;         // m, the canyon's centre line (it wanders either side), east of the river
+    float canyon_w;         // m, the canyon floor's width
+    float canyon_floor;     // m, the canyon floor's height
+    float dune_z;           // m, the dune field lies south of this line in the desert
+    float dune_h;           // m, crest height of a dune over its trough
+    float dune_len;         // m, two crest spacings
+    float forest_z;         // m, west of the river the forest lies north of this line
+    float jungle_z;         // m, west of the river the jungle lies south of this line
+    float tree_step;        // m, the jittered grid the trees stand on
+    float forest_fill;      // 0..1, share of the grid's cells that hold a tree in the forest
+    float jungle_fill;      // 0..1, the same in the jungle
     float spawn_x, spawn_z; // m, where the body starts; its height is the terrain's
     float spawn_yaw;        // rad, 0 = north, positive towards east
 } MapSpec;
+
+// The region mask's values: the thirteen biomes, plus the plain desert floor, the beach and the lava.
+enum Biome {
+    BIOME_SEA, BIOME_RIVER, BIOME_LAKE, BIOME_WATERFALL, BIOME_HILLS, BIOME_FOREST, BIOME_JUNGLE,
+    BIOME_MESA, BIOME_CANYON, BIOME_DUNES, BIOME_SNOW, BIOME_VOLCANO, BIOME_ISLAND,
+    BIOME_DESERT, BIOME_BEACH, BIOME_LAVA, BIOME_COUNT
+};
 
 // Brute force tests every triangle per ray; above this count one frame could stall the GPU
 // long enough for the browser to drop the context.
@@ -885,6 +916,8 @@ typedef struct Terrain {
     int n;                  // cells across; 0 when the scene has no heightfield
     float x0, z0;           // world x/z of height (0, 0)
     float cell;             // m per cell
+    unsigned char *biome;   // heap, bn x bn region mask (enum Biome): biome[j * bn + i], north row first
+    int bn;                 // mask texels across the same extent as the heights; 0 = none
 } Terrain;
 
 #define MAX_TRIANGLES 60000

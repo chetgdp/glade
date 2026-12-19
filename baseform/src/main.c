@@ -55,8 +55,8 @@ void load_scene_preset(Scene *s, int preset) {
   p->vel = (Vector3){ 0, 0, 0 };
   p->yaw = 0.0f;
   p->pitch = 0.10f;
-  // The map's spawn stands at the east edge of its meadow, on the lip of the river's west bank,
-  // looking north-east: the river below, the desert's wall across it, the snowy massif upstream.
+  // The map's spawn stands on a flat meadow in the hills west of the river, looking north-east:
+  // the river, the mesas across it, the volcano and the east end of the massif.
   if (s->spec.layout == SCENE_MAP) {
     float th;
     Vector3 tn;
@@ -327,6 +327,22 @@ static void frame(void) {
     .fovy = s->view.fov_v_deg,
     .projection = CAMERA_PERSPECTIVE
   };
+  // ?top=1 replaces the view with one from straight above the map's centre, north up, high enough
+  // to hold all of scene 5, and switches the distance fog off: a plan of the map for a screenshot.
+  static int top_view;
+  if (top_view == 0) top_view = EM_ASM_INT(return /[?&]top=1/.test(location.search) ? 1 : -1;);
+  if (top_view > 0) {
+    eye = (Vector3){ 0.0f, 1.04f * DEFAULT_MAP.half / tanf(0.5f * s->view.fov_v_deg * (PI / 180.0f)), 0.0f };
+    fwd = (Vector3){ 0.0f, -1.0f, 0.0f };
+    cam.position = eye;
+    cam.target = (Vector3){ 0.0f, 0.0f, 0.0f };
+    cam.up = (Vector3){ 0.0f, 0.0f, -1.0f };
+    float off = 1.0f;
+    Shader sh[11];
+    for (int p = 0; p < 4; p++) { sh[p] = s->gpu.lit[p].sh; sh[4 + p] = s->gpu.lit_path[p].sh; }
+    sh[8] = s->gpu.lit_vgi.sh; sh[9] = s->gpu.lit_face.sh; sh[10] = s->gpu.lit_path_face.sh;
+    for (int i = 0; i < 11; i++) SetShaderValue(sh[i], GetShaderLocation(sh[i], "u_fog_off"), &off, SHADER_UNIFORM_FLOAT);
+  }
 
   float vp[3] = { eye.x, eye.y, eye.z };
   // The pill follows the interpolated eye so it moves at frame rate like the camera; the sim

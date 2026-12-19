@@ -21,6 +21,7 @@ flat in vec4 v_mat;
 #endif
 
 uniform float u_exposure;
+uniform float u_fog_off;     // 1 removes the distance fog (the ?top=1 map view); unset is 0, the fog as authored
 uniform int u_bounce;
 uniform int u_nrays;
 uniform int u_bounce_shadow_stride; // 1 in this many bounce hits traces its sun shadow ray
@@ -515,7 +516,7 @@ void main() {
     vec3 baseEnv = diffAlb * (1.0 - kS) * bounce + kS * envBase;
     vec3 lit = direct + baseEnv * (1.0 - fcEnv) + fcEnv * envCoat + emitted;
     vec3 c = pow(aces(lit * u_exposure), vec3(1.0 / 2.2));
-    float fog = 0.82 * (1.0 - exp(-dist * 0.0085));
+    float fog = 0.82 * (1.0 - exp(-dist * 0.0085)) * (1.0 - u_fog_off);
     vec3 hz = skyFog(normalize(vec3(v_wp.x - viewPos.x, 0.0, v_wp.z - viewPos.z)));
     fragColor = vec4(mix(c, hz, fog), 1.0);
 }

@@ -67,9 +67,10 @@ static const char *lamps_label(const Scene *s) {
   return lights_level(s) > 0.0f ? "auto on" : "auto off";
 }
 
-// Scene 5's minimap: the heightfield from above, north up, one texel per 2 m. Land takes the colour
-// of the facet under the texel (grass, sand, rock, snow) with a north-west hillshade; anything under
-// sea level is water, lighter where it is shallow, so the river and the lake read apart from the sea.
+// Scene 5's minimap: the map from above, north up, one texel per 2 m. Land takes the colour of the
+// facet under the texel, which generate.c picked from the region mask, with a north-west hillshade;
+// forest and jungle are darkened for their canopy. Water takes its colour from the mask: the sea by
+// depth, the river and the lake each their own blue, the waterfall's stream white.
 #define MINIMAP_SIZE 256
 static void build_minimap(Scene *s) {
   if (s->gpu.minimap.id) {
@@ -97,13 +98,22 @@ static void build_minimap(Scene *s) {
       float dx = second ? h11 - h01 : h10 - h00, dz = second ? h11 - h10 : h01 - h00;
       float h = second ? h11 - (1.0f - u) * dx - (1.0f - v) * dz : h00 + u * dx + v * dz;
       float r, g, b;
-      if (h < sea) {
+      int biome = t->biome[(py * t->bn / MINIMAP_SIZE) * t->bn + pxi * t->bn / MINIMAP_SIZE];
+      if (biome == BIOME_RIVER) {
+        r = 96.0f; g = 190.0f; b = 232.0f;
+      } else if (biome == BIOME_LAKE) {
+        r = 60.0f; g = 150.0f; b = 204.0f;
+      } else if (biome == BIOME_WATERFALL) {
+        r = 226.0f; g = 240.0f; b = 250.0f;
+      } else if (h < sea) {
         float d = Clamp((sea - h) / (sea - bed), 0.0f, 1.0f);
-        r = 104.0f - 74.0f * d; g = 184.0f - 104.0f * d; b = 214.0f - 84.0f * d;
+        r = 70.0f - 40.0f * d; g = 140.0f - 60.0f * d; b = 180.0f - 50.0f * d;
       } else {
         Color c = s->world.tris[2 * (iz * n + ix) + second].col;
         // Lit from the north-west: a facet rising towards the east or the south faces the light.
         float shade = Clamp(1.0f + 0.35f * (dx + dz) / t->cell, 0.62f, 1.22f);
+        if (biome == BIOME_FOREST) shade *= 0.72f;
+        if (biome == BIOME_JUNGLE) shade *= 0.80f;
         r = (float)c.r * shade; g = (float)c.g * shade; b = (float)c.b * shade;
       }
       unsigned char *o = px + ((size_t)py * MINIMAP_SIZE + (size_t)pxi) * 4;
