@@ -18,9 +18,9 @@ typedef struct Gen {
   int faces;              // flat polygons emitted; both triangles of a quad share one id
   LightGrid *lg;          // lights recorded from the emissive faces (work list item 3)
   Lighting *light;        // live tunables: the light intensities
-  unsigned char emit;     // emissive strength stamped into the next faces' vertex alpha
-  float *face_refl;       // one reflection factor per flat face (work list item 8)
-  float refl;             // factor stamped into the next faces
+  unsigned char emit;     // the current material's emit, as the vertex alpha it is stamped as
+  FaceMaterial fmat;      // the current material in its per-face texel form
+  FaceMaterial *face_mat; // one per flat face, read back by draw.c's corner map
   Convex *solids;         // the scene's convex collision solids, grown as shapes are emitted
   int nsolids, cap_solids;
   int collide;            // 0 while a render-only shape must not be a world solid
@@ -199,14 +199,29 @@ static void tri_face(Vector3 a, Vector3 b, Vector3 c, Color col, int face) {
   // The vertex alpha carries the flat emissive strength; every other program reads only .rgb, so
   // the marker is free, and it survives the multiplication by the albedo in the lighting pass.
   gen.tris[gen.n++] = (Tri){ a, b, c, (Color){ col.r, col.g, col.b, gen.emit }, face };
-  // Work list item 8: the mirror strength is per flat face. Alpha is already the emitter's, so the
-  // factor travels in its own array and its own corner map instead of a second vertex channel.
-  if (face >= 0 && face < MAX_TRIANGLES) gen.face_refl[face] = gen.refl;
+  // Alpha is already the emitter's, so the rest of the material travels in its own per-face array
+  // and corner map instead of more vertex channels that every world program would have to fetch.
+  if (face >= 0 && face < MAX_TRIANGLES) gen.face_mat[face] = gen.fmat;
 }
 
-// How much of the next faces' shading is the mirror ray. 0 for everything structural, so only the
-// authored materials trace anything.
-static void refl_faces(float factor) { gen.refl = factor; }
+static unsigned char unit_byte(float v) {
+  v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+  return (unsigned char)(v * 255.0f + 0.5f);
+}
+
+// The material of the next faces. Every shape that sets one restores MAT_MATTE after itself, so
+// structural geometry never inherits a neighbour's lacquer or glow.
+static void material_faces(const SurfaceMaterial *m) {
+  gen.emit = unit_byte(m->emit);
+  gen.fmat = (FaceMaterial){ unit_byte(m->roughness), unit_byte(m->metallic), unit_byte(m->clearcoat),
+                             (unsigned char)m->grain };
+}
+
+// A material's own colour in the display-space form the vertex colour carries.
+static Color material_color(const SurfaceMaterial *m) {
+  return (Color){ unit_byte(cr_powf(m->albedo.x, 1.0f / 2.2f)), unit_byte(cr_powf(m->albedo.y, 1.0f / 2.2f)),
+                  unit_byte(cr_powf(m->albedo.z, 1.0f / 2.2f)), 255 };
+}
 
 // Work list item 3: every emissive face also becomes one light of the grid, so the glowing panes
 // and the lights that light the street can never disagree.
@@ -229,8 +244,6 @@ static Vector3 light_tint(Color c) {
                     cr_powf((float)c.b / 255.0f, 2.2f) };
 }
 
-// A fraction of the face albedo; 255 saturates to white through ACES.
-static void emit_faces(int strength) { gen.emit = (unsigned char)strength; }
 
 // A pane is a light on the outside of its wall: sampled at the pane's centre, pushed 0.12 m clear
 // of the quad so its own shadow ray leaves through the street and not through the wall behind it.
@@ -380,7 +393,7 @@ static void vertical_ground(void) {
   float wo = v->half + v->wall_t, ex = wo + 4.0f;
   float xs[6] = { -ex, -v->court_half, -v->street_half, v->street_half, v->court_half, ex };
   float zs[6] = { -ex, -wo, -v->court_half, v->court_half, wo, ex };
-  refl_faces(gen.light->refl_ground);
+  material_faces(&MAT_WET_STONE);
   for (int i = 0; i < 5; i++) {
     for (int k = 0; k < 5; k++) {
       float cx = 0.5f * (xs[i] + xs[i + 1]), cz = 0.5f * (zs[k] + zs[k + 1]);
@@ -391,7 +404,7 @@ static void vertical_ground(void) {
            (Vector3){ xs[i + 1], 0, zs[k + 1] }, col);
     }
   }
-  refl_faces(0.0f);
+  material_faces(&MAT_MATTE);
   Hull h;
   hull_reset(&h);
   hull_box(&h, (Vector3){ 0.0f, -0.5f, 0.0f }, (Vector3){ 2.0f * ex, 1.0f, 2.0f * ex });
@@ -410,9 +423,9 @@ static void ground(const SceneSpec *sp) {
   float ox = sp->layout == SCENE_AGORA ? 0.5f * cell : 0.0f;
   int i0 = (int)floorf((-ex - ox) / cell), i1 = (int)ceilf((ex - ox) / cell);
   int k0 = (int)floorf(-ez / cell), k1 = (int)ceilf(ez / cell);
-  // Work list item 8: the street is wet, so every ground cell is a weak mirror. It is the largest
-  // reflective surface in frame, which is what makes the toggle read at the spawn view.
-  refl_faces(gen.light->refl_ground);
+  // The street is wet, so every ground cell carries a water film. It is the largest glossy surface
+  // in frame, which is what makes the M toggle read at the spawn view.
+  material_faces(&MAT_WET_STONE);
   for (int i = i0; i < i1; i++) {
     for (int k = k0; k < k1; k++) {
       float x0 = (float)i * cell + ox, x1 = x0 + cell;
@@ -427,7 +440,7 @@ static void ground(const SceneSpec *sp) {
       quad((Vector3){ x0, 0, z0 }, (Vector3){ x0, 0, z1 }, (Vector3){ x1, 0, z0 }, (Vector3){ x1, 0, z1 }, jit(base, 10));
     }
   }
-  refl_faces(0.0f);
+  material_faces(&MAT_MATTE);
   // The floor is one convex slab under the whole grid, so every cell's capsule meets the same floor
   // plane the render cells draw without carrying a solid per cell.
   Hull h;
@@ -463,8 +476,7 @@ static void building(float x, float z, float w, float d) {
     float z0 = z - ww * 0.5f, z1 = z + ww * 0.5f;
     float uw = w * 0.5f + 0.03f, ud = d * 0.5f + 0.03f;
     float wyc = wy + wh * 0.5f, area = ww * wh;
-    emit_faces(200);
-    refl_faces(gen.light->refl_window);   // work list item 8: a pane is glass, so it mirrors the street
+    material_faces(&MAT_WINDOW);
     if (face == 0) { float zz = z + ud; quad((Vector3){ x0, wy, zz }, (Vector3){ x1, wy, zz }, (Vector3){ x0, wy + wh, zz }, (Vector3){ x1, wy + wh, zz }, wc);
       window_light((Vector3){ x, wyc, zz }, (Vector3){ 0.0f, 0.0f, 1.0f }, area, wc); }
     if (face == 1) { float zz = z - ud; quad((Vector3){ x0, wy, zz }, (Vector3){ x0, wy + wh, zz }, (Vector3){ x1, wy, zz }, (Vector3){ x1, wy + wh, zz }, wc);
@@ -473,8 +485,7 @@ static void building(float x, float z, float w, float d) {
       window_light((Vector3){ xx, wyc, z }, (Vector3){ 1.0f, 0.0f, 0.0f }, area, wc); }
     if (face == 3) { float xx = x - uw; quad((Vector3){ xx, wy, z0 }, (Vector3){ xx, wy, z1 }, (Vector3){ xx, wy + wh, z0 }, (Vector3){ xx, wy + wh, z1 }, wc);
       window_light((Vector3){ xx, wyc, z }, (Vector3){ -1.0f, 0.0f, 0.0f }, area, wc); }
-    emit_faces(0);
-    refl_faces(0.0f);
+    material_faces(&MAT_MATTE);
   }
   add_collider(x, h * 0.5f, z, w, h, d, c1);
 }
@@ -536,9 +547,10 @@ static void building_block(int i, int j, const SceneSpec *sp) {
   }
 }
 
-static void bench(float x, float z, int along_x, int face) {
+static void bench(float x, float z, int along_x, int face, const SurfaceMaterial *m) {
   if (!fits(48)) return;
-  Color c = jit(WOOD, 14);
+  material_faces(m);
+  Color c = jit(material_color(m), 14);
   float lx = along_x ? 1.8f : 0.5f, lz = along_x ? 0.5f : 1.8f;
   box((Vector3){ x, 0.45f, z }, (Vector3){ lx, 0.12f, lz }, c);
   box((Vector3){ x + (along_x ? 0.0f : -0.24f * (float)face), 0.78f, z + (along_x ? -0.24f * (float)face : 0.0f) },
@@ -546,17 +558,21 @@ static void bench(float x, float z, int along_x, int face) {
   float ax = along_x ? 0.72f : 0.0f, az = along_x ? 0.0f : 0.72f;
   box((Vector3){ x - ax, 0.20f, z - az }, (Vector3){ along_x ? 0.12f : 0.45f, 0.40f, along_x ? 0.45f : 0.12f }, c);
   box((Vector3){ x + ax, 0.20f, z + az }, (Vector3){ along_x ? 0.12f : 0.45f, 0.40f, along_x ? 0.45f : 0.12f }, c);
+  material_faces(&MAT_MATTE);
 }
 
 static void fountain(void) {
   if (!fits(128)) return;
   float z = -14.0f;
   cylinder(8, (Vector3){ 0, 0, z }, 2.6f, 0.75f, jit(STONE, 6));
-  refl_faces(gen.light->refl_water);   // work list item 8: the basin's water is the plaza's near mirror
-  cylinder(8, (Vector3){ 0, 0.62f, z }, 2.15f, 0.16f, (Color){ 38, 110, 128, 255 });
-  refl_faces(0.0f);
+  material_faces(&MAT_WATER);
+  cylinder(8, (Vector3){ 0, 0.62f, z }, 2.15f, 0.16f, material_color(&MAT_WATER));
+  material_faces(&MAT_MATTE);
   cylinder(8, (Vector3){ 0, 0.78f, z }, 0.45f, 1.5f, jit(STONE, 4));
-  cylinder(8, (Vector3){ 0, 2.13f, z }, 0.8f, 0.22f, jit(STONE, 4));
+  // The top dish is the brushed-metal demo, at eye height in the spawn view.
+  material_faces(&MAT_BRUSHED_STEEL);
+  cylinder(8, (Vector3){ 0, 2.13f, z }, 0.8f, 0.22f, material_color(&MAT_BRUSHED_STEEL));
+  material_faces(&MAT_MATTE);
   add_collider(0, 0.38f, z, 5.2f, 0.75f, 5.2f, STONE);
 }
 
@@ -609,17 +625,17 @@ static void stairs(float x, float z, int along_x, int dir) {
 
 static void lamp(float x, float z) {
   if (!fits(48)) return;
-  cylinder(6, (Vector3){ x, 0, z }, 0.08f, 4.0f, jit(DARK, 6));
-  box((Vector3){ x + 0.34f, 3.98f, z }, (Vector3){ 0.66f, 0.10f, 0.10f }, DARK);
+  material_faces(&MAT_BRUSHED_STEEL);
+  Color steel = material_color(&MAT_BRUSHED_STEEL);
+  cylinder(6, (Vector3){ x, 0, z }, 0.08f, 4.0f, steel);
+  box((Vector3){ x + 0.34f, 3.98f, z }, (Vector3){ 0.66f, 0.10f, 0.10f }, steel);
   // The head is the emitter: the face glows and the same point lights the street below it. The
   // light sits just under the head, in the open, because a point inside the closed head box is
   // behind its own bottom face and would never reach anything.
   Vector3 head = { x + 0.62f, 3.80f, z };
-  emit_faces(255);
-  refl_faces(gen.light->refl_metal);   // work list item 8: the head is enamelled metal
+  material_faces(&MAT_LAMP_HEAD);
   box(head, (Vector3){ 0.26f, 0.34f, 0.26f }, WARM);
-  emit_faces(0);
-  refl_faces(0.0f);
+  material_faces(&MAT_MATTE);
   Vector3 tint = light_tint(WARM);
   light_add((Vector3){ head.x, head.y - 0.25f, head.z },
             (Vector3){ tint.x * gen.light->lamp_intensity, tint.y * gen.light->lamp_intensity,
@@ -654,9 +670,9 @@ static void barrel(float x, float z) {
   if (!fits(32)) return;
   float r = 0.42f, h = rr(0.8f, 1.0f);
   Color c = pal();
-  refl_faces(gen.light->refl_metal);   // work list item 8: painted steel drum
+  material_faces(&MAT_PAINTED_METAL);
   cylinder(8, (Vector3){ x, 0, z }, r, h, jit(c, 6));
-  refl_faces(0.0f);
+  material_faces(&MAT_MATTE);
   add_collider(x, h * 0.5f, z, 2.0f * r, h, 2.0f * r, c);
 }
 
@@ -676,10 +692,10 @@ static void car(float x, float z, int along_z) {
   if (!fits(72)) return;
   Color body = pal();
   float lx = along_z ? 1.9f : 4.2f, lz = along_z ? 4.2f : 1.9f;
-  refl_faces(gen.light->refl_metal);   // work list item 8: the body and the cabin are painted metal
+  material_faces(&MAT_PAINTED_METAL);
   box((Vector3){ x, 0.55f, z }, (Vector3){ lx, 0.50f, lz }, body);
   box((Vector3){ x, 1.02f, z }, (Vector3){ lx * 0.82f, 0.50f, lz * 0.44f }, jit(body, 8));
-  refl_faces(0.0f);
+  material_faces(&MAT_MATTE);
   float ax = along_z ? 0.92f : 1.45f, az = along_z ? 1.45f : 0.92f;
   for (int sx = -1; sx <= 1; sx += 2) {
     for (int sz = -1; sz <= 1; sz += 2) {
@@ -779,6 +795,13 @@ static void movement_course(void) {
     ramp(x, zl, 4.0f, 3.0f, deg[i], c);
     solid(x, 0.0f, zl - len - 2.0f, 4.0f, 3.0f, 4.0f, c);
   }
+  // Material demo in front of the spawn, left of the view model so neither is hidden: a 1 m block
+  // of oak beside a 1 m cube of brushed steel.
+  material_faces(&MAT_OAK);
+  box((Vector3){ -3.2f, 0.5f, -6.0f }, (Vector3){ 1.0f, 1.0f, 1.0f }, material_color(&MAT_OAK));
+  material_faces(&MAT_BRUSHED_STEEL);
+  box((Vector3){ -1.4f, 0.5f, -6.0f }, (Vector3){ 1.0f, 1.0f, 1.0f }, material_color(&MAT_BRUSHED_STEEL));
+  material_faces(&MAT_MATTE);
   // Long ramp: 6 m rise at 15 degrees, for slide and bunny-hop runs.
   ramp(26.0f, -20.0f, 6.0f, 6.0f, 15.0f, jit(rc, 14));
   // Wall jumps, to the right: one 12 m wall 24 m long, a 4 m wide chimney of two 16 m walls
@@ -996,9 +1019,9 @@ static void cong_tall(float x, float y, float z, float w, float h, int sections,
   rect_at(b, x, z, 0.5f * wb, 0.5f * wb, 1.0f, 0.0f, y);
   rect_at(t, x, z, 0.5f * w, 0.5f * w, 1.0f, 0.0f, y + h);
   loft(b, t, 4, col, 0);
-  refl_faces(gen.light->refl_jade);
+  material_faces(&MAT_JADE);
   cylinder(8, (Vector3){ x, y + h, z }, 0.44f * w, 0.4f * hs, jit(JADE_PALE, 4));
-  refl_faces(0.0f);
+  material_faces(&MAT_MATTE);
   int keep = gen.collide;
   gen.collide = 0;
   cylinder(8, (Vector3){ x, y + h + 0.4f * hs, z }, 0.145f * w, 0.02f, BORE);
@@ -1032,7 +1055,7 @@ static void cong_great(float cx, float cz) {
   float edge[5] = { th0, 0.5f * (th0 + 0.25f * PI), 0.25f * PI, 0.5f * (0.25f * PI + th1), th1 };
   int regs = 4;
   float rh = h / (float)regs, joint = 0.16f;
-  refl_faces(gen.light->refl_jade);
+  material_faces(&MAT_JADE);
   for (int q = 0; q < 4; q++) {
     float sx = (q & 1) ? -1.0f : 1.0f, sz = (q & 2) ? -1.0f : 1.0f;
     for (int k = 0; k < regs; k++) {
@@ -1052,7 +1075,7 @@ static void cong_great(float cx, float cz) {
     add_collider(cx + sx * 0.5f * (hw + g), 0.5f * h, cz + sz * 0.5f * (hw + g), hw - g, h, hw - g, JADE);
   }
   ring_h(cx, cz, r, 0.98f * hw, h, h + 0.7f, 16, 0.0f, TAU, jit(JADE_PALE, 4));
-  refl_faces(0.0f);
+  material_faces(&MAT_MATTE);
 }
 
 // Square ding (方鼎) on a stone plinth, the fire in its mouth one of the scene's lights.
@@ -1060,7 +1083,7 @@ static void ding_plinth(float x, float z) {
   if (!fits(100)) return;
   float ph = 1.2f;
   block(x - 0.8f, x + 0.8f, 0.0f, ph, z - 0.8f, z + 0.8f, jit(GRAVEL, 6), 1);
-  refl_faces(gen.light->refl_metal);
+  material_faces(&MAT_BRONZE);
   Color bc = jit(BRONZE, 8);
   for (int sx = -1; sx <= 1; sx += 2)
     for (int sz = -1; sz <= 1; sz += 2)
@@ -1069,12 +1092,12 @@ static void ding_plinth(float x, float z) {
   block(x - 0.45f, x + 0.45f, ph + 0.35f, ph + 0.95f, z - 0.45f, z + 0.45f, bc, 0);
   block(x - 0.32f, x - 0.22f, ph + 0.95f, ph + 1.25f, z - 0.12f, z + 0.12f, bc, 0);
   block(x + 0.22f, x + 0.32f, ph + 0.95f, ph + 1.25f, z - 0.12f, z + 0.12f, bc, 0);
-  refl_faces(0.0f);
+  material_faces(&MAT_MATTE);
   float y = ph + 0.96f;
-  emit_faces(255);
+  material_faces(&MAT_EMITTER);
   quad((Vector3){ x - 0.36f, y, z - 0.36f }, (Vector3){ x - 0.36f, y, z + 0.36f },
        (Vector3){ x + 0.36f, y, z - 0.36f }, (Vector3){ x + 0.36f, y, z + 0.36f }, WARM);
-  emit_faces(0);
+  material_faces(&MAT_MATTE);
   Vector3 tint = light_tint(WARM);
   float k = gen.light->lamp_intensity;
   light_add((Vector3){ x, y + 0.6f, z }, (Vector3){ tint.x * k, tint.y * k, tint.z * k });
@@ -1183,15 +1206,15 @@ static void cong_court(float cx, float cz) {
   }
   cong_great(cx, cz);
   // The bi ring track on eight bronze posts.
-  refl_faces(gen.light->refl_jade);
+  material_faces(&MAT_JADE);
   ring_h(cx, cz, a->ring_in, a->ring_out, a->ring_y - 0.5f, a->ring_y, 32, 0.0f, TAU, jit(JADE_PALE, 4));
-  refl_faces(gen.light->refl_metal);
+  material_faces(&MAT_BRONZE);
   float rm = 0.5f * (a->ring_in + a->ring_out);
   for (int i = 0; i < 8; i++) {
     float t = TAU * ((float)i + 0.5f) / 8.0f;
     cylinder(6, (Vector3){ cx + rm * cr_cosf(t), 0.0f, cz + rm * cr_sinf(t) }, 0.3f, a->ring_y - 0.5f, jit(PATINA, 6));
   }
-  refl_faces(0.0f);
+  material_faces(&MAT_MATTE);
   // Bearings 22.5 + 45k at 20 m: tall cong and squat steps alternate. A step's top is one jump
   // under the ring's top, so the ring is reached from the floor in two hops.
   float tall_h = a->tall_w * a->tall_ratio;
@@ -1280,12 +1303,12 @@ static void dam(float x0, float z0, float x1, float z1) {
 // Bi stack: discs piled smallest on top, as bi lay at the feet in the Fanshan tombs; a round
 // stepped platform (the Agora's Tholos, the Forum's Vesta).
 static void bi_stack(float x, float z, int n, float r0, float dr, float step) {
-  refl_faces(gen.light->refl_jade);
+  material_faces(&MAT_JADE);
   for (int i = 0; i < n && !gen.full; i++) {
     float r = r0 - dr * (float)i;
     ring_h(x, z, 0.0f, r, step * (float)i, step * (float)(i + 1), 16, 0.0f, TAU, jit((i & 1) ? JADE : JADE_PALE, 5));
   }
-  refl_faces(0.0f);
+  material_faces(&MAT_MATTE);
   int keep = gen.collide;
   gen.collide = 0;
   cylinder(8, (Vector3){ x, step * (float)n, z }, 0.2f * (r0 - dr * (float)(n - 1)), 0.02f, BORE);
@@ -1297,7 +1320,7 @@ static void bi_stack(float x, float z, int n, float r0, float dr, float step) {
 static void bronze_tree(float x, float z) {
   if (!fits(400)) return;
   float h = 18.0f;
-  refl_faces(gen.light->refl_metal);
+  material_faces(&MAT_BRONZE);
   ring_h(x, z, 2.2f, 3.4f, 0.0f, 0.5f, 8, 0.0f, TAU, jit(PATINA, 6));
   cylinder(8, (Vector3){ x, 0.0f, z }, 0.55f, h, jit(PATINA, 6));
   for (int tier = 0; tier < 3; tier++) {
@@ -1312,18 +1335,17 @@ static void bronze_tree(float x, float z) {
       extrude(p, 4, (Vector3){ 0, 0.3f, 0 }, jit(PATINA, 6), DRAW_ALL);
       float tx = x + c * reach, tz = z + s * reach;
       block(tx - 0.15f, tx + 0.15f, y + 0.3f, y + 2.2f, tz - 0.15f, tz + 0.15f, jit(PATINA, 6), 0);
-      refl_faces(0.0f);
-      emit_faces(255);
+      material_faces(&MAT_EMITTER);
       block(tx - 0.25f, tx + 0.25f, y + 2.2f, y + 2.7f, tz - 0.25f, tz + 0.25f, WARM, 0);
-      emit_faces(0);
+      material_faces(&MAT_MATTE);
       Vector3 tint = light_tint(WARM);
       float k = gen.light->lamp_intensity * 0.6f;
       light_add((Vector3){ tx, y + 3.1f, tz }, (Vector3){ tint.x * k, tint.y * k, tint.z * k });
       gen.lg->lamps++;
-      refl_faces(gen.light->refl_metal);
+      material_faces(&MAT_BRONZE);
     }
   }
-  refl_faces(0.0f);
+  material_faces(&MAT_MATTE);
 }
 
 // Sanxingdui district, on the diagonal grid (四维 against the court's 四正): three mounds in a row
@@ -1411,10 +1433,10 @@ static void agora(void) {
   // The cross street: a large-holed bi standing across it near each end, a 覆斗 mound closing
   // each end as a turn-around slope.
   float bri = 9.0f, bro = bri / a->bi_hole;
-  refl_faces(gen.light->refl_jade);
+  material_faces(&MAT_JADE);
   for (int s = -1; s <= 1; s += 2)
     bi_standing((float)s * (a->cross_half - 24.0f), 0.6f * bri, cross_c, 1.0f, 0.0f, bri, bro, 1.5f, 32, jit(JADE_PALE, 4));
-  refl_faces(0.0f);
+  material_faces(&MAT_MATTE);
   for (int s = -1; s <= 1; s += 2)
     frustum((float)s * (a->cross_half + 16.0f), cross_c, 1.0f, 0.0f, 12.0f, 12.0f, 5.0f, 5.0f, 0.0f, 4.0f, jit(EARTH, 6));
   // North of the cross street: the terrace on the stem's axis.
@@ -1477,9 +1499,9 @@ static void vlight(float x, float y, float z, float dx, float dy, float dz, floa
   if (!fits(12)) return;
   int keep = gen.collide;
   gen.collide = 0;
-  emit_faces(255);
+  material_faces(&MAT_EMITTER);
   box((Vector3){ x, y, z }, (Vector3){ v->light_w, v->light_h, v->light_w }, col);
-  emit_faces(0);
+  material_faces(&MAT_MATTE);
   gen.collide = keep;
   float off = 0.5f * (dy != 0.0f ? v->light_h : v->light_w) + v->light_clear;
   Vector3 tint = light_tint(col);
@@ -1545,10 +1567,10 @@ static void vertical(void) {
 void generate_world(Scene *s) {
   const SceneSpec *sp = &s->spec;
   if (!s->world.tris) s->world.tris = malloc(sizeof(Tri) * MAX_TRIANGLES);
-  if (!s->world.face_refl) s->world.face_refl = malloc(sizeof(float) * MAX_TRIANGLES);
+  if (!s->world.face_mat) s->world.face_mat = malloc(sizeof(FaceMaterial) * MAX_TRIANGLES);
   gen.tris = s->world.tris;
-  gen.face_refl = s->world.face_refl;
-  gen.refl = 0.0f;
+  gen.face_mat = s->world.face_mat;
+  material_faces(&MAT_MATTE);
   gen.n = 0;
   gen.cap = sp->triangle_budget;
   if (gen.cap > MAX_TRIANGLES) gen.cap = MAX_TRIANGLES;
@@ -1556,7 +1578,6 @@ void generate_world(Scene *s) {
   gen.bs = &s->buildings;
   gen.lg = &s->gpu.light_grid;
   gen.light = &s->light;
-  gen.emit = 0;
   gen.lg->count = 0;
   gen.lg->lamps = 0;
   gen.lg->windows = 0;
@@ -1572,7 +1593,7 @@ void generate_world(Scene *s) {
   s->world.face_count = 0;
   s->world.solid_count = 0;
   s->buildings.count = 0;
-  if (!gen.tris || !gen.face_refl) return;
+  if (!gen.tris || !gen.face_mat) return;
 
   ground(sp);
 
@@ -1590,10 +1611,11 @@ void generate_world(Scene *s) {
 
   // Plaza first, then the fixed block walk, then the fixed decor pieces.
   fountain();
-  bench(4.2f, -14.0f, 0, -1);
-  bench(-4.2f, -14.0f, 0, 1);
-  bench(0.0f, -18.3f, 1, 1);
-  bench(0.0f, -10.8f, 1, -1);
+  // The four benches are the material demo at the spawn view: bare oak facing varnished walnut.
+  bench(4.2f, -14.0f, 0, -1, &MAT_OAK);
+  bench(-4.2f, -14.0f, 0, 1, &MAT_OAK);
+  bench(0.0f, -18.3f, 1, 1, &MAT_VARNISHED_WOOD);
+  bench(0.0f, -10.8f, 1, -1, &MAT_VARNISHED_WOOD);
 
   for (int j = 0; j < sp->blocks_z && !gen.full; j++)
     for (int i = 0; i < sp->blocks_x && !gen.full; i++)

@@ -36,11 +36,8 @@ static const char temporal_fs[] = {
 static const char copy_fs[] = {
 #embed "copy.fs"
 , 0 };
-static const char lit_vgi_vs[] = {
-#embed "lit_vgi.vs"
-, 0 };
-static const char lit_vgi_refl_vs[] = {
-#embed "lit_vgi_refl.vs"
+static const char lit_vgi_mat_vs[] = {
+#embed "lit_vgi_mat.vs"
 , 0 };
 static const char lit_face_vs[] = {
 #embed "lit_face.vs"
@@ -688,28 +685,27 @@ static void build_face_map(Scene *s) {
   rlTextureParameters(s->gpu.face_map.id, RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_CLAMP);
 }
 
-// Work list item 8: one R32F texel per mesh corner holding its flat face's mirror strength. Same
-// shape and same lookup as the face map (gl_VertexID plus the chunk's first corner), so the screen
-// pass costs one fetch a vertex and no other pass learns about the material factor at all.
-static void build_refl_map(Scene *s) {
-  if (s->gpu.refl_map.id) {
-    UnloadTexture(s->gpu.refl_map);
-    s->gpu.refl_map = (Texture2D){ 0 };
+// One RGBA8 texel per mesh corner holding its flat face's FaceMaterial. Same shape and same lookup
+// as the face map (gl_VertexID plus the chunk's first corner), so the screen pass costs one fetch a
+// vertex, and the 4-byte texel is a quarter of the bandwidth an RGBA32F one would cost.
+static void build_mat_map(Scene *s) {
+  if (s->gpu.mat_map.id) {
+    UnloadTexture(s->gpu.mat_map);
+    s->gpu.mat_map = (Texture2D){ 0 };
   }
-  int wc = 3 * s->world.tri_count;
-  int corners = wc;
-  if (corners <= 0 || !s->world.face_refl) return;
+  int corners = 3 * s->world.tri_count;
+  if (corners <= 0 || !s->world.face_mat) return;
   int w = DATA_TEX_W, h = (corners + w - 1) / w;
-  float *pad = calloc((size_t)w * (size_t)h, sizeof(float));
+  FaceMaterial *pad = calloc((size_t)w * (size_t)h, sizeof(FaceMaterial));
   if (!pad) return;
-  for (int c = 0; c < wc; c++) pad[c] = s->world.face_refl[s->world.tris[c / 3].face];
-  s->gpu.refl_map = (Texture2D){ rlLoadTexture(pad, w, h, PIXELFORMAT_UNCOMPRESSED_R32, 1), w, h, 1,
-                                 PIXELFORMAT_UNCOMPRESSED_R32 };
+  for (int c = 0; c < corners; c++) pad[c] = s->world.face_mat[s->world.tris[c / 3].face];
+  s->gpu.mat_map = (Texture2D){ rlLoadTexture(pad, w, h, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1), w, h, 1,
+                                PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
   free(pad);
-  rlTextureParameters(s->gpu.refl_map.id, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_NEAREST);
-  rlTextureParameters(s->gpu.refl_map.id, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_NEAREST);
-  rlTextureParameters(s->gpu.refl_map.id, RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_CLAMP);
-  rlTextureParameters(s->gpu.refl_map.id, RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_CLAMP);
+  rlTextureParameters(s->gpu.mat_map.id, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_NEAREST);
+  rlTextureParameters(s->gpu.mat_map.id, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_NEAREST);
+  rlTextureParameters(s->gpu.mat_map.id, RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_CLAMP);
+  rlTextureParameters(s->gpu.mat_map.id, RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_CLAMP);
 }
 
 // Chunks stay under MESH_CHUNK_TRIS so unsigned short indices never overflow.
@@ -718,7 +714,7 @@ void init_world_meshes(Scene *s) {
   for (int i = 0; i < s->world.model_count; i++) UnloadModel(s->world.models[i]);
   s->world.model_count = 0;
   build_face_map(s);
-  build_refl_map(s);
+  build_mat_map(s);
   for (int base = 0; base < s->world.tri_count; base += MESH_CHUNK_TRIS) {
     int n = s->world.tri_count - base;
     if (n > MESH_CHUNK_TRIS) n = MESH_CHUNK_TRIS;
@@ -784,11 +780,11 @@ static struct Lit *lit_face_prog(Scene *s) {
   return s->light.path_trace ? &s->gpu.lit_path_face : &s->gpu.lit_face;
 }
 
-// Work list item 8: the mirror only draws once its programs exist, so a variant that failed to
-// compile falls back to the plain screen pass instead of drawing with no shader bound.
+// Work list item 8: the reflection ray only draws once its programs exist, so a variant that failed
+// to compile falls back to the plain screen pass instead of drawing with no shader bound.
 int reflections_on(const Scene *s) { return s->light.reflections && s->gpu.refl_ready; }
 
-// The screen pass the mirror variants replace. LIT_COMPOSITE reads the half target back and
+// The screen pass the reflection variants replace. LIT_COMPOSITE reads the half target back and
 // LIT_INLINE is the same screen pass when there is no half target (bounce off, brute force); the
 // per-vertex inline pass is selected in vgi_draw_world because it sets its own chunk base.
 static struct Lit *refl_prog(Scene *s, enum LitPass pass) {
@@ -799,8 +795,6 @@ static struct Lit *refl_prog(Scene *s, enum LitPass pass) {
   return lights_on(s) ? &s->gpu.lit_inline_refl_night : &s->gpu.lit_inline_refl;
 }
 
-
-
 // Depth only first, then shading with EQUAL: each pixel runs the tracing shader once, for its
 // visible fragment, instead of once per overlapping fragment in draw order. A pass that brings its
 // own vertex shader brings its own depth program compiled from that same source, so the depths match
@@ -810,18 +804,18 @@ static struct Lit *refl_prog(Scene *s, enum LitPass pass) {
 void draw_world(Scene *s, [[maybe_unused]] Camera3D cam, enum LitPass pass) {
   int face_pass = pass == LIT_HALF_AUX_FACE;      // writes the face id plane, work list item 2
   int vgi = pass == LIT_INLINE && s->light.vgi;   // per-vertex bounce, work list item 1
-  // Work list item 8: the mirror variant of whichever pass reaches the screen. It reads its factor
-  // in the vertex shader, so that pass needs the face vertex shader even though it writes no id plane.
-  int refl = reflections_on(s) && (pass == LIT_INLINE || pass == LIT_COMPOSITE) && !vgi;
-  int refl_vgi = reflections_on(s) && vgi;
-  int face_vs = face_pass || refl;
+  // Every pass that reaches the screen shades with the face material, which its vertex shader
+  // fetches from the corner map, so it draws through the face vertex shader even though it writes
+  // no id plane. The half-resolution bounce passes need only irradiance and keep lit.vs.
+  int screen = (pass == LIT_INLINE || pass == LIT_COMPOSITE) && !vgi;
+  int face_vs = face_pass || screen;
   if (face_vs) {
     rlActiveTextureSlot(FACE_MAP_UNIT);
     rlEnableTexture(s->gpu.face_map.id);
     rlActiveTextureSlot(0);
   }
   rlColorMask(false, false, false, false);
-  if (refl_vgi) vgi_draw_depth(s);
+  if (vgi) vgi_draw_depth(s);
   else if (face_vs) draw_world_with_face(s, s->gpu.sh_depth_face, s->gpu.depth_face_base_loc);
   else draw_world_with(s, s->gpu.sh_depth);
   rlColorMask(true, true, true, true);
@@ -830,10 +824,11 @@ void draw_world(Scene *s, [[maybe_unused]] Camera3D cam, enum LitPass pass) {
   else if (face_pass) {
     struct Lit *l = lit_face_prog(s);
     draw_world_with_face(s, l->sh, l->face_base_loc);
-  } else if (refl) {
-    struct Lit *l = refl_prog(s, pass);
-    draw_world_with_face(s, l->sh, l->face_base_loc);
-  } else draw_world_with(s, lit_prog(s, pass)->sh);
+  } else {
+    struct Lit *l = screen && reflections_on(s) ? refl_prog(s, pass) : lit_prog(s, pass);
+    if (screen) draw_world_with_face(s, l->sh, l->face_base_loc);
+    else draw_world_with(s, l->sh);
+  }
   depth_equal(0);
   if (face_vs) {
     rlActiveTextureSlot(FACE_MAP_UNIT);
@@ -965,9 +960,9 @@ static void init_lit_program(Scene *s, struct Lit *l, const char *vs, const char
   SetShaderValue(sh, GetShaderLocation(sh, "u_half"), &hu, SHADER_UNIFORM_SAMPLER2D);
   int fmu = FACE_MAP_UNIT;
   SetShaderValue(sh, GetShaderLocation(sh, "u_face_map"), &fmu, SHADER_UNIFORM_SAMPLER2D);
-  // Work list item 8: -1 (no u_refl_map in this variant) makes this a no-op.
-  int rmu = REFL_MAP_UNIT;
-  SetShaderValue(sh, GetShaderLocation(sh, "u_refl_map"), &rmu, SHADER_UNIFORM_SAMPLER2D);
+  // -1 (no u_mat_map in this variant) makes this a no-op.
+  int mmu = MAT_MAP_UNIT;
+  SetShaderValue(sh, GetShaderLocation(sh, "u_mat_map"), &mmu, SHADER_UNIFORM_SAMPLER2D);
   int vu = VGI_UNIT, vmu = VGI_MAP_UNIT;
   SetShaderValue(sh, l->vgi_loc, &vu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, l->vgi_map_loc, &vmu, SHADER_UNIFORM_SAMPLER2D);
@@ -980,6 +975,9 @@ static void init_lit_program(Scene *s, struct Lit *l, const char *vs, const char
   SetShaderValue(sh, l->light_data_loc, &ldu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, GetShaderLocation(sh, "u_ris"), &rsu, SHADER_UNIFORM_SAMPLER2D);
 }
+
+// The vertex shader of world pass p: the screen passes fetch the face material, the rest do not.
+static const char *pass_vs(int p) { return p == LIT_INLINE || p == LIT_COMPOSITE ? lit_face_vs : lit_vs; }
 
 void init_shaders(Scene *s) {
   // The Sky block's buffer exists before the first program links against it.
@@ -995,35 +993,37 @@ void init_shaders(Scene *s) {
   // the EQUAL test drops fragments. The face pass uses its own vertex shader, so it needs its own
   // depth program; sharing lit.vs there left one near ground face unshaded.
   mk_vs(lit_face_vs, NULL, NULL, NULL, depth_fs, &s->gpu.sh_depth_face);
-  int fmv = FACE_MAP_UNIT, rmv = REFL_MAP_UNIT;
+  int fmv = FACE_MAP_UNIT, mmv = MAT_MAP_UNIT;
   SetShaderValue(s->gpu.sh_depth_face, GetShaderLocation(s->gpu.sh_depth_face, "u_face_map"), &fmv,
                  SHADER_UNIFORM_SAMPLER2D);
-  SetShaderValue(s->gpu.sh_depth_face, GetShaderLocation(s->gpu.sh_depth_face, "u_refl_map"), &rmv,
+  SetShaderValue(s->gpu.sh_depth_face, GetShaderLocation(s->gpu.sh_depth_face, "u_mat_map"), &mmv,
                  SHADER_UNIFORM_SAMPLER2D);
   s->gpu.depth_face_base_loc = GetShaderLocation(s->gpu.sh_depth_face, "u_face_base");
   // The per-vertex GI pass's prepass, from its own vertex shader: the shading pass must transform
   // the vertices with the exact same source or the EQUAL test drops whole scanlines.
-  mk_vs(lit_vgi_refl_vs, NULL, NULL, NULL, depth_fs, &s->gpu.sh_depth_vgi_refl);
+  mk_vs(lit_vgi_mat_vs, NULL, NULL, NULL, depth_fs, &s->gpu.sh_depth_vgi);
   int vgiu = VGI_UNIT, vgimu = VGI_MAP_UNIT;
-  SetShaderValue(s->gpu.sh_depth_vgi_refl, GetShaderLocation(s->gpu.sh_depth_vgi_refl, "u_vgi"), &vgiu,
+  SetShaderValue(s->gpu.sh_depth_vgi, GetShaderLocation(s->gpu.sh_depth_vgi, "u_vgi"), &vgiu,
                  SHADER_UNIFORM_SAMPLER2D);
-  SetShaderValue(s->gpu.sh_depth_vgi_refl, GetShaderLocation(s->gpu.sh_depth_vgi_refl, "u_vgi_map"), &vgimu,
+  SetShaderValue(s->gpu.sh_depth_vgi, GetShaderLocation(s->gpu.sh_depth_vgi, "u_vgi_map"), &vgimu,
                  SHADER_UNIFORM_SAMPLER2D);
-  SetShaderValue(s->gpu.sh_depth_vgi_refl, GetShaderLocation(s->gpu.sh_depth_vgi_refl, "u_refl_map"), &rmv,
+  SetShaderValue(s->gpu.sh_depth_vgi, GetShaderLocation(s->gpu.sh_depth_vgi, "u_mat_map"), &mmv,
                  SHADER_UNIFORM_SAMPLER2D);
-  s->gpu.depth_vgi_refl_base_loc = GetShaderLocation(s->gpu.sh_depth_vgi_refl, "u_vgi_base");
+  s->gpu.depth_vgi_base_loc = GetShaderLocation(s->gpu.sh_depth_vgi, "u_vgi_base");
   s->gpu.view_loc_sky = GetShaderLocation(s->gpu.sh_sky, "viewPos");
+  // The two passes that reach the screen (inline, composite) shade with the face material, so they
+  // take the face vertex shader that fetches it; the half-resolution passes keep lit.vs.
   static const char *const defs[4] = {
-    "#define LIT_MODE 0\n", "#define LIT_MODE 1\n",
-    "#define LIT_MODE 1\n#define LIT_AUX\n", "#define LIT_MODE 2\n"
+    "#define LIT_MODE 0\n#define LIT_MATERIAL\n", "#define LIT_MODE 1\n",
+    "#define LIT_MODE 1\n#define LIT_AUX\n", "#define LIT_MODE 2\n#define LIT_MATERIAL\n"
   };
   static const char *const defs_path[4] = {
-    "#define LIT_MODE 0\n#define LIT_PATH\n", "#define LIT_MODE 1\n#define LIT_PATH\n",
-    "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_PATH\n", "#define LIT_MODE 2\n#define LIT_PATH\n"
+    "#define LIT_MODE 0\n#define LIT_PATH\n#define LIT_MATERIAL\n", "#define LIT_MODE 1\n#define LIT_PATH\n",
+    "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_PATH\n", "#define LIT_MODE 2\n#define LIT_PATH\n#define LIT_MATERIAL\n"
   };
   for (int p = 0; p < 4; p++) {
-    init_lit_program(s, &s->gpu.lit[p], lit_vs, defs[p]);
-    init_lit_program(s, &s->gpu.lit_path[p], lit_vs, defs_path[p]);
+    init_lit_program(s, &s->gpu.lit[p], pass_vs(p), defs[p]);
+    init_lit_program(s, &s->gpu.lit_path[p], pass_vs(p), defs_path[p]);
   }
   // Work list item 2: the half pass that also writes the face id plane. A separate vertex shader
   // carries the attribute, so the programs above keep their exact vertex fetch and image.
@@ -1032,29 +1032,29 @@ void init_shaders(Scene *s) {
                    "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_PATH\n");
   // Work list item 1: the inline pass that reads the traced per-vertex light, and the tracer that
   // fills it. The tracer is its own tiny program: one bounce per vertex slot, no per-pixel work.
-  init_lit_program(s, &s->gpu.lit_vgi, lit_vgi_vs, "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n");
+  init_lit_program(s, &s->gpu.lit_vgi, lit_vgi_mat_vs, "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_MATERIAL\n");
   // Work list item 3: the same set with the light grid (lamps and windows). The sky and the key
   // light are the cycle's in both sets, so the toggle costs what the second compile costs once.
   static const char *const defs_night[4] = {
-    "#define LIT_MODE 0\n#define LIT_LIGHTS\n", "#define LIT_MODE 1\n#define LIT_LIGHTS\n",
-    "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_LIGHTS\n", "#define LIT_MODE 2\n#define LIT_LIGHTS\n"
+    "#define LIT_MODE 0\n#define LIT_LIGHTS\n#define LIT_MATERIAL\n", "#define LIT_MODE 1\n#define LIT_LIGHTS\n",
+    "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_LIGHTS\n", "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_MATERIAL\n"
   };
   static const char *const defs_path_night[4] = {
-    "#define LIT_MODE 0\n#define LIT_PATH\n#define LIT_LIGHTS\n",
+    "#define LIT_MODE 0\n#define LIT_PATH\n#define LIT_LIGHTS\n#define LIT_MATERIAL\n",
     "#define LIT_MODE 1\n#define LIT_PATH\n#define LIT_LIGHTS\n",
     "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_PATH\n#define LIT_LIGHTS\n",
-    "#define LIT_MODE 2\n#define LIT_PATH\n#define LIT_LIGHTS\n"
+    "#define LIT_MODE 2\n#define LIT_PATH\n#define LIT_LIGHTS\n#define LIT_MATERIAL\n"
   };
   for (int p = 0; p < 4; p++) {
-    init_lit_program(s, &s->gpu.lit_night[p], lit_vs, defs_night[p]);
-    init_lit_program(s, &s->gpu.lit_path_night[p], lit_vs, defs_path_night[p]);
+    init_lit_program(s, &s->gpu.lit_night[p], pass_vs(p), defs_night[p]);
+    init_lit_program(s, &s->gpu.lit_path_night[p], pass_vs(p), defs_path_night[p]);
   }
   init_lit_program(s, &s->gpu.lit_face_night, lit_face_vs,
                    "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_LIGHTS\n");
   init_lit_program(s, &s->gpu.lit_path_face_night, lit_face_vs,
                    "#define LIT_MODE 1\n#define LIT_AUX\n#define LIT_FACE\n#define LIT_PATH\n#define LIT_LIGHTS\n");
-  init_lit_program(s, &s->gpu.lit_vgi_night, lit_vgi_vs,
-                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_LIGHTS\n");
+  init_lit_program(s, &s->gpu.lit_vgi_night, lit_vgi_mat_vs,
+                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_LIGHTS\n#define LIT_MATERIAL\n");
   VgiAccum *v = &s->gpu.vgi;
   // One tracer for both sets: the lamps never reach the per-vertex bounce, and the key light and
   // the sky come from the Sky block.
@@ -1102,23 +1102,24 @@ void init_shaders(Scene *s) {
 }
 
 
-// Work list item 8: the mirror variants of the three passes the screen can be drawn with, compiled
-// on the first M toggle instead of at startup. A page that never asks for reflections keeps its exact
-// programs, its startup compile and its cost; the first toggle pays ~100 ms of shader compile once.
+// Work list item 8: the reflection-ray variants of the three passes the screen can be drawn with,
+// compiled on the first M toggle instead of at startup, so a page that never asks for reflections
+// never pays the compile; the first toggle pays ~100 ms once.
 // LIT_PATH changes nothing in a mode-2 program (it never traces), so one composite variant serves the
 // path toggle as well, and the inline variant serves both because a bounce-off screen never traces.
 void init_reflect_programs(Scene *s) {
   if (s->gpu.refl_ready) return;
-  init_lit_program(s, &s->gpu.lit_refl, lit_face_vs, "#define LIT_MODE 2\n#define LIT_REFLECT\n");
+  init_lit_program(s, &s->gpu.lit_refl, lit_face_vs, "#define LIT_MODE 2\n#define LIT_MATERIAL\n#define LIT_REFLECT\n");
   init_lit_program(s, &s->gpu.lit_refl_night, lit_face_vs,
-                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_REFLECT\n");
-  init_lit_program(s, &s->gpu.lit_inline_refl, lit_face_vs, "#define LIT_MODE 0\n#define LIT_REFLECT\n");
+                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_MATERIAL\n#define LIT_REFLECT\n");
+  init_lit_program(s, &s->gpu.lit_inline_refl, lit_face_vs,
+                   "#define LIT_MODE 0\n#define LIT_MATERIAL\n#define LIT_REFLECT\n");
   init_lit_program(s, &s->gpu.lit_inline_refl_night, lit_face_vs,
-                   "#define LIT_MODE 0\n#define LIT_LIGHTS\n#define LIT_REFLECT\n");
-  init_lit_program(s, &s->gpu.lit_vgi_refl, lit_vgi_refl_vs,
-                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_REFLECT\n");
-  init_lit_program(s, &s->gpu.lit_vgi_refl_night, lit_vgi_refl_vs,
-                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_LIGHTS\n#define LIT_REFLECT\n");
+                   "#define LIT_MODE 0\n#define LIT_LIGHTS\n#define LIT_MATERIAL\n#define LIT_REFLECT\n");
+  init_lit_program(s, &s->gpu.lit_vgi_refl, lit_vgi_mat_vs,
+                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_MATERIAL\n#define LIT_REFLECT\n");
+  init_lit_program(s, &s->gpu.lit_vgi_refl_night, lit_vgi_mat_vs,
+                   "#define LIT_MODE 0\n#define LIT_VERTEX_GI\n#define LIT_LIGHTS\n#define LIT_MATERIAL\n#define LIT_REFLECT\n");
   // A program that failed to compile comes back with id 0 and would draw nothing at all (the light
   // grid taught this: no GL error, just an empty frame), so a failed set leaves the toggle inert
   // and the screen on its plain pass.
@@ -1133,15 +1134,15 @@ void init_reflect_programs(Scene *s) {
 // Work list item 9: the two dusk screen programs that read the reservoir, compiled on the first Y
 // press that selects a sampling mode. Only the composite pass can see the chain (the bounce target
 // has to exist for its aux plane), so that one variant covers bounce on, bounce off, brute force
-// and the path toggle; the mirror variant carries work list item 8's vertex fetch and ray. A page
-// that never presses Y keeps its exact startup compile and the grid's exact programs.
+// and the path toggle; the reflection variant carries work list item 8's ray. A page that never
+// presses Y keeps its exact startup compile and the grid's exact programs.
 void init_ris_programs(Scene *s) {
   if (s->gpu.ris.ready) return;
   if (!ris_init_programs(s)) return;
-  init_lit_program(s, &s->gpu.lit_ris, lit_vs,
-                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_RIS\n");
+  init_lit_program(s, &s->gpu.lit_ris, lit_face_vs,
+                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_RIS\n#define LIT_MATERIAL\n");
   init_lit_program(s, &s->gpu.lit_refl_ris, lit_face_vs,
-                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_RIS\n#define LIT_REFLECT\n");
+                   "#define LIT_MODE 2\n#define LIT_LIGHTS\n#define LIT_RIS\n#define LIT_MATERIAL\n#define LIT_REFLECT\n");
   // A program that failed to compile comes back with id 0 and would draw nothing at all, so a
   // failed set leaves the toggle inert and the screen on the grid program.
   s->gpu.ris.ready = s->gpu.lit_ris.sh.id && s->gpu.lit_refl_ris.sh.id;

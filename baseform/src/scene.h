@@ -9,6 +9,27 @@
 #include <emscripten/emscripten.h>
 #include <math.h>
 
+// Procedural surface grain, evaluated in lit.fs from world position: the style carries no textures.
+typedef enum Grain { GRAIN_NONE, GRAIN_WOOD, GRAIN_BRUSHED, GRAIN_SPECKLE } Grain;
+
+// One surface's response, authored in default.h. albedo is the colour a shape takes when it asks
+// its material for one; shapes that draw from the palette keep their own colour and borrow only the
+// rest. Clearcoat is a weight on a second, fixed-roughness specular layer (varnish, lacquer).
+typedef struct SurfaceMaterial {
+    Vector3 albedo;         // linear rgb
+    float roughness;        // 0 mirror .. 1 chalk
+    float metallic;         // 0 dielectric (F0 0.04) .. 1 metal (F0 = albedo, no diffuse)
+    float clearcoat;        // 0..1 weight of the coat lobe
+    Grain grain;
+    float emit;             // 0..1: the face's albedo times this times light_emit is its radiance
+} SurfaceMaterial;
+
+// The per-face form of a SurfaceMaterial, byte for byte one RGBA8 texel of the corner map, so the upload
+// is a copy. Albedo and emit already travel in the vertex colour.
+typedef struct FaceMaterial {
+    unsigned char roughness, metallic, clearcoat, grain;
+} FaceMaterial;
+
 // Action bits, sampled from raylib keys. BIND_* avoids raylib's KEY_* scancodes.
 // Deadlock default keyboard bindings, not adapted (deadlock.wiki/Movement, keymap.io, Deadlock Bible).
 enum KEYBINDS {
@@ -213,6 +234,7 @@ typedef struct EnemySpec {
     float stop_dist;        // m, centre to centre: it stops closing in at this distance
     float spawn_radius;     // m in front of the player where it appears
     float grey_at_zero;     // 0..1, how far the body colour moves toward grey at 0 hp
+    SurfaceMaterial body;          // the bone capsules' one material, raster and traced alike
 } EnemySpec;
 #define ENEMY_HP 100        // [chosen]
 #define ENEMY_BODY_H 1.75f  // m, Celery Man's height, for the ground collision capsule
@@ -353,16 +375,10 @@ typedef struct Lighting {
     // key flips it and the value only lives in default.h.
     int ray_cap;            // 1 = bounce rays stop at bounce_ray_max, 0 = uncapped
     float bounce_ray_max;   // [chosen] metres a bounce ray or path segment may travel before it counts as a miss
-    // Work list item 8: reflections. One mirror ray per pixel on the materials generate.c marks as
-    // reflective, blended over the shaded surface by that face's own factor. The factor travels in a
-    // per-corner map the world vertex shader reads, so no other program gains a vertex stream, and
-    // the mirror programs are compiled on the first toggle, so the off path keeps its exact shaders.
-    int reflections;        // 1 = trace the mirror ray on reflective faces, 0 = the plain shading
-    float refl_ground;      // [chosen] the wet street: a sheen over every ground cell
-    float refl_window;      // [chosen] a glass pane, still lit by its own emission underneath
-    float refl_metal;       // [chosen] lamp heads, parked car bodies, barrels
-    float refl_water;       // [chosen] the fountain basin's water disc
-    float refl_jade;        // [chosen] polished jade (the agora's cong and bi): a faint sheen, not a mirror
+    // Work list item 8: reflections. One GGX-jittered ray per pixel on faces whose material is
+    // smoother than roughness 0.8, weighted by Fresnel times (1 - roughness). The ray programs are
+    // compiled on the first toggle, so a page that never asks for them never pays the compile.
+    int reflections;        // 1 = trace the reflection ray, 0 = the environment estimate only
     // Work list item 9: importance sampling of the item-3 lights, then ReSTIR spatial and temporal
     // reuse. Every light is a candidate instead of only the four nearest to the town cell, and the
     // screen pass traces one shadow ray for the reservoir's winning light instead of four rays for
@@ -509,10 +525,10 @@ enum TraceMode { TRACE_BVH, TRACE_BRUTE, TRACE_OFF };
 #define VGI_RAW_UNIT 13         // vertex-to-corner map, sampled by the per-vertex tracer
 #define FACE_UNIT 14            // face id plane of the half-resolution bounce, sampled by the face-aware filter
 #define FACE_MAP_UNIT 15        // corner-to-face map, sampled by the face pass's vertex shader
-// Work list item 8: the per-corner reflection factor, read by the screen pass's vertex shader. That
-// pass runs after the half target's filters, and the face-aware filter is the only program that
-// samples FACE_UNIT, so the map borrows that slot and is bound just before the screen pass draws.
-#define REFL_MAP_UNIT FACE_UNIT
+// The per-corner material, read by the screen pass's vertex shader. That pass runs after the half
+// target's filters, and the face-aware filter is the only program that samples FACE_UNIT, so the
+// map borrows that slot and is bound just before the screen pass draws.
+#define MAT_MAP_UNIT FACE_UNIT
 // Work list item 3 reuses the two units the other passes leave alone: WebGL2 guarantees only 16
 // texture units, and no single program samples a light grid, an a-trous aux plane and a variance
 // texture at once. main.c rebinds the lights after the filter chain for the same reason.
@@ -667,11 +683,11 @@ typedef struct Gpu {
     Shader sh_depth;        // world depth prepass: lit.vs with an empty fragment body
     Shader sh_depth_face;   // same prepass with lit_face.vs, so the face pass's EQUAL depth matches exactly
     int depth_face_base_loc;
-    // Work list item 8: the per-vertex GI pass needed its own prepass too. Its vertex shader gained a
-    // fetch, and one extra fetch is enough to move gl_Position by an ulp on Metal, which fails the
-    // EQUAL depth test in horizontal stripes (work list item 2 found the same trap for the face pass).
-    Shader sh_depth_vgi_refl;
-    int depth_vgi_refl_base_loc;
+    // The per-vertex GI pass needs its own prepass too. Its vertex shader fetches the material, and
+    // one extra fetch is enough to move gl_Position by an ulp on Metal, which fails the EQUAL depth
+    // test in horizontal stripes (work list item 2 found the same trap for the face pass).
+    Shader sh_depth_vgi;
+    int depth_vgi_base_loc;
     // The world: traced sun shadow, traced bounce, sky. One program per pass (LIT_INLINE,
     // LIT_HALF, LIT_HALF_AUX, LIT_COMPOSITE), each compiled with only its own path so the
     // half-res bounce does not carry the composite's registers and the composite does not
@@ -695,17 +711,16 @@ typedef struct Gpu {
     struct Lit lit_vgi_night;
     struct Lit lit_face_night;
     struct Lit lit_path_face_night;
-    // Work list item 8: the screen passes with the mirror ray, one per pass the screen can be drawn
-    // with (composite, inline, per-vertex inline) in day and dusk form. They are compiled on the
-    // first M toggle, so a page that never asks for reflections never pays for them, and the
-    // programs the off path draws are byte for byte the ones it drew before.
+    // Work list item 8: the screen passes with the reflection ray, one per pass the screen can be
+    // drawn with (composite, inline, per-vertex inline) in day and dusk form. They are compiled on
+    // the first M toggle, so a page that never asks for reflections never pays for them.
     struct Lit lit_refl;
     struct Lit lit_inline_refl;
     struct Lit lit_vgi_refl;
     struct Lit lit_refl_night;
     struct Lit lit_inline_refl_night;
     struct Lit lit_vgi_refl_night;
-    Texture2D refl_map;     // R32F, one texel per mesh corner: its flat face's reflection factor
+    Texture2D mat_map;      // RGBA8, one texel per mesh corner: its flat face's FaceMaterial
     int refl_ready;         // 1 once the six programs above exist
     unsigned int sky_ubo;   // the Sky uniform block (SkyBlock), bound at binding point 0
     LightGrid light_grid;
@@ -844,7 +859,7 @@ typedef struct World {
     Tri *tris;              // heap, MAX_TRIANGLES entries, filled once by generate.c
     int tri_count;
     int face_count;         // flat faces: a quad counts once here, its two triangles in tri_count
-    float *face_refl;       // heap, one per flat face: the share of its shading that is the mirror ray
+    FaceMaterial *face_mat; // heap, one per flat face
     Convex *solids;         // heap, one convex collision solid per generated shape
     int solid_count;
     int solid_cap;

@@ -80,8 +80,10 @@ static void bones_update(Scene *s) {
     if (!e->live) continue;
     CeleryPose p;
     celery_pose(e->anim_t + s->move.accum, e->feet, e->face, &p);
-    // [chosen] zombie red; fades toward grey with health
-    Vector3 c = e->hit_t > 0.0f ? (Vector3){ 1, 1, 1 } : enemy_health_col((Vector3){ 0.85f, 0.18f, 0.14f }, e->hp);
+    // The body material's albedo in display space, faded toward grey with health.
+    const Vector3 a = DEFAULT_ENEMIES.body.albedo;
+    Vector3 full = { powf(a.x, 1.0f / 2.2f), powf(a.y, 1.0f / 2.2f), powf(a.z, 1.0f / 2.2f) };
+    Vector3 c = e->hit_t > 0.0f ? (Vector3){ 1, 1, 1 } : enemy_health_col(full, e->hp);
     g_bones.col[0] = c.x; g_bones.col[1] = c.y; g_bones.col[2] = c.z;
     Vector3 lo = p.joint[BONE_FIRST], hi = lo;
     for (int j = BONE_FIRST; j < 30; j++) {
@@ -166,12 +168,10 @@ static Matrix draw_scene(Scene *s, Camera3D cam, int half) {
     rlDisableDepthMask(); rlDisableBackfaceCulling();
     DrawModel(s->gpu.sky, cam.position, 1.0f, WHITE);
     rlEnableBackfaceCulling(); rlEnableDepthMask();
-    // Work list item 8: the screen pass's vertex shader reads the per-corner reflection factor, and
-    // the draw path's #defines reach only the fragment source, so the fetch runs in every world
-    // program. The map is therefore bound every frame, not just while the toggle is on: a vertex
-    // fetch from an unbound unit is undefined, and the map is a bind here, not a pass.
-    rlActiveTextureSlot(REFL_MAP_UNIT);
-    if (s->gpu.refl_map.id) rlEnableTexture(s->gpu.refl_map.id); else rlDisableTexture();
+    // The screen pass's vertex shader reads the per-corner material in every screen program, so
+    // the map is bound every frame: a vertex fetch from an unbound unit is undefined.
+    rlActiveTextureSlot(MAT_MAP_UNIT);
+    if (s->gpu.mat_map.id) rlEnableTexture(s->gpu.mat_map.id); else rlDisableTexture();
     rlActiveTextureSlot(0);
     draw_world(s, cam, half ? LIT_COMPOSITE : LIT_INLINE);
     draw_knife(s);

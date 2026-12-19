@@ -15,10 +15,9 @@ layout(location = 1) out vec4 fragAux;   // rgb shading normal, a view distance
 layout(location = 2) out vec4 fragFace;  // r = flat face id, exact in R32F (work list item 2)
 flat in float v_face;
 #endif
-#ifdef LIT_REFLECT
-// Work list item 8: the flat face's mirror strength, fetched from the corner map by the vertex
-// shader. 0 means the face traces nothing, so the branch below costs only the faces that ask.
-flat in float v_refl;
+#ifdef LIT_MATERIAL
+// The flat face's material from the corner map: roughness, metallic, clearcoat, grain id / 255.
+flat in vec4 v_mat;
 #endif
 
 uniform float u_exposure;
@@ -150,27 +149,103 @@ vec3 sunShadowDir() {
     return normalize(L + r * (cos(ang) * t + sin(ang) * b));
 }
 
+// Clearcoat is a thin varnish over the base: one fixed, near-smooth roughness is what makes it read
+// as a separate gloss above a rough wood or paint rather than a second base lobe.
+const float COAT_ROUGHNESS = 0.1;
+// Past this roughness the GGX lobe is so wide that one traced ray is noise, not a reflection, and
+// the environment estimate is already the right answer.
+const float REFLECT_MAX_ROUGHNESS = 0.8;
+
+float ggxD(float ndh, float a) {
+    float a2 = a * a;
+    float d = ndh * ndh * (a2 - 1.0) + 1.0;
+    return a2 / (PI * d * d);
+}
+
+// Height-correlated Smith G folded with the 1 / (4 ndl ndv) of the microfacet BRDF.
+float smithVis(float ndl, float ndv, float a) {
+    float a2 = a * a;
+    float gv = ndl * sqrt(ndv * ndv * (1.0 - a2) + a2);
+    float gl = ndv * sqrt(ndl * ndl * (1.0 - a2) + a2);
+    return 0.5 / max(gv + gl, 1e-5);
+}
+
+vec3 schlick(vec3 f0, float c) { return f0 + (1.0 - f0) * pow(1.0 - c, 5.0); }
+
+// Karis's analytic fit of the split-sum environment BRDF: the directional albedo of the specular
+// lobe without a lookup texture, so the environment term costs a handful of ALU.
+vec3 envBRDF(vec3 f0, float r, float ndv) {
+    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+    const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+    vec4 r4 = r * c0 + c1;
+    float a004 = min(r4.x * r4.x, exp2(-9.28 * ndv)) * r4.x + r4.y;
+    vec2 ab = vec2(-1.04, 1.04) * a004 + r4.zw;
+    return f0 * ab.x + ab.y;
+}
+
+// Procedural grain from world position, so the style stays texture-free. The pattern runs in the
+// face's own plane (horizontal tangent on walls, x on floors) and fades out once one period is
+// smaller than a pixel, where it would only shimmer.
+void applyGrain(int grain, vec3 p, vec3 n, inout vec3 alb, inout float rough) {
+    if (grain == 0) return;
+    vec3 t = abs(n.y) < 0.9 ? normalize(vec3(-n.z, 0.0, n.x)) : vec3(1.0, 0.0, 0.0);
+    vec3 b = cross(n, t);
+    vec2 uv = vec2(dot(p, t), dot(p, b));
+    float s, f;
+    if (grain == 1) {
+        // Wood: growth rings as bands across the plank, warped by low-frequency noise along it.
+        float w = uv.y * 9.0 + 2.5 * vnoise(uv * vec2(0.7, 4.0));
+        float ring = fract(w);
+        s = mix(0.5, -1.0, smoothstep(0.55, 0.95, ring)) + 0.4 * (vnoise(uv * vec2(1.5, 40.0)) - 0.5);
+        f = fwidth(w);
+    } else if (grain == 2) {
+        // Brushed: fine streaks along the tangent, nearly constant along it, random across it.
+        float w = uv.y * 120.0;
+        s = 2.0 * vnoise(vec2(uv.x * 1.5, w)) - 1.0;
+        f = fwidth(w);
+    } else {
+        // Speckle: independent cells, like aggregate in stone or flecks in a glaze.
+        vec2 c = floor(uv * 50.0);
+        s = 2.0 * hash(c) - 1.0;
+        f = fwidth(uv.x * 50.0) + fwidth(uv.y * 50.0);
+    }
+    s = clamp(s, -1.0, 1.0) * (1.0 - smoothstep(0.35, 1.0, f));
+    alb *= 1.0 + 0.15 * s;
+    rough = clamp(rough + 0.1 * s, 0.0, 1.0);
+}
+
 #ifdef LIT_REFLECT
-// Work list item 8: one mirror ray per pixel, through the same closest_hit walk and the same hit
-// shading the bounce uses. The normal is flat per face, so the reflected image is exact instead of
-// a blurred gloss, and one ray is enough: no noise, so nothing has to be filtered or accumulated.
-vec3 reflectionRadiance(vec3 p, vec3 n, float eps) {
-    vec3 rd = reflect(normalize(p - viewPos), n);
+// Work list item 8: one reflection ray per pixel through the same closest_hit walk and the same hit
+// shading the bounce uses. The direction is a GGX sample of the lobe, so a rough surface blurs its
+// reflection; the per-frame seed lets TAA or SVGF average the jitter into a gloss.
+vec3 reflectionRadiance(vec3 p, vec3 n, float eps, float rough) {
+    vec3 v = normalize(viewPos - p);
+    float a = rough * rough;
+    vec2 fs = vec2(float(u_frame)) * vec2(13.0, 7.0);
+    float u1 = ign(gl_FragCoord.xy + vec2(59.0, 11.0) + fs);
+    float u2 = ign(gl_FragCoord.xy + vec2(5.0, 83.0) + fs);
+    float phi = 2.0 * PI * u1;
+    float ct = sqrt((1.0 - u2) / (1.0 + (a * a - 1.0) * u2));
+    float st = sqrt(max(1.0 - ct * ct, 0.0));
+    vec3 t = normalize(abs(n.y) < 0.99 ? cross(vec3(0.0, 1.0, 0.0), n) : cross(vec3(1.0, 0.0, 0.0), n));
+    vec3 h = st * cos(phi) * t + st * sin(phi) * cross(n, t) + ct * n;
+    vec3 rd = reflect(-v, h);
+    // A sample below the surface would trace into the face itself; the mirror direction stands in.
+    if (dot(rd, n) <= 0.0) rd = reflect(-v, n);
     vec3 ro = p + n * eps;
-    float t;
+    float th;
     // Work list item 7's cap applies here too: a reflection that finds no surface this close is sky.
-    int j = closest_hit(ro, rd, t, u_ray_max);
-    // One deterministic ray per pixel off a flat face, so the discs and halos show as a steady
-    // reflection, not noise: the mirror keeps the visible sky.
+    int j = closest_hit(ro, rd, th, u_ray_max);
+    // The visible sky, discs and halos included: a smooth face reflects what the camera would see.
     if (j < 0) return toLinear(skyCol(rd)) * u_sky_gain;
-    vec3 hp = ro + rd * t;
+    vec3 hp = ro + rd * th;
     vec3 hn = tri_normal(j);
     if (dot(hn, -rd) < 0.0) hn = -hn;
     vec3 L = u_key_dir;
     float ndl = max(dot(hn, L), 0.0);
     float he = 1e-3 + 1e-4 * length(hp - viewPos);
     // Sun with its own shadow ray (so work list item 4's disk reaches the reflection too) plus the
-    // same flat sky fill the primary surface gets, so a mirrored wall is not a hole in a lit scene.
+    // same flat sky fill the primary surface gets, so a reflected wall is not a hole in a lit scene.
     float vis = (u_trace_mode != 2 && ndl > 0.0 && !occluded(hp + hn * he, sunShadowDir())) ? 1.0 : 0.0;
     vec3 sky = toLinear(skyLight(normalize(vec3(0.0, 0.35, 0.4)))) * u_sky_gain;
     return toLinear(tri_albedo(j)) * (u_key * (ndl * vis / PI) + sky);
@@ -350,7 +425,6 @@ void main() {
     float eps = 1e-3 + 1e-4 * dist;
 
     float vis = (ndl > 0.0 && u_trace_mode != 2 && LIT_MODE != 1 && occluded(v_wp + n * eps, sunShadowDir())) ? 0.0 : 1.0;
-    vec3 direct = alb * u_key * (ndl * vis / PI);
     // A vertical face sees mostly the bright horizon, not the zenith: flat ambient for bounce off,
     // and the stand-in for a vertex the per-vertex tracer has not reached yet.
     vec3 ambient = toLinear(skyLight(normalize(vec3(0.0, 0.35, 0.4)))) * u_sky_gain;
@@ -379,6 +453,33 @@ void main() {
 #endif
         fragColor = vec4(bounce, dist); return;
     }
+
+#ifdef LIT_MATERIAL
+    float rough = v_mat.r, metal = v_mat.g, coat = v_mat.b;
+    applyGrain(int(v_mat.a * 255.0 + 0.5), v_wp, n, alb, rough);
+#else
+    float rough = 1.0, metal = 0.0, coat = 0.0;
+#endif
+    // The floor keeps the GGX peak (1 / (PI a^2)) finite for a mirror-flat face under the sun disk.
+    rough = max(rough, 0.04);
+    float a = rough * rough, ac = COAT_ROUGHNESS * COAT_ROUGHNESS;
+    vec3 V = normalize(viewPos - v_wp);
+    float ndv = max(dot(n, V), 1e-4);
+    vec3 f0 = mix(vec3(0.04), alb, metal);
+    vec3 diffAlb = alb * (1.0 - metal);
+
+    // Sun: diffuse plus the GGX base lobe, both under the coat's Fresnel, plus the coat lobe.
+    vec3 direct = vec3(0.0);
+    if (ndl > 0.0 && vis > 0.0) {
+        vec3 H = normalize(u_key_dir + V);
+        float ndh = max(dot(n, H), 0.0), vdh = max(dot(V, H), 0.0);
+        vec3 F = schlick(f0, vdh);
+        vec3 base = diffAlb * (1.0 - F) / PI + F * (ggxD(ndh, a) * smithVis(ndl, ndv, a));
+        float fc = coat * schlick(vec3(0.04), vdh).x;
+        float coatSpec = fc * ggxD(ndh, ac) * smithVis(ndl, ndv, ac);
+        direct = u_key * ndl * (base * (1.0 - fc) + coatSpec);
+    }
+    vec3 emitted = vec3(0.0);
 #ifdef LIT_LIGHTS
     // The primary's own lights, only on the passes that reach the screen: the half pass returned
     // above, so no bounce texel pays for them. Emission is the face's albedo times the vertex
@@ -388,27 +489,31 @@ void main() {
     // 4.6 ms (1.45 -> 6.04 over the baseline) for a 0.005 RMSE change: the bounce hits are spread
     // over the whole town, so their shadow rays miss the node and triangle texture caches that the
     // primary's coherent rays hit. The lamps light the surfaces the camera sees; the indirect term
-    // keeps the moon and the dusk sky.
+    // keeps the moon and the dusk sky. A metal has no diffuse response, so it takes none of it.
 #ifdef LIT_RIS
-    direct += risLight(v_wp, n, eps);
+    direct += risLight(v_wp, n, eps) * (1.0 - metal);
 #else
-    direct += lightGrid(v_wp, n, eps);
+    direct += lightGrid(v_wp, n, eps) * (1.0 - metal);
 #endif
-    direct += toLinear(v_col.rgb) * (v_col.a * u_light_emit);
+    emitted = toLinear(v_col.rgb) * (v_col.a * u_light_emit);
 #endif
 
-    vec3 lit = direct + alb * bounce;
+    // Environment: the bounce estimate is the incoming radiance for every lobe; a traced reflection
+    // replaces it by (1 - roughness), so a glossy face shows its surroundings and a rough one does not.
+    vec3 kS = envBRDF(f0, rough, ndv);
+    float fcEnv = coat * schlick(vec3(0.04), ndv).x;
+    vec3 envBase = bounce, envCoat = bounce;
 #ifdef LIT_REFLECT
-    // Work list item 8: blend the mirror in by the face's own factor. The emissive term is taken out
-    // of the blend and added back, so a lit window still glows through its own reflection.
-    if (v_refl > 0.0) {
-        vec3 keep = vec3(0.0);
-#ifdef LIT_LIGHTS
-        keep = toLinear(v_col.rgb) * (v_col.a * u_light_emit);
-#endif
-        lit = mix(lit - keep, reflectionRadiance(v_wp, n, eps), clamp(v_refl, 0.0, 1.0)) + keep;
+    // A coated face spends its one ray on the sharp coat lobe, which is the reflection the eye reads.
+    float rayRough = coat > 0.0 ? COAT_ROUGHNESS : rough;
+    if (rayRough < REFLECT_MAX_ROUGHNESS) {
+        vec3 refl = reflectionRadiance(v_wp, n, eps, rayRough);
+        if (rough < REFLECT_MAX_ROUGHNESS) envBase = mix(bounce, refl, 1.0 - rough);
+        envCoat = refl;
     }
 #endif
+    vec3 baseEnv = diffAlb * (1.0 - kS) * bounce + kS * envBase;
+    vec3 lit = direct + baseEnv * (1.0 - fcEnv) + fcEnv * envCoat + emitted;
     vec3 c = pow(aces(lit * u_exposure), vec3(1.0 / 2.2));
     float fog = 0.82 * (1.0 - exp(-dist * 0.0085));
     vec3 hz = skyFog(normalize(vec3(v_wp.x - viewPos.x, 0.0, v_wp.z - viewPos.z)));

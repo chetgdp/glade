@@ -228,10 +228,10 @@ void vgi_bind(Scene *s) {
 // Depth-only prepass with the per-vertex pass's own vertex shader, so the shading pass that follows
 // with depth EQUAL transforms every vertex with the same source and the same arithmetic.
 void vgi_draw_depth(Scene *s) {
-  Shader sh = s->gpu.sh_depth_vgi_refl;
+  Shader sh = s->gpu.sh_depth_vgi;
   for (int i = 0; i < s->world.model_count; i++) {
     int base = i * MESH_CHUNK_TRIS * 3;
-    SetShaderValue(sh, s->gpu.depth_vgi_refl_base_loc, &base, SHADER_UNIFORM_INT);
+    SetShaderValue(sh, s->gpu.depth_vgi_base_loc, &base, SHADER_UNIFORM_INT);
     s->world.models[i].materials[0].shader = sh;
     DrawModel(s->world.models[i], (Vector3){ 0, 0, 0 }, 1.0f, WHITE);
   }

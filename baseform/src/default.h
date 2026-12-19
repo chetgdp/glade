@@ -157,6 +157,9 @@ static const EnemySpec DEFAULT_ENEMIES = {
     .stop_dist = 1.6f,     // [chosen] m: stops just outside knife reach's inner edge, close enough to stab
     .spawn_radius = 8.0f,  // [chosen] m: in view around the player, a couple of seconds of walking away
     .grey_at_zero = 1.0f,  // [chosen] fully grey when hp reaches 0, so the colour alone reads the health
+    // [chosen] zombie red (display 0.85 0.18 0.14), a rough dielectric: skin, not plastic
+    .body = { .albedo = { 0.70f, 0.023f, 0.013f }, .roughness = 0.6f, .metallic = 0.0f, .clearcoat = 0.0f,
+              .grain = GRAIN_NONE, .emit = 0.0f },
 };
 
 // Flat albedo palette: few, saturated hues, so colour bounce reads once the tracer lands.
@@ -170,6 +173,34 @@ static const Color DEFAULT_PALETTE[] = {
     { 148,  54,  60, 255 },   // brick
     {  62,  78, 150, 255 },   // cobalt
 };
+
+// Surface materials, stamped per flat face by generate.c through material_faces(). Albedo is linear
+// and only used by shapes that ask for it; palette shapes keep their palette colour.
+// The street is everything's default: rough stone with no reflection ray worth tracing.
+static const SurfaceMaterial MAT_MATTE = { { 0.5f, 0.5f, 0.5f }, 0.9f, 0.0f, 0.0f, GRAIN_NONE, 0.0f };
+// [chosen] wet flagstones: the stone stays rough, a thin water film is the coat, so the sheen grows
+// toward grazing angles; at 0.5 the coat's grazing Fresnel lands near the old 0.22 mirror factor
+static const SurfaceMaterial MAT_WET_STONE = { { 0.5f, 0.5f, 0.5f }, 0.7f, 0.0f, 0.5f, GRAIN_SPECKLE, 0.0f };
+// [chosen] a lit pane: smooth glass over its own emission (was refl 0.35 + emit 200)
+static const SurfaceMaterial MAT_WINDOW = { { 0.9f, 0.8f, 0.5f }, 0.05f, 0.0f, 0.0f, GRAIN_NONE, 200.0f / 255.0f };
+// [chosen] enamelled or painted steel (was refl 0.65): a dielectric paint under a full lacquer coat
+static const SurfaceMaterial MAT_PAINTED_METAL = { { 0.5f, 0.5f, 0.5f }, 0.4f, 0.0f, 1.0f, GRAIN_NONE, 0.0f };
+// [chosen] the lamp head: painted metal that glows by itself
+static const SurfaceMaterial MAT_LAMP_HEAD = { { 0.9f, 0.8f, 0.5f }, 0.4f, 0.0f, 1.0f, GRAIN_NONE, 1.0f };
+// [chosen] a plain emitter: lamps on the agora and the vertical court
+static const SurfaceMaterial MAT_EMITTER = { { 0.9f, 0.8f, 0.5f }, 0.9f, 0.0f, 0.0f, GRAIN_NONE, 1.0f };
+// [chosen] still water (was refl 0.75): the smoothest surface in the plaza
+static const SurfaceMaterial MAT_WATER = { { 0.02f, 0.15f, 0.21f }, 0.02f, 0.0f, 0.0f, GRAIN_NONE, 0.0f };
+// [chosen] polished nephrite (was refl 0.12): a soft sheen, no coat
+static const SurfaceMaterial MAT_JADE = { { 0.3f, 0.5f, 0.35f }, 0.3f, 0.0f, 0.0f, GRAIN_SPECKLE, 0.0f };
+// [chosen] weathered bronze (the agora's tripods and trees, was refl 0.65): a true metal, half rough
+static const SurfaceMaterial MAT_BRONZE = { { 0.5f, 0.4f, 0.25f }, 0.45f, 1.0f, 0.0f, GRAIN_SPECKLE, 0.0f };
+// [chosen] demo: bare oak, rough with visible rings
+static const SurfaceMaterial MAT_OAK = { { 0.30f, 0.16f, 0.07f }, 0.75f, 0.0f, 0.0f, GRAIN_WOOD, 0.0f };
+// [chosen] demo: varnished walnut, the same rings under a clear coat
+static const SurfaceMaterial MAT_VARNISHED_WOOD = { { 0.16f, 0.08f, 0.035f }, 0.6f, 0.0f, 1.0f, GRAIN_WOOD, 0.0f };
+// [chosen] demo: brushed stainless steel (F0 ~0.56), streaked along the brush direction
+static const SurfaceMaterial MAT_BRUSHED_STEEL = { { 0.56f, 0.57f, 0.58f }, 0.35f, 1.0f, 0.0f, GRAIN_BRUSHED, 0.0f };
 
 // The key light's radiance comes from DEFAULT_SKY; the sky fill only has to keep shadowed faces readable.
 static const Lighting DEFAULT_LIGHTING = {
@@ -234,16 +265,9 @@ static const Lighting DEFAULT_LIGHTING = {
     .taa_var_gamma = 1.0f,      // [chosen] mode 2: one standard deviation either side of the 3x3 YCoCg mean (2.5 measured worse: the Catmull-Rom loop feeds noise back)
     .taa_edge_tol = 0.02f,      // [chosen] mode 2: a 2% view-distance step in the 3x3 switches the history fetch to one texel
     .taa_edge_ratio = 0.3f,     // [chosen] mode 3: second depth difference over the first marks a silhouette (a grazing plane measures ~0.02-0.2, a step ~1)
-    // Work list item 8: reflections. generate.c stamps one factor per flat face (a wet street cell,
-    // a glass pane, a metal prop) and the screen pass traces one mirror ray per pixel there, blending
-    // it over the shaded surface. A face at 0 traces nothing, so only the authored materials pay. The
-    // M key flips the whole thing and these factors live only here.
-    .reflections = 0,           // [chosen] the diffuse-only image stays the default
-    .refl_ground = 0.22f,       // [chosen] a wet street sheen: strong enough to read as water on the flagstones, weak enough to keep the ground's own colour
-    .refl_window = 0.35f,       // [chosen] glass reflects a third of what it shows and keeps its emission on top (night windows stay the brightest thing in frame)
-    .refl_metal = 0.65f,       // [chosen] painted metal: a lamp head and a car roof read as polished without becoming a perfect mirror
-    .refl_water = 0.75f,       // [chosen] the fountain basin is the one near-mirror in the plaza, and the demo of the item
-    .refl_jade = 0.12f,        // [chosen] polished nephrite: a sheen that picks up the sky, well under painted metal
+    // Work list item 8: reflections. generate.c stamps a SurfaceMaterial per flat face and the screen pass
+    // traces one GGX-jittered ray per pixel on faces smoother than roughness 0.8. The M key flips it.
+    .reflections = 0,           // [chosen] the environment estimate stays the default
     // Work list item 9: importance sampling of those lights, then ReSTIR's spatial and temporal
     // reuse. Mode 0 draws the item-3 grid's four shadow rays, so the L image and its cost stay
     // exactly what they were; the Y key cycles the modes while L is on.
