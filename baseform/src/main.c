@@ -394,7 +394,7 @@ static void frame(void) {
     float sy = sinf(s->player.yaw), cy = cosf(s->player.yaw);
     RigMove mv = { s->move.grounded, s->player.vel.y, s->params.jump_speed,
                    s->player.vel.x * sy - s->player.vel.z * cy, s->player.vel.x * cy + s->player.vel.z * sy,
-                   s->move.mode == MODE_WALK && s->move.crouching };
+                   s->move.mode == MODE_WALK && s->move.crouching, s->move.mode == MODE_WALK && s->move.sliding };
     player_rig_pose(&s->bvh, g_rig_trace, g_rig_feet, s->player.yaw, g_rig, (float)GetTime(), &mv);
   }
   else player_rig_untrace(&s->bvh);

@@ -124,9 +124,16 @@ JUMP_SRC, JUMP_LIFT, JUMP_LAND, JUMP_END = f"{clips}/jump/jump_02.npz", 42, 58, 
 #          (`clip_tool.py cut ... 43 43 --pin`).
 # Source take: anim/raw/crouch_s2/crouch_s2_00.npz (Kimodo, seed 2, sample 0 of 2, 5 s; prompt not
 # kept with the file).
+#   SLIDE  a kneeling hold, a loop without travel, shown while the game slides: clips/anim/slide.npz
+#          (`clip_tool.py loop --still --a 94 --b 114 --lean 18 --low 0.04`: the take kneels upright
+#          on both knees; the cut leans it back 18 degrees from the knees up and sets the knee
+#          joints 4 cm over the ground).
+# Source take: anim/raw/kneeslide_s1/kneeslide_s1_00.npz (Kimodo, seed 1, sample 0 of 2, 4 s; prompt
+# not kept with the file).
 CLIPS = [("DANCE", f"{clips}/dance1.npz", 0, None), ("STAND", JUMP_SRC, 0, 0), ("JUMP", JUMP_SRC, JUMP_LIFT, JUMP_END),
          ("WALK", f"{clips}/anim/walk.npz", 0, None), ("UPHILL", f"{clips}/anim/uphill.npz", 0, None),
-         ("CROUCH", f"{clips}/anim/crouch.npz", 0, None), ("CROUCH_IDLE", f"{clips}/anim/crouch_idle.npz", 0, 0)]
+         ("CROUCH", f"{clips}/anim/crouch.npz", 0, None), ("CROUCH_IDLE", f"{clips}/anim/crouch_idle.npz", 0, 0),
+         ("SLIDE", f"{clips}/anim/slide.npz", 0, None)]
 
 def load(path, a, b):
     d = np.load(path)

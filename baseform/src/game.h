@@ -110,8 +110,8 @@ void player_rig_init(void);
 void player_rig_reset(void);  // after bvh_upload: the body's rows in the new textures are empty
 enum { RIG_HIDDEN, RIG_LIVE, RIG_CLIP, RIG_TPOSE };
 // What RIG_LIVE reads of the movement: vf, vr = the velocity along the view's yaw and to its right, m/s;
-// crouch = the game's crouch state (not the slide).
-typedef struct RigMove { int grounded; float vy, jump_speed, vf, vr; int crouch; } RigMove;
+// crouch = the game's crouch state (not the slide); slide = the game's ground slide.
+typedef struct RigMove { int grounded; float vy, jump_speed, vf, vr; int crouch, slide; } RigMove;
 // Once per frame while the body shows, before anything traces: poses the joints and, with trace
 // set and the pose changed, writes the skinned triangles and their boxes into the body's rows of
 // the world's node and triangle textures. mode: RIG_LIVE follows mv (walk, jump, flight, landing),

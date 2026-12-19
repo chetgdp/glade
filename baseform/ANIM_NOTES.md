@@ -220,3 +220,82 @@ of the uphill setup (9c6fee5). Not committed.
 - The source take's prompt is not stored with the file.
 - Foot slide was measured on the clip, not in the game. First person view not checked.
 - No automated test: the rig links only into the web build.
+
+## Slide
+Pose for the game's ground slide (`move.sliding` in `update.c`: plain Ctrl on the ground, Ctrl
+during a ground dash, a landing with Ctrl held). On top of the crouch setup (64469cf). Not committed.
+
+### What
+- Clip `SLIDE` (20 frames, a loop without travel) added to `CLIPS` in `bake_soma77.py`; header adds
+  `SOMA77_CLIP_SLIDE`. Clips now: DANCE 150, STAND 1, JUMP 29, WALK 21, UPHILL 24, CROUCH 36,
+  CROUCH_IDLE 1, SLIDE 20 (282 frames).
+- Source: an existing Kimodo take, `~/sequences/soma/kimodo/anim/raw/kneeslide_s1/kneeslide_s1_00.npz`
+  (seed 1, sample 0, 4 s). Nothing new was generated. The take drops onto both knees and stays
+  there, upright, in place. It is a knee slide: knees ahead, shins and feet behind on the ground.
+- Cut: `anim/clip_tool.py loop --still --a 94 --b 114 --lean 18 --low 0.04` -> `anim/slide.npz`.
+  Frames 94-114 are the search's pick for a hold of 20 to 45 frames (seam 1.9 cm before the fade,
+  0.4 cm after; the joints move at most 2.4 cm over the loop: breathing and a little arm sway).
+- Edited by hand, through two new options of `clip_tool.py`: `--lean 18` turns the hips' rotation
+  back by 18 degrees and takes the same turn out of the two knee joints, so thighs, torso and
+  head lean back and the shins stay on the ground (the take kneels with the thighs vertical, which
+  reads as kneeling, not sliding). `--low 0.04` puts the loop's lowest joint, a knee, 4 cm over
+  the ground (the take has it 2.4 cm under). Head joint at 1.09 m; the game's slide eye height is 1.1 m.
+- The 12 takes named for this: the 4 `slide_s*` walk backward upright (1.0-1.5 m/s, hips 0.84 m
+  and up), no slide in them. Of the 4 `kneeslide_s*`: `s1_01` sits on the heels with the knee
+  joints 13 cm under the ground, `s2_01` kneels bent forward with a knee 10 cm under, `s2_00` is
+  the same upright kneel as the pick with the knees 4.5 cm under. No take has a legs-first slide.
+- The file a killed run had left at `anim/slide.npz` (50 frames of `kneeslide_s1_01`, the one with
+  the knees under the ground) is kept at `/tmp/s77/slide_prev_killed_run.npz`.
+- State machine (`live_pose`): new state slide, ahead of every other ground state, while the
+  game's slide flag is set and for 0.04 s after it (5 ticks: a tick in the air clears the flag
+  and the landing tick sets it again, as on the grounded flicker of slopes). The loop plays in
+  time. The body faces the motion as in walk (sliding backward it keeps facing the view); with no
+  speed (held against a wall) the facing stays. The walk's phase stands still. 0.1 s cross-fade
+  in and out; leaving at speed goes to walk, otherwise to ground or crouch.
+- `RigMove` gains `slide` (`mode == MODE_WALK && move.sliding`), filled in `main.c`.
+- `record_gameplay.py`, movement code: unchanged.
+
+### Measured
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0; warnings are the 6 `FENV_ACCESS`
+  ones and emcc's binaryen version notice, as before. `baseform.html` 643,223 -> 649,429 bytes
+  (+1.0 %); `scene.wasm.js` 640,665 -> 646,871. New data: 20 frames * 192 bytes = 3,840.
+- Per frame: one add and one compare more; the pose cost in the slide is the walk's.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync`,
+  64469cf build and this one served side by side, three windows per page, two rounds (baseline
+  170-182): standing (2.5 s windows) 171-174, before 172-174; Ctrl held from the stand, sliding
+  across the terrain (1.5 s windows) 168-179, before 169-179; the same with `cam3=3` 167-178,
+  before 169-179. The windows under 170 are the first ones of the slide in both builds.
+- Bake check: FK against `posed_joints` 0.08 mm.
+
+### Proof
+- `recordings/anim_slide.mp4` (default scene, `?hud=0&cam3=3`, 14.1 s): run and slide forward,
+  run on, run backward and slide backward, plain Ctrl from the stand, strafe right and slide
+  (body toward the camera), then A + Shift and Ctrl 150 ms later (dash slide to the left).
+  `recordings/anim_slide.png`: in the first slide.
+  Script: `"600 +w 600 +Control 700 shot:recordings/anim_slide.png 500 -Control 500 -w 900 +s 500 +Control 800 -Control -s 900 +Control 1100 -Control 900 +d 500 +Control 900 -Control -d 900 +a 300 +Shift 150 +Control -Shift 900 -Control 400 -a 1000"`.
+  Checked on a contact sheet of the video at 3 frames per second and the still. An earlier
+  recording of this run slid up the ramp and stayed in the pose against a wall.
+- The recordings of the same name from the killed run are replaced; copies in `/tmp/s77/sl/old/`.
+
+### Gaps
+- It is a knee slide, not the legs-first slide of a shooter; no take on disk has one, and none was
+  hand-keyed from nothing. The lean is a hand edit of the take (above).
+- No entry or exit motion: the 0.1 s fade drops the run onto the knees and stands it up again.
+  The take's own drop to the knees (its first 40 frames) is not used.
+- The arms hang at the sides; no hand reaches for the ground or for balance.
+- Nearly a still: 2.4 cm of motion in the loop. Speed, steering (A/D bends the path) and the slide
+  jump do not change the pose.
+- Slopes: the shins lie flat for level ground; on a ramp the knees sink or the feet float. The
+  first recording crossed a ramp; not measured.
+- The 0.04 s hold after the flag was reasoned from the tick order, not provoked: no run showed
+  the flicker with or without it. It delays the way out of the slide by that much.
+- Sliding backward the body kneels facing the view and travels feet first.
+- Slide jump (Space in the slide) goes to the jump clip's flight frames through the fade; a
+  landing with Ctrl held shows the landing or walk pose for up to a frame before the slide. Not recorded.
+- The dash before a dash slide still shows the run cycle.
+- Ground contact was checked by eye on the still only. First person view not checked: the knees
+  and thighs lie ahead of the eye and may enter the view.
+- The source take's prompt is not stored with the file.
+- `clip_tool.py` is outside the repo (`~/sequences/soma/kimodo/anim/`); its copy from before this
+  change is at `/tmp/s77/sl/clip_tool.before.py`.
+- No automated test: the rig links only into the web build.
