@@ -636,3 +636,96 @@ ground, once per airtime, velocity set to 17 m/s straight down). On top of the d
 - `clip_tool.py` is outside the repo (`~/sequences/soma/kimodo/anim/`); its copy from before this
   change is at `/tmp/s77/dd/clip_tool.before.py`.
 - No automated test: the rig links only into the web build.
+
+## Air jump
+Pose for the game's air jump (`air.jumps` in `update.c`: Space off the ground with no wall to jump
+from, once per airtime, 1 stamina, `vel.y` set to `jump_speed`, 5.6 m/s; 0.23 s up to the apex).
+On top of the down dash setup (82ec698). Not committed.
+
+### What
+- Clip `AJUMP` (17 frames, not a loop) added to `CLIPS` in `bake_soma77.py`; header adds
+  `SOMA77_CLIP_AJUMP`. Clips now: DANCE 150, STAND 1, JUMP 29, WALK 21, UPHILL 24, CROUCH 36,
+  CROUCH_IDLE 1, SLIDE 20, GDASH 21, ADASH 15, DJUMP 11, DDASH 7, AJUMP 17 (353 frames).
+- Source: an existing Kimodo take, `~/sequences/soma/kimodo/anim/raw/airjump_s2/airjump_s2_00.npz`
+  (seed 2, sample 0, 3 s). Nothing new was generated and nothing was hand-keyed. The take is a tuck
+  jump on the spot: a squat, a stretched take-off with the arms going up and out, both knees drawn
+  up to the chest and apart at the top, the legs let down again for the landing.
+- Cut: `anim/clip_tool.py cut ... 25 41 --flight --pin` -> `anim/airjump.npz`: from the stretched
+  body with the toes at the ground (25) through the tuck (32-34) to the legs nearly straight again
+  (41). `--flight` takes a ballistic arc out of the hips, so they stay at 1.03-1.11 m and the feet
+  come up under the body: the lowest joint rides up to 0.53 m over the capsule's bottom in the tuck
+  (frame 8 of 0..16, the middle). The largest joint step between frames is 20 cm. The take's
+  heading stays within 1 to 6 degrees; left as generated.
+- Of the 4 `airjump_s*` takes, all tuck jumps on the spot: `s1_00` and `s2_01` have the shortest
+  flights (13 frames by the `info` measure, feet up to 0.81 and 0.73 m); `s1_01` has the longest
+  (17 frames, 0.93 m) but draws both knees to its left with the arms uneven; `s2_00` (14 frames,
+  0.88 m) is the one with the same shape left and right. The `flip_s*` takes are somersaults.
+- The file a killed run had left at `anim/airjump.npz` is the same take, frames 26-41 (one frame
+  less at the start); kept at `/tmp/s77/aj/airjump_prev_killed_run.npz`. No code of that run was
+  in the tree.
+- State machine (`live_pose` in `player_rig.c`): new state ajump. Entered off the ground on the
+  frame the game's air jump count goes up; it comes after ddash and adash and before djump (an air
+  jump in a dash jump's airtime shows the tuck, not the long jump). The frame is picked by vertical
+  speed, as the air state does with the jump clip: frame 0 at +jump_speed (the kick itself), the
+  tuck at the apex, the last frame at -jump_speed and below. The facing is held, as in air. It ends
+  on an air dash (adash), a down dash (ddash) or another upward kick (wall jump, pad: to air, or
+  djump in a dash jump's airtime) and does not come back without a new air jump. A landing leaves
+  it as air does: walk at speed, else the landing recovery. 0.1 s cross-fade in and out.
+- `RigMove` gains `ajump` (the air jumps used in this airtime, 0 on the ground), filled in `main.c`
+  from `air.jumps`.
+- `record_gameplay.py`, `clip_tool.py`, movement code: unchanged.
+
+### Measured
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0; warnings are the 6 `FENV_ACCESS`
+  ones and emcc's binaryen version notice, as before. `baseform.html` 665,643 -> 670,617 bytes
+  (+0.7 %); `scene.wasm.js` 663,085 -> 668,059. New data: 17 frames * 192 bytes = 3,264.
+- Per frame: one compare and one store more in the air; the pose cost in the state is a jump frame's.
+- How long the state shows: 0.46 s from the kick back down to the kick's height (the clip's 17
+  frames are 0.57 s in the take), then the last frame until the landing.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync`,
+  82ec698 build and this one served side by side, three windows per page, two rounds (baseline
+  170-182): standing (2.5 s windows) 171-175, before 170-174; Space, Space 0.31 s later, measured
+  over the 0.6 s after the keys (three per page) 168-175, before 166-170; the same with `cam3=3`
+  169-173, before 165-173. Windows under 170 are there in both builds.
+- Bake check: FK against `posed_joints` 0.09 mm.
+
+### Proof
+- `recordings/anim_airjump.mp4` (default scene, `?hud=0&cam3=3`, 25.9 s): jump and air jump from
+  the stand, twice; the same out of a run forward, backward and to the right; run, jump, air jump
+  and Shift 0.2 s into it (air dash out of the tuck); dash jump and air jump 0.25 s into the
+  flight; jump, air jump and a down dash 0.3 s into it.
+  `recordings/anim_airjump.png`: in the first air jump, in the tuck (frame at 1.40 s of the video;
+  the recorder's own `shot:` came 0.1 s after the key, before the tuck, and was replaced).
+  Script: `"600 +Space 80 -Space 250 +Space 80 -Space 120 shot:recordings/anim_airjump.png 2000 +Space 80 -Space 250 +Space 80 -Space 2000 +w 400 +Space 80 -Space 250 +Space 80 -Space 900 -w 1800 +s 400 +Space 80 -Space 250 +Space 80 -Space 900 -s 1800 +d 400 +Space 80 -Space 250 +Space 80 -Space 900 -d 1800 +w 300 +Space 80 -Space 250 +Space 80 -Space 200 +Shift 80 -Shift 900 -w 2200 +Shift 80 -Shift 300 +Space 80 -Space 250 +Space 80 -Space 1500 +Space 80 -Space 250 +Space 80 -Space 300 +Control 40 -Control 50 +Control 40 -Control 1500"`.
+- Checked on the still, on a sheet of the first 2.4 s, every video frame (25 per second: stretch at
+  the kick, knees up over 5 frames, legs down, landing recovery) and on a contact sheet of the
+  whole video at 6 frames per second: the tuck shows in the first four air jumps. From the
+  strafe on the body is small or at the yellow ramp on the sheet; whether the air dash, the dash
+  jump and the down dash sections each happened as scripted was not confirmed.
+- The recordings of the same name from the killed run are replaced; copies in `/tmp/s77/aj/old/`.
+
+### Gaps
+- The source is a tuck jump from the ground, on the spot. The kick frame is its take-off stretch:
+  there is no push against anything and no arm swing made for a second jump. One clip whatever
+  the body did before; the 0.1 s fade covers the change from the flight frame.
+- The frame follows vertical speed only. A fall longer than the jump's own (off a ledge, onto
+  lower ground) holds the last frame, legs nearly straight and the arms out to the sides, until
+  the landing. A landing on higher ground cuts the clip in the tuck.
+- No landing of its own: the jump clip's 0.4 s recovery, or the run cycle at speed, through the fade.
+- The facing is held at what it was at the kick, also when the motion or the view turns.
+- In the tuck the feet are up to 0.53 m over the capsule's bottom; the game's collision still
+  uses the full capsule, so the body can stop on an edge that the feet seem to clear.
+- After an air dash or a down dash that cuts the tuck, the rest of the airtime shows the flight
+  frames (or the dash jump clip), not the tuck's way down. Neither was looked at frame by frame.
+- An air jump in a dash jump's airtime replaces the long-jump clip until the landing. A wall jump
+  after an air jump goes to the flight frames. An air jump after `refresh_air` (a second count
+  going up in one airtime) was reasoned from the code, not provoked.
+- Wall jump still shows the flight frames.
+- Out of a run the tuck is the same clip; the legs stop cycling at the kick. Backward and sideways
+  the body keeps the facing it had.
+- The arms go out to the sides at shoulder height and the knees come up to the chest. First person
+  view not checked: the knees are likely to be in the view at the apex.
+- fps: whether each of the three air jumps per page happened was not confirmed by a picture
+  (stamina: 1 per try); the before build got the same keys. The 0.6 s windows are noisy.
+- The source take's prompt is not stored with the file.
+- No automated test: the rig links only into the web build.
