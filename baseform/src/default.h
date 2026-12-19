@@ -151,10 +151,9 @@ static const VerticalSpec DEFAULT_VERTICAL = {
 };
 #define DEFAULT_SCENE_PRESET 1   // [chosen] index of the movement course, scene 2
 
-// Follower enemies, toggled with Q.
+// Follower enemy, toggled with Q.
 static const EnemySpec DEFAULT_ENEMIES = {
-    .count = 5,            // [chosen] a handful, spread around the player
-    .speed = 3.0f,         // [chosen] m/s: slower than a walk, so the player can always outrun them
+    .speed = 0.54f,        // [measured] m/s: root travel of the baked walk cycle (1.51 m per 2.8 s); other values make the feet slide
     .stop_dist = 1.6f,     // [chosen] m: stops just outside knife reach's inner edge, close enough to stab
     .spawn_radius = 8.0f,  // [chosen] m: in view around the player, a couple of seconds of walking away
     .grey_at_zero = 1.0f,  // [chosen] fully grey when hp reaches 0, so the colour alone reads the health

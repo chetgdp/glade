@@ -499,40 +499,13 @@ static void walk_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed, Vecto
 // miss, on beat 3 after a body hit, and on the next beat after a crit, which also skips the
 // cooldown (Cyberpunk's Juggler).
 
-// Fraction along a->a+d where the segment first enters the convex volume bounded by the
-// planes dot(n, x) <= d; above 1 for none.
-static float seg_planes(Vector3 a, Vector3 dv, const Vector3 *n, const float *d, int nf) {
-  float t0 = 0.0f, t1 = 1.0f;
-  for (int i = 0; i < nf; i++) {
-    float dist = Vector3DotProduct(n[i], a) - d[i];
-    float den = Vector3DotProduct(n[i], dv);
-    if (den == 0.0f) { if (dist > 0.0f) return 2.0f; continue; }
-    float t = -dist / den;
-    if (den < 0.0f) { if (t > t0) t0 = t; } else if (t < t1) t1 = t;
-    if (t0 > t1) return 2.0f;
-  }
-  return t0;
-}
-
-// Body and crit pyramid of the enemy along a->b; *crit says which part was entered first.
+// Celery Man's bone capsules along a->b, in the pose of the current tick; *crit for the head.
 static float enemy_hit(const Enemy *e, Vector3 a, Vector3 b, int *crit) {
   *crit = 0;
   if (!e->live) return 2.0f;
-  Vector3 dv = Vector3Subtract(b, a);
-  float h = ENEMY_HALF, x = e->feet.x, y = e->feet.y, z = e->feet.z;
-  float top = y + ENEMY_BODY_H, apex = top + ENEMY_CRIT_H;
-  const Vector3 bn[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
-  const float bd[6] = { x + h, -(x - h), top, -y, z + h, -(z - h) };
-  float fb = seg_planes(a, dv, bn, bd, 6);
-  // Side planes pass through the apex; normal (H, h, 0) for the +x side, and so on.
-  float H = ENEMY_CRIT_H;
-  const Vector3 pn[5] = { { H, h, 0 }, { -H, h, 0 }, { 0, h, H }, { 0, h, -H }, { 0, -1, 0 } };
-  float pd[5];
-  for (int i = 0; i < 4; i++) pd[i] = pn[i].x * x + pn[i].y * apex + pn[i].z * z;
-  pd[4] = -top;
-  float fp = seg_planes(a, dv, pn, pd, 5);
-  if (fp < fb) { *crit = fp <= 1.0f; return fp; }
-  return fb;
+  CeleryPose p;
+  celery_pose(e->anim_t, e->feet, e->face, &p);
+  return celery_hit(&p, a, b, crit);
 }
 
 // [chosen] user-placed point at NDC (0.65, 0.89) on 16:9, 90h-at-4:3 fov:
@@ -575,25 +548,22 @@ static Enemy *enemies_hit(Scene *s, Vector3 a, Vector3 b, float *f, int *crit) {
   return best;
 }
 
-// Q: on spawns the full set on a ring around the player, off clears it.
-void enemies_toggle(Scene *s) {
+// Q respawns the one enemy at full health, spawn_radius ahead of the player, facing them.
+void enemies_spawn(Scene *s) {
   Enemies *es = &s->enemies;
-  es->on = !es->on;
-  int n = DEFAULT_ENEMIES.count < MAX_ENEMIES ? DEFAULT_ENEMIES.count : MAX_ENEMIES;
-  for (int i = 0; i < MAX_ENEMIES; i++) {
-    Enemy *e = &es->items[i];
-    *e = (Enemy){ 0 };
-    if (!es->on || i >= n) continue;
-    float t = 2.0f * PI * (float)i / (float)n;
-    e->feet = (Vector3){ s->player.feet.x + DEFAULT_ENEMIES.spawn_radius * cr_cosf(t), s->player.feet.y,
-                         s->player.feet.z + DEFAULT_ENEMIES.spawn_radius * cr_sinf(t) };
-    e->live = 1;
-    e->hp = ENEMY_HP;
-  }
+  es->on = 1;
+  Enemy *e = &es->items[0];
+  *e = (Enemy){ 0 };
+  float sy = cr_sinf(s->player.yaw), cy = cr_cosf(s->player.yaw);
+  e->feet = (Vector3){ s->player.feet.x + DEFAULT_ENEMIES.spawn_radius * sy, s->player.feet.y,
+                       s->player.feet.z - DEFAULT_ENEMIES.spawn_radius * cy };
+  e->face = (Vector3){ -sy, 0.0f, cy };
+  e->live = 1;
+  e->hp = ENEMY_HP;
 }
 
-// Each live enemy walks toward the player's feet along the ground and stops at stop_dist. It is a
-// capsule like the player's, pushed out of the solids, so it slides along walls and rests on floors.
+// The zombie walks straight at the player and stops at stop_dist; it does nothing on arrival yet.
+// It is pushed out of the solids like the player's capsule, so it rests on floors.
 static void enemies_tick(Scene *s) {
   const EnemySpec *k = &DEFAULT_ENEMIES;
   float dt = s->params.tick_dt;
@@ -602,16 +572,21 @@ static void enemies_tick(Scene *s) {
     Enemy *e = &s->enemies.items[i];
     if (e->hit_t > 0.0f) e->hit_t -= dt;
     if (!e->live) continue;
+    float moved = 0.0f;
     float dx = pf.x - e->feet.x, dz = pf.z - e->feet.z;
     float d = sqrtf(dx * dx + dz * dz);
     Vector3 vel = { 0, 0, 0 };
-    if (d > k->stop_dist && d > 1e-4f) {
+    if (d > 1e-4f) e->face = (Vector3){ dx / d, 0.0f, dz / d };
+    if (d > k->stop_dist) {
       float step = fminf(k->speed * dt, d - k->stop_dist);
       vel.x = dx / d * step / dt;
       vel.z = dz / d * step / dt;
       e->feet.x += vel.x * dt;
       e->feet.z += vel.z * dt;
+      moved = step;
     }
+    // The clip plays at the rate the body travels, so the feet stay planted when it slows or stops.
+    e->anim_t += moved / k->speed;
     e->feet.y -= 0.1f;   // [chosen] m per tick: settle onto whatever is under it
     int ground = 0;
     resolve_body(s, &e->feet, ENEMY_BODY_H, &vel, &ground);

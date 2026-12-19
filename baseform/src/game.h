@@ -16,13 +16,21 @@ void InitGame(void);
 void sample_input(Scene *s);
 void update_fov(Scene *s);
 void move_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed);
-void enemies_toggle(Scene *s);   // the Q key: spawn the follower set around the player, or clear it
+void enemies_spawn(Scene *s);
 Vector3 eye_of(const Player *p);
 Vector3 look_dir(float yaw, float pitch);
 void source_mouse_delta(SourceMouse *m, float inmousex, float inmousey, float *out_x, float *out_y);
 void source_mouse_scale(SourceMouse *m, float *x, float *y);
 void source_mouse_apply(SourceMouse *m, float *yaw_deg, float *pitch_deg, float mouse_x, float mouse_y);
 float scale_fov_by_width_ratio(float fovDegrees, float ratio);
+
+// celery.c: the enemy body
+void celery_pose(float t, Vector3 feet, Vector3 face, CeleryPose *out);
+void celery_skin(const CeleryPose *p, float *pos);   // CELERY_NV world positions, xyz packed
+float celery_hit(const CeleryPose *p, Vector3 a, Vector3 b, int *crit);   // entry fraction, 2 = miss
+int celery_vertex_count(void);
+int celery_bone_parent(int j);   // -1 for the root
+const unsigned short *celery_indices(int *count);
 
 // collision.c
 void collide_build(Scene *s);   // bucket world.tris into the collision grid after generate_world

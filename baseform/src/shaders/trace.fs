@@ -38,26 +38,26 @@ uniform vec4 u_pill_b;    // top sphere centre
 uniform vec3 u_pill_col;  // display-space albedo
 bool g_pill_hit = false;
 vec3 g_pill_n = vec3(0.0, 1.0, 0.0);
+vec3 g_pill_col = vec3(0.0);
 
-vec3 pillNormal(vec3 p) {
-    vec3 ba = u_pill_b.xyz - u_pill_a.xyz;
+vec3 capNormal(vec3 a, vec3 b, vec3 p) {
+    vec3 ba = b - a;
     float bl = max(dot(ba, ba), 1e-8);
-    float u = clamp(dot(p - u_pill_a.xyz, ba) / bl, 0.0, 1.0);
-    return normalize(p - (u_pill_a.xyz + ba * u));
+    float u = clamp(dot(p - a, ba) / bl, 0.0, 1.0);
+    return normalize(p - (a + ba * u));
 }
 
 // Entry distance along rd, or -1. Entry only: a ray already inside the capsule returns -1, and no
 // exit is reported, so the camera's rays never start on the capsule's inner wall.
-float pillT(vec3 ro, vec3 rd) {
-    float r = u_pill_a.w;
+float capT(vec3 pa, vec3 pb, float r, vec3 ro, vec3 rd) {
     if (r <= 0.0) return -1.0;
-    vec3 ba = u_pill_b.xyz - u_pill_a.xyz;
+    vec3 ba = pb - pa;
     float bl = dot(ba, ba);
-    float u0 = bl > 1e-8 ? clamp(dot(ro - u_pill_a.xyz, ba) / bl, 0.0, 1.0) : 0.0;
-    vec3 q = u_pill_a.xyz + ba * u0;
+    float u0 = bl > 1e-8 ? clamp(dot(ro - pa, ba) / bl, 0.0, 1.0) : 0.0;
+    vec3 q = pa + ba * u0;
     if (dot(ro - q, ro - q) < r * r) return -1.0;
     // Cylinder body between the cap centres.
-    vec3 oc = ro - u_pill_a.xyz;
+    vec3 oc = ro - pa;
     float inv = bl > 1e-8 ? 1.0 / bl : 0.0;
     vec3 dp = rd - ba * (dot(rd, ba) * inv);
     vec3 op = oc - ba * (dot(oc, ba) * inv);
@@ -73,7 +73,7 @@ float pillT(vec3 ro, vec3 rd) {
     }
     // The two cap spheres.
     for (int i = 0; i < 2; i++) {
-        vec3 d = ro - (i == 0 ? u_pill_a.xyz : u_pill_b.xyz);
+        vec3 d = ro - (i == 0 ? pa : pb);
         float b = dot(d, rd);
         float disc = b * b - (dot(d, d) - r * r);
         if (disc >= 0.0) {
@@ -84,10 +84,37 @@ float pillT(vec3 ro, vec3 rd) {
     return best < 1e29 ? best : -1.0;
 }
 
+float pillT(vec3 ro, vec3 rd) { return capT(u_pill_a.xyz, u_pill_b.xyz, u_pill_a.w, ro, rd); }
+
+// The enemy's skeleton: one capsule per bone, w of u_bone_a = radius. A bounding sphere around the
+// whole skeleton is tested first, so a ray that misses him pays one sphere test, not 28 capsules.
+#define MAX_BONES 28
+uniform vec4 u_bone_a[MAX_BONES];
+uniform vec4 u_bone_b[MAX_BONES];
+uniform int u_bone_n;        // 0 disables the skeleton
+uniform vec4 u_bone_bound;   // xyz centre, w radius
+uniform vec3 u_bone_col;     // display-space albedo
+
+// Nearest bone entry closer than tmax, or -1; k is the bone index.
+float bonesT(vec3 ro, vec3 rd, float tmax, out int k) {
+    k = -1;
+    if (u_bone_n == 0) return -1.0;
+    vec3 d = ro - u_bone_bound.xyz;
+    float b = dot(d, rd), c = dot(d, d) - u_bone_bound.w * u_bone_bound.w;
+    if (c > 0.0 && (b > 0.0 || b * b < c)) return -1.0;
+    float best = tmax;
+    for (int i = 0; i < MAX_BONES; i++) {
+        if (i >= u_bone_n) break;
+        float t = capT(u_bone_a[i].xyz, u_bone_b[i].xyz, u_bone_a[i].w, ro, rd);
+        if (t > 0.0 && t < best) { best = t; k = i; }
+    }
+    return k >= 0 ? best : -1.0;
+}
+
 
 
 vec3 tri_albedo(int j) {
-    if (g_pill_hit) return u_pill_col;
+    if (g_pill_hit) return g_pill_col;
     return vec3(fetch(u_tris, 3 * j).w, fetch(u_tris, 3 * j + 1).w, fetch(u_tris, 3 * j + 2).w);
 }
 
@@ -122,6 +149,8 @@ vec3 safe_inv(vec3 rd) {
 bool occludedT(vec3 ro, vec3 rd, float tmax) {
     float tp = pillT(ro, rd);
     if (tp > 0.0 && tp < tmax) return true;
+    int bk;
+    if (bonesT(ro, rd, tmax, bk) > 0.0) return true;
     if (u_trace_mode == 1) {
         for (int j = 0; j < u_tri_count; j++) {
             float t = triT(j, ro, rd);
@@ -206,20 +235,26 @@ int closest_world(vec3 ro, vec3 rd, inout float t_hit) {
     return best;
 }
 
-// Nearest surface along rd: the world plus the player's capsule. The capsule is
-// compared first, and the walk prunes everything past it, so a triangle only wins when
-// it is nearer. tmax bounds the search; 0 is uncapped.
+// Nearest surface along rd: the world plus the player's capsule and the enemy bones. The capsules
+// are compared first, and the walk prunes everything past them, so a triangle only wins when it
+// is nearer. tmax bounds the search; 0 is uncapped.
 int closest_hit(vec3 ro, vec3 rd, out float t_hit, float tmax) {
     t_hit = tmax > 0.0 ? tmax : 1e30;
     g_pill_hit = false;
     float tp = pillT(ro, rd);
     bool pill = tp > 0.0 && tp < t_hit;
     if (pill) t_hit = tp;
+    int bk;
+    float tb = bonesT(ro, rd, t_hit, bk);
+    bool bone = tb > 0.0;
+    if (bone) { t_hit = tb; pill = false; }
     int j = closest_world(ro, rd, t_hit);
     if (j >= 0) return j;
-    if (pill) {
+    if (pill || bone) {
         g_pill_hit = true;
-        g_pill_n = pillNormal(ro + rd * t_hit);
+        vec3 p = ro + rd * t_hit;
+        g_pill_n = pill ? capNormal(u_pill_a.xyz, u_pill_b.xyz, p) : capNormal(u_bone_a[bk].xyz, u_bone_b[bk].xyz, p);
+        g_pill_col = pill ? u_pill_col : u_bone_col;
         return 0;
     }
     return -1;

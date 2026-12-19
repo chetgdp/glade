@@ -1,18 +1,40 @@
 // main.c
 // window and main loop.
 #include "game.h"
+#include "rlgl.h"
 
 extern void ensure_half_target(Scene *s);
 extern void ensure_half_face(Scene *s, int on);
 extern void blur_half_target(Scene *s);
 extern Texture2D denoise_half_target(Scene *s);
 
-// Every program that includes trace.fs carries the player's capsule; the depth programs have no
-// such uniform and SetShaderValue ignores their -1 location.
+// The enemy skeleton as traced capsules, posed once per frame and shared by the trace uniforms and
+// the raster draw so both see the same bones. Joint 0 is the ground root; the 0-1 bone would be a
+// stick from the hips to the floor, so bones start at joint 2.
+#define BONE_FIRST 2
+#define BONE_COUNT (30 - BONE_FIRST)
+#define BONE_R 0.03f
+#define GHOSTS 3
+static struct {
+  float a[BONE_COUNT][4], b[BONE_COUNT][4], bound[4], col[3];
+  // Raster only: earlier held poses, faded, as motion blur for the 24 fps animation.
+  Vector3 ga[GHOSTS][BONE_COUNT], gb[GHOSTS][BONE_COUNT];
+  int n;
+} g_bones;
+static int g_hud = 1;
+
+// Every program that includes trace.fs carries the player's capsule and the enemy bones; the depth
+// programs have no such uniforms and SetShaderValue ignores their -1 location.
 static void set_pill(struct Lit *l, const float a[4], const float b[4], const float c[3]) {
   SetShaderValue(l->sh, l->pill_a_loc, a, SHADER_UNIFORM_VEC4);
   SetShaderValue(l->sh, l->pill_b_loc, b, SHADER_UNIFORM_VEC4);
   SetShaderValue(l->sh, l->pill_col_loc, c, SHADER_UNIFORM_VEC3);
+  SetShaderValue(l->sh, l->bone_n_loc, &g_bones.n, SHADER_UNIFORM_INT);
+  if (!g_bones.n) return;
+  SetShaderValueV(l->sh, l->bone_a_loc, g_bones.a, SHADER_UNIFORM_VEC4, BONE_COUNT);
+  SetShaderValueV(l->sh, l->bone_b_loc, g_bones.b, SHADER_UNIFORM_VEC4, BONE_COUNT);
+  SetShaderValue(l->sh, l->bone_bound_loc, g_bones.bound, SHADER_UNIFORM_VEC4);
+  SetShaderValue(l->sh, l->bone_col_loc, g_bones.col, SHADER_UNIFORM_VEC3);
 }
 
 void load_scene_preset(Scene *s, int preset) {
@@ -41,31 +63,64 @@ void load_scene_preset(Scene *s, int preset) {
   if (s->trace.mode == TRACE_BRUTE && s->world.tri_count > BRUTE_FORCE_MAX_TRIS) s->trace.mode = TRACE_BVH;
 }
 
-// Health is the colour: the body fades from full red toward grey as hp drops, by the fraction
+// Health is the colour: the body fades from full green toward grey as hp drops, by the fraction
 // (1 - hp / ENEMY_HP) * grey_at_zero. Grey is the colour's own luminance.
-static Color enemy_health_col(Color full, int hp) {
+static Vector3 enemy_health_col(Vector3 full, int hp) {
   float t = 1.0f - (float)hp / (float)ENEMY_HP;
   t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
   t *= DEFAULT_ENEMIES.grey_at_zero;
-  float lum = 0.299f * full.r + 0.587f * full.g + 0.114f * full.b;
-  return (Color){ (unsigned char)(full.r + (lum - full.r) * t), (unsigned char)(full.g + (lum - full.g) * t),
-                  (unsigned char)(full.b + (lum - full.b) * t), 255 };
+  float lum = 0.299f * full.x + 0.587f * full.y + 0.114f * full.z;
+  return Vector3Lerp(full, (Vector3){ lum, lum, lum }, t);
 }
 
-// Unlit red target: box body, pyramid crit zone on top.
-static void draw_enemies(const Scene *s) {
+static void bones_update(Scene *s) {
+  g_bones.n = 0;
   for (int i = 0; i < MAX_ENEMIES; i++) {
     const Enemy *e = &s->enemies.items[i];
     if (!e->live) continue;
-    float h = ENEMY_HALF, top = e->feet.y + ENEMY_BODY_H;
-    int flash = e->hit_t > 0.0f;
-    Color body = enemy_health_col((Color){ 200, 0, 0, 255 }, e->hp);
-    DrawCube((Vector3){ e->feet.x, e->feet.y + ENEMY_BODY_H * 0.5f, e->feet.z }, 2.0f * h, ENEMY_BODY_H, 2.0f * h, flash ? WHITE : body);
-    Vector3 a = { e->feet.x, top + ENEMY_CRIT_H, e->feet.z };
-    Vector3 c[4] = { { e->feet.x - h, top, e->feet.z - h }, { e->feet.x + h, top, e->feet.z - h },
-                     { e->feet.x + h, top, e->feet.z + h }, { e->feet.x - h, top, e->feet.z + h } };
-    Color pc = flash ? WHITE : enemy_health_col((Color){ 255, 40, 40, 255 }, e->hp);
-    for (int j = 0; j < 4; j++) DrawTriangle3D(a, c[(j + 1) & 3], c[j], pc);
+    CeleryPose p;
+    celery_pose(e->anim_t + s->move.accum, e->feet, e->face, &p);
+    // [chosen] zombie red; fades toward grey with health
+    Vector3 c = e->hit_t > 0.0f ? (Vector3){ 1, 1, 1 } : enemy_health_col((Vector3){ 0.85f, 0.18f, 0.14f }, e->hp);
+    g_bones.col[0] = c.x; g_bones.col[1] = c.y; g_bones.col[2] = c.z;
+    Vector3 lo = p.joint[BONE_FIRST], hi = lo;
+    for (int j = BONE_FIRST; j < 30; j++) {
+      Vector3 u = p.joint[celery_bone_parent(j)], v = p.joint[j];
+      float *a = g_bones.a[j - BONE_FIRST], *b = g_bones.b[j - BONE_FIRST];
+      a[0] = u.x; a[1] = u.y; a[2] = u.z; a[3] = BONE_R;
+      b[0] = v.x; b[1] = v.y; b[2] = v.z; b[3] = 0.0f;
+      lo = Vector3Min(lo, Vector3Min(u, v)); hi = Vector3Max(hi, Vector3Max(u, v));
+    }
+    Vector3 m = Vector3Scale(Vector3Add(lo, hi), 0.5f);
+    g_bones.bound[0] = m.x; g_bones.bound[1] = m.y; g_bones.bound[2] = m.z;
+    g_bones.bound[3] = 0.5f * Vector3Distance(lo, hi) + BONE_R;
+    g_bones.n = BONE_COUNT;
+    for (int g = 0; g < GHOSTS; g++) {
+      CeleryPose q;
+      celery_pose(e->anim_t + s->move.accum - (float)(g + 1) / 24.0f, e->feet, e->face, &q);
+      for (int j = BONE_FIRST; j < 30; j++) {
+        g_bones.ga[g][j - BONE_FIRST] = q.joint[celery_bone_parent(j)];
+        g_bones.gb[g][j - BONE_FIRST] = q.joint[j];
+      }
+    }
+    break; // the shader holds one skeleton; MAX_ENEMIES is 1
+  }
+}
+
+// The primary view draws the same bone capsules the tracer uses: a red body with dark outlines.
+static void draw_enemies(void) {
+  Color body = ColorFromNormalized((Vector4){ g_bones.col[0], g_bones.col[1], g_bones.col[2], 1.0f });
+  Color line = (Color){ 18, 10, 10, 255 };
+  for (int k = 0; k < g_bones.n; k++) {
+    Vector3 u = { g_bones.a[k][0], g_bones.a[k][1], g_bones.a[k][2] };
+    Vector3 v = { g_bones.b[k][0], g_bones.b[k][1], g_bones.b[k][2] };
+    DrawCapsule(u, v, BONE_R, 8, 4, body);
+    DrawCapsuleWires(u, v, BONE_R * 1.02f, 8, 4, line);   // [chosen] slightly larger so the body does not hide the lines
+  }
+  // Oldest ghost first and faintest, so newer copies blend over it.
+  for (int g = GHOSTS - 1; g >= 0; g--) {
+    Color c = body; c.a = (unsigned char)(110 / (g + 2));
+    for (int k = 0; k < g_bones.n; k++) DrawCapsule(g_bones.ga[g][k], g_bones.gb[g][k], BONE_R, 6, 3, c);
   }
 }
 
@@ -120,7 +175,7 @@ static Matrix draw_scene(Scene *s, Camera3D cam, int half) {
     rlActiveTextureSlot(0);
     draw_world(s, cam, half ? LIT_COMPOSITE : LIT_INLINE);
     draw_knife(s);
-    draw_enemies(s);
+    draw_enemies();
   EndMode3D();
   return vp;
 }
@@ -149,6 +204,7 @@ static void frame(void) {
   if (IsKeyPressed(KEY_G)) { s->light.noise_mode = (s->light.noise_mode + 1) % 3; reset = 1; }
   if (IsKeyPressed(KEY_P)) { s->light.path_trace = !s->light.path_trace; reset = 1; }
   if (IsKeyPressed(KEY_V)) { s->light.vgi = !s->light.vgi; vgi_reset(s); reset = 1; }
+  if (IsKeyPressed(KEY_Z)) g_hud = !g_hud;
   // Work list item 3: the light grid (lamps and windows). The sky and the key light belong to the
   // day-night cycle in both sets, and the lamps never reach the per-vertex sweep, so it keeps going.
   if (IsKeyPressed(KEY_L)) {
@@ -201,8 +257,14 @@ static void frame(void) {
     if (s->light.reflections) init_reflect_programs(s);
     reset = 1;
   }
-  // Q toggles the follower enemies: on spawns the set around the player, off clears them.
-  if (IsKeyPressed(KEY_Q)) enemies_toggle(s);
+  // ?spawn=1 and ?hud=0 let an unattended recorder set up the scene without key presses.
+  static int url_checked;
+  if (!url_checked) {
+    url_checked = 1;
+    if (EM_ASM_INT(return /[?&]spawn=1/.test(location.search) ? 1 : 0;)) enemies_spawn(s);
+    if (EM_ASM_INT(return /[?&]hud=0/.test(location.search) ? 1 : 0;)) g_hud = 0;
+  }
+  if (IsKeyPressed(KEY_Q)) enemies_spawn(s);
   if (reset) { svgf_reset(s); taa_reset(s); ris_reset(s); }
 
   // Click captures the pointer (browsers require a gesture). After that, movement
@@ -257,6 +319,7 @@ static void frame(void) {
   float pill_a[4] = { feet.x, feet.y + pill_r, feet.z, pill_r };
   float pill_b[4] = { feet.x, feet.y + s->player.eye_h, feet.z, 0.0f };
   float pill_col[3] = { 0.72f, 0.78f, 0.86f };
+  bones_update(s);
   SetShaderValue(s->gpu.sh_sky, s->gpu.view_loc_sky, vp, SHADER_UNIFORM_VEC3);
   for (int p = 0; p < 4; p++) {
     SetShaderValue(s->gpu.lit[p].sh, s->gpu.lit[p].view_loc, vp, SHADER_UNIFORM_VEC3);
@@ -412,13 +475,13 @@ static void frame(void) {
     BeginDrawing();
       ClearBackground(BLACK);
       taa_blit(s);
-      draw_hud(s);
+      if (g_hud) draw_hud(s);
     EndDrawing();
   } else {
     BeginDrawing();
       ClearBackground((Color){ 214, 227, 235, 255 });
       draw_scene(s, cam, half);
-      draw_hud(s);
+      if (g_hud) draw_hud(s);
     EndDrawing();
   }
   perf_end_gpu();

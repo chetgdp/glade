@@ -194,29 +194,34 @@ typedef struct Knife {
 // the player along the ground and disappears when its HP reaches 0.
 typedef struct Enemy {
     Vector3 feet;
-    unsigned char live;     // 0 = gone (killed, or the set is off)
+    Vector3 face;           // unit ground direction the body faces: toward the player
+    float anim_t;           // s into the dance loop, advanced per tick so hits match the drawn pose
+    unsigned char live;     // 0 = gone (killed, or toggled off)
     int hp;
     float hit_t;            // seconds left on the white hit flash
 } Enemy;
-#define MAX_ENEMIES 8       // size of the fixed array in Scene
+#define MAX_ENEMIES 1       // Q spawns one
 
 typedef struct Enemies {
     Enemy items[MAX_ENEMIES];
-    int on;                 // the Q toggle: 1 while the set exists
+    int on;                 // the Q toggle: 1 while the enemy exists
 } Enemies;
 
-// Tunables of the follower enemies (DEFAULT_ENEMIES in default.h).
+// Tunables of the follower enemy (DEFAULT_ENEMIES in default.h).
 typedef struct EnemySpec {
-    int count;              // enemies spawned per Q press, at most MAX_ENEMIES
     float speed;            // m/s toward the player
     float stop_dist;        // m, centre to centre: it stops closing in at this distance
-    float spawn_radius;     // m, the ring around the player they appear on
-    float grey_at_zero;     // 0..1, how far the body colour moves from full red toward grey at 0 hp
+    float spawn_radius;     // m in front of the player where it appears
+    float grey_at_zero;     // 0..1, how far the body colour moves toward grey at 0 hp
 } EnemySpec;
 #define ENEMY_HP 100        // [chosen]
-#define ENEMY_HALF 0.25f    // [chosen] m, half width of body and pyramid base
-#define ENEMY_BODY_H 1.4f   // [chosen] m
-#define ENEMY_CRIT_H 0.4f   // [chosen] m, pyramid height
+#define ENEMY_BODY_H 1.75f  // m, Celery Man's height, for the ground collision capsule
+
+// Celery Man body pose (celery.c): world-space skin matrices (3x4 row-major) and joint positions.
+typedef struct CeleryPose {
+    float skin[30][12];
+    Vector3 joint[30];
+} CeleryPose;
 
 typedef struct Mantle {
     Vector3 start, target, dir;
@@ -556,6 +561,8 @@ struct Lit {
     int ray_max_loc;                          // u_ray_max: bounce ray distance cap, 0 = uncapped
     // The player's capsule, traced by every program that includes trace.fs (see trace.fs).
     int pill_a_loc, pill_b_loc, pill_col_loc;
+    // The enemy's skeleton bones, traced the same way (see trace.fs).
+    int bone_a_loc, bone_b_loc, bone_n_loc, bone_bound_loc, bone_col_loc;
 };
 
 // Per-vertex bounce light (work list item 1). The scene is static and the bounce is view
@@ -765,6 +772,7 @@ typedef struct Gpu {
     unsigned int msaa_depth;
     int msaa_w, msaa_h;
     TaaLoc taa;
+    Mesh celery;               // the enemy body, re-skinned on the CPU and re-uploaded per enemy per frame
 } Gpu;
 
 // Axis-aligned box standing on the ground: center.y == size.y / 2.

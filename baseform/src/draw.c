@@ -948,6 +948,11 @@ static void init_lit_program(Scene *s, struct Lit *l, const char *vs, const char
   l->pill_a_loc = GetShaderLocation(sh, "u_pill_a");
   l->pill_b_loc = GetShaderLocation(sh, "u_pill_b");
   l->pill_col_loc = GetShaderLocation(sh, "u_pill_col");
+  l->bone_a_loc = GetShaderLocation(sh, "u_bone_a");
+  l->bone_b_loc = GetShaderLocation(sh, "u_bone_b");
+  l->bone_n_loc = GetShaderLocation(sh, "u_bone_n");
+  l->bone_bound_loc = GetShaderLocation(sh, "u_bone_bound");
+  l->bone_col_loc = GetShaderLocation(sh, "u_bone_col");
   SetShaderValue(sh, GetShaderLocation(sh, "u_nodes"), &nu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, GetShaderLocation(sh, "u_tris"), &tu, SHADER_UNIFORM_SAMPLER2D);
   SetShaderValue(sh, GetShaderLocation(sh, "u_sky_gain"), &s->light.sky_gain, SHADER_UNIFORM_FLOAT);

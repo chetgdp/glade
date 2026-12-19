@@ -16,7 +16,7 @@ if [ "$KIND" = wasm ]; then
 else
   OUT=${3:-sim_build/sim_bench_native_$VAR}
 fi
-SRC="src/sim_bench.c src/update.c src/collision.c src/generate.c src/init.c src/coremath/sinf.c src/coremath/cosf.c src/coremath/tanf.c src/coremath/atanf.c src/coremath/powf.c src/coremath/expf.c"
+SRC="src/sim_bench.c src/update.c src/celery.c src/collision.c src/generate.c src/init.c src/coremath/sinf.c src/coremath/cosf.c src/coremath/tanf.c src/coremath/atanf.c src/coremath/powf.c src/coremath/expf.c"
 RL=${RAYLIB_SRC:-raylib/src}
 CFLAGS="-std=gnu2x -Wall -Wextra -Wno-unused-parameter"
 case "$VAR" in
