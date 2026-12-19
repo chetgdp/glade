@@ -299,3 +299,79 @@ during a ground dash, a landing with Ctrl held). On top of the crouch setup (644
 - `clip_tool.py` is outside the repo (`~/sequences/soma/kimodo/anim/`); its copy from before this
   change is at `/tmp/s77/sl/clip_tool.before.py`.
 - No automated test: the rig links only into the web build.
+
+## Ground dash
+Pose for the game's ground dash (`dash.active && dash.ground` in `update.c`: Shift on the ground,
+14.7 m/s along the dash direction for 0.68 s). On top of the slide setup (38ccd9e). Not committed.
+
+### What
+- Clip `GDASH` (21 frames, not a loop) added to `CLIPS` in `bake_soma77.py`; header adds
+  `SOMA77_CLIP_GDASH`. Clips now: DANCE 150, STAND 1, JUMP 29, WALK 21, UPHILL 24, CROUCH 36,
+  CROUCH_IDLE 1, SLIDE 20, GDASH 21 (303 frames).
+- Source: an existing Kimodo take, `~/sequences/soma/kimodo/anim/raw/gdash_s1/gdash_s1_00.npz`
+  (seed 1, sample 0, 3 s). Nothing new was generated and nothing was hand-keyed. The take stands,
+  makes one long lunge step with the arms thrown wide, and stands again (1.1 m of travel in all).
+- Cut: `anim/clip_tool.py cut ... 20 40 --face --pin` -> `anim/gdash.npz`: from the lifted left
+  knee (20) through the widest point of the step (30) to the rear leg coming forward (40). The
+  cut's travel (0.74 m, 3.7 degrees off +Z) is turned onto +Z and the root's x and z are zeroed.
+  21 frames are 0.67 s at 30 fps, the dash's 0.68 s.
+- Of the 4 `gdash_s*` takes: `s1_00` has the longest single step and the only one with a clear
+  reach (0 of 6 foot contacts for 9 frames around its peak); `s1_01` ends in a deep squat that
+  lasts past the dash; `s2_00` and `s2_01` are short steps (hips drop 0.07-0.09 m).
+- The file a killed run had left at `anim/gdash.npz` (25 frames of the same take, cut two frames
+  earlier and four later) is kept at `/tmp/s77/gd/gdash_prev_killed_run.npz`.
+- State machine (`live_pose`): new state gdash, after the slide and before every other ground
+  state, while the game's ground dash runs and the body is on the ground. The frame is picked by
+  the dash's progress (`dash.t / ground_dash_time`), not by the time in the state, so the clip
+  ends where the dash does and a return to the ground mid-dash continues at the right frame.
+  Facing as in walk (toward the motion; dashing backward the body keeps facing the view). The
+  walk's phase stands still. 0.1 s cross-fade in and out; the dash ends at run speed, so the way
+  out is the walk state, or crouch with crouch storage.
+- `RigMove` gains `dash` (0 = no ground dash, else progress up to 1), filled in `main.c`.
+- `record_gameplay.py`, `clip_tool.py`, movement code: unchanged.
+
+### Measured
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0; warnings are the 6 `FENV_ACCESS`
+  ones and emcc's binaryen version notice, as before. `baseform.html` 649,429 -> 655,561 bytes
+  (+0.9 %); `scene.wasm.js` 646,871 -> 653,003. New data: 21 frames * 192 bytes = 4,032.
+- Per frame: one compare more on the ground; the pose cost in the dash is a jump frame's.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync`,
+  38ccd9e build and this one served side by side, three windows per page, two rounds (baseline
+  170-182): standing (2.5 s windows) 172-174, before 171-175; Shift from the stand, measured over
+  the 0.6 s after the key (three dashes per page) 168-182, before 168-181; the same with `cam3=3`
+  166-174, before 166-173. The windows under 170 are there in both builds.
+- Bake check: FK against `posed_joints` 0.08 mm.
+
+### Proof
+- `recordings/anim_gdash.mp4` (default scene, `?hud=0&cam3=3`, 17.0 s): dash from the stand, run
+  forward and dash, strafe right and dash, run backward and dash, run forward, dash and Space
+  0.33 s later (dash jump). `recordings/anim_gdash.png`: in the first dash, at the long step.
+  Script: `"600 +Shift 80 -Shift 260 shot:recordings/anim_gdash.png 1500 +w 500 +Shift 80 -Shift 1200 -w 1500 +d 500 +Shift 80 -Shift 1100 -d 1500 +s 500 +Shift 80 -Shift 1100 -s 1800 +w 500 +Shift 80 -Shift 330 +Space 80 -Space 1500 -w 1000"`.
+  Checked on the still and on a contact sheet of the video at 6 frames per second, 240 px per
+  frame: the lunge shows in the first three dashes; the backward dash and the dash jump are too
+  small on the sheet to judge.
+- The recordings of the same name from the killed run are replaced; copies in `/tmp/s77/gd/`.
+
+### Gaps
+- One step for 10 m: the take's step covers 0.74 m, the dash 10 m in the same time, so the feet
+  slide over the ground for the whole dash. No take on disk moves faster than 1.9 m/s in a lunge.
+- One clip for every direction. A sideways dash turns the body into the motion (14 1/s, most of
+  the turn takes 0.15 s of the 0.68); a backward dash shows the forward lunge while the body
+  travels backward facing the view.
+- The clip always leads with the left leg, whatever foot the run cycle had ahead, and the walk's
+  phase is not set to match the clip's last frame: both ends rely on the 0.1 s fade.
+- The dash from a stand ends in the run cycle only while a move key is held; without one the
+  game's friction stops the body and the fade goes to the stand pose from the clip's last frame
+  (rear leg in the air).
+- Dash jump: the flight pose fades in from whatever frame the lunge is at (0.30-0.55 s in). The
+  air dash still shows the flight frames. Neither was looked at frame by frame.
+- Crouch storage (Shift+Ctrl): the dash shows the lunge, then fades to the crouch. Dash slide:
+  the slide state takes over at once. Not recorded here.
+- A dash that leaves the ground (off a ledge) goes to the flight pose after the 0.08 s grace; on
+  slopes the feet are for flat ground. Not checked.
+- The hips' heading in the clip is 31 to 13 degrees off the travel (the take turns the body into
+  the step); it was left as generated.
+- The 0.6 s fps windows are short and noisy (166-182 in both builds).
+- First person view not checked: the arms swing wide at shoulder height and may enter the view.
+- The source take's prompt is not stored with the file.
+- No automated test: the rig links only into the web build.

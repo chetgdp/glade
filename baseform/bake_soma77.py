@@ -130,10 +130,15 @@ JUMP_SRC, JUMP_LIFT, JUMP_LAND, JUMP_END = f"{clips}/jump/jump_02.npz", 42, 58, 
 #          joints 4 cm over the ground).
 # Source take: anim/raw/kneeslide_s1/kneeslide_s1_00.npz (Kimodo, seed 1, sample 0 of 2, 4 s; prompt
 # not kept with the file).
+#   GDASH  one lunge step, not a loop, in place, shown over the game's ground dash: clips/anim/gdash.npz
+#          (`clip_tool.py cut ... 20 40 --face --pin`: from the lifted knee through the long step to
+#          the rear leg coming forward). The game picks the frame by the dash's progress.
+# Source take: anim/raw/gdash_s1/gdash_s1_00.npz (Kimodo, seed 1, sample 0 of 2, 3 s; prompt not
+# kept with the file).
 CLIPS = [("DANCE", f"{clips}/dance1.npz", 0, None), ("STAND", JUMP_SRC, 0, 0), ("JUMP", JUMP_SRC, JUMP_LIFT, JUMP_END),
          ("WALK", f"{clips}/anim/walk.npz", 0, None), ("UPHILL", f"{clips}/anim/uphill.npz", 0, None),
          ("CROUCH", f"{clips}/anim/crouch.npz", 0, None), ("CROUCH_IDLE", f"{clips}/anim/crouch_idle.npz", 0, 0),
-         ("SLIDE", f"{clips}/anim/slide.npz", 0, None)]
+         ("SLIDE", f"{clips}/anim/slide.npz", 0, None), ("GDASH", f"{clips}/anim/gdash.npz", 0, None)]
 
 def load(path, a, b):
     d = np.load(path)
