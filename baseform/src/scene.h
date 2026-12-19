@@ -515,49 +515,54 @@ typedef struct MapSpec {
     float cell;             // m, heightfield facet; 4 m is 128 x 128 cells, 32768 triangles
     float sea_level;        // m, the water plane
     float sea_bed;          // m, where the heightfield bottoms out beyond the coast
-    float coast;            // fraction of the half-extent: land inside, deep water outside
-    float coast_band;       // fraction of the half-extent that the shore falls over
-    float river_x;          // m, the river's centre line at z = 0 (it meanders either side)
-    float river_w;          // m, the channel's width
-    float river_bed;        // m, the channel's floor
-    float desert_h;         // m, the desert floor east of the river
-    float massif_z;         // m, the snowy massif's crest line
-    float massif_w;         // m, the massif's half-width in z
-    float massif_h;         // m, how far the massif rises over the land around it
-    float snow_line;        // m, above it a massif facet is MAT_SNOW
     float rock_slope;       // n.y below it is bare rock (0.80 is about 37 degrees)
-    float lake_x, lake_z;   // m, the lake's centre
-    float lake_r;           // m, the basin's radius; the water covers about the inner 0.6 of it
-    float lake_bed;         // m, the basin's floor
-    float cliff_z;          // m, the lip of the forest shelf's south cliff; a multiple of cell
-    float cliff_h;          // m, the shelf's height: the waterfall's drop
-    float fall_x;           // m, the stream that crosses the shelf and falls off the cliff
-    float stream_z;         // m, the stream's head at the foot of the massif
-    float fall_w;           // m, width of the stream's water and of the fall's sheet
-    float volcano_x, volcano_z; // m, the cone's centre
-    float volcano_r;        // m, the cone's base radius
-    float volcano_h;        // m, the height of the cone's apex before the crater is cut
-    float crater_r;         // m, the crater's rim radius
-    float canyon_z;         // m, the canyon's centre line (it wanders either side), east of the river
-    float canyon_w;         // m, the canyon floor's width
-    float canyon_floor;     // m, the canyon floor's height
-    float dune_z;           // m, the dune field lies south of this line in the desert
-    float dune_h;           // m, crest height of a dune over its trough
-    float dune_len;         // m, two crest spacings
-    float forest_z;         // m, west of the river the forest lies north of this line
-    float jungle_z;         // m, west of the river the jungle lies south of this line
-    float tree_step;        // m, the jittered grid the trees stand on
-    float forest_fill;      // 0..1, share of the grid's cells that hold a tree in the forest
-    float jungle_fill;      // 0..1, the same in the jungle
-    float spawn_x, spawn_z; // m, where the body starts; its height is the terrain's
+    float strait_x;         // m, base x of the central strait/channel
+    float strait_w;         // m, width of the central strait
+    float massif_x, massif_z; // m, main snowy mountain massif centre
+    float massif_h;         // m, peak height of the mountain massif
+    float snow_line;        // m, above it a mountain facet is MAT_SNOW
+    float volcano_x, volcano_z; // m, NE volcano cone centre
+    float volcano_r;        // m, volcano base radius
+    float volcano_h;        // m, volcano cone apex height before crater cut
+    float crater_r;         // m, volcano crater rim radius
+    float geyser_x, geyser_z; // m, thermal geyser at foot of mountain
+    float iceberg_x, iceberg_z; // m, floating iceberg in NW sea
+    float lake_x, lake_z;   // m, inland freshwater lake centre
+    float lake_rx, lake_rz; // m, lake semi-axes
+    float lake_bed;         // m, lake floor
+    float fall_x, fall_z;   // m, waterfall lip x and z
+    float fall_h, fall_w;   // m, waterfall cliff height and stream width
+    float pool_x, pool_z;   // m, waterfall plunge pool centre
+    float desert_h;         // m, desert floor elevation
+    float oasis_x, oasis_z; // m, desert oasis centre
+    float oasis_r;          // m, oasis green rim radius
+    float mesa_x, mesa_z;   // m, signature central mesa centre
+    float mesa_rx, mesa_rz; // m, mesa semi-axes
+    float mesa_h;           // m, mesa flat top elevation
+    float plateau_h;        // m, eastern plateau flat top elevation
+    float butte_x, butte_z; // m, NE sandstone butte centre
+    float butte_r, butte_h; // m, butte radius and flat top elevation
+    float cave_x, cave_z;   // m, canyon east-wall cave mouth
+    float gulf_x, gulf_z;   // m, eastern gulf embayment centre
+    float dune_h, dune_len; // m, sand dune crest height and wavelength
+    float atoll_x, atoll_z; // m, SE atoll & lagoon centre
+    float atoll_r, atoll_w; // m, atoll ring radius and half-width
+    float tree_step;        // m, jittered grid spacing for trees
+    float forest_fill;      // 0..1, conifer fill in forest
+    float rainforest_fill;  // 0..1, canopy fill in rain forest
+    float jungle_fill;      // 0..1, dense canopy fill in jungle
+    float spawn_x, spawn_z; // m, player spawn on western prairie/hill overlook
     float spawn_yaw;        // rad, 0 = north, positive towards east
 } MapSpec;
 
-// The region mask's values: the thirteen biomes, plus the plain desert floor, the beach and the lava.
+// The region mask's values: every landform and water body on the map.
 enum Biome {
-    BIOME_SEA, BIOME_RIVER, BIOME_LAKE, BIOME_WATERFALL, BIOME_HILLS, BIOME_FOREST, BIOME_JUNGLE,
-    BIOME_MESA, BIOME_CANYON, BIOME_DUNES, BIOME_SNOW, BIOME_VOLCANO, BIOME_ISLAND,
-    BIOME_DESERT, BIOME_BEACH, BIOME_LAVA, BIOME_COUNT
+    BIOME_SEA, BIOME_RIVER, BIOME_LAKE, BIOME_LAGOON, BIOME_WATERFALL,
+    BIOME_FOREST, BIOME_HILLS, BIOME_PRAIRIE, BIOME_RAINFOREST, BIOME_JUNGLE,
+    BIOME_SWAMP, BIOME_MARSH, BIOME_BEACH, BIOME_BASIN,
+    BIOME_SNOW, BIOME_GLACIER, BIOME_TUNDRA, BIOME_VOLCANO, BIOME_LAVA,
+    BIOME_DESERT, BIOME_OASIS, BIOME_MESA, BIOME_CANYON, BIOME_DUNES,
+    BIOME_DELTA, BIOME_ISLAND, BIOME_COUNT
 };
 
 // Brute force tests every triangle per ray; above this count one frame could stall the GPU

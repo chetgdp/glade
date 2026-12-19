@@ -99,21 +99,33 @@ static void build_minimap(Scene *s) {
       float h = second ? h11 - (1.0f - u) * dx - (1.0f - v) * dz : h00 + u * dx + v * dz;
       float r, g, b;
       int biome = t->biome[(py * t->bn / MINIMAP_SIZE) * t->bn + pxi * t->bn / MINIMAP_SIZE];
-      if (biome == BIOME_RIVER) {
-        r = 96.0f; g = 190.0f; b = 232.0f;
+      float wx = t->x0 + ((float)pxi + 0.5f) * (2.0f * DEFAULT_MAP.half / (float)MINIMAP_SIZE);
+      float wz = t->z0 + ((float)py + 0.5f) * (2.0f * DEFAULT_MAP.half / (float)MINIMAP_SIZE);
+      float id2 = (wx - DEFAULT_MAP.iceberg_x) * (wx - DEFAULT_MAP.iceberg_x) + (wz - DEFAULT_MAP.iceberg_z) * (wz - DEFAULT_MAP.iceberg_z);
+      float gd2 = (wx - DEFAULT_MAP.geyser_x) * (wx - DEFAULT_MAP.geyser_x) + (wz - DEFAULT_MAP.geyser_z) * (wz - DEFAULT_MAP.geyser_z);
+      if (id2 < 14.0f * 14.0f) {
+        r = 224.0f; g = 242.0f; b = 250.0f;
+      } else if (gd2 < 5.5f * 5.5f) {
+        r = 160.0f; g = 232.0f; b = 246.0f;
+      } else if (biome == BIOME_RIVER) {
+        r = 84.0f; g = 182.0f; b = 230.0f;
       } else if (biome == BIOME_LAKE) {
-        r = 60.0f; g = 150.0f; b = 204.0f;
+        r = 58.0f; g = 154.0f; b = 212.0f;
+      } else if (biome == BIOME_LAGOON) {
+        r = 64.0f; g = 196.0f; b = 212.0f;
       } else if (biome == BIOME_WATERFALL) {
-        r = 226.0f; g = 240.0f; b = 250.0f;
+        r = 230.0f; g = 244.0f; b = 252.0f;
       } else if (h < sea) {
         float d = Clamp((sea - h) / (sea - bed), 0.0f, 1.0f);
-        r = 70.0f - 40.0f * d; g = 140.0f - 60.0f * d; b = 180.0f - 50.0f * d;
+        r = 66.0f - 36.0f * d; g = 146.0f - 58.0f * d; b = 192.0f - 48.0f * d;
       } else {
         Color c = s->world.tris[2 * (iz * n + ix) + second].col;
         // Lit from the north-west: a facet rising towards the east or the south faces the light.
         float shade = Clamp(1.0f + 0.35f * (dx + dz) / t->cell, 0.62f, 1.22f);
         if (biome == BIOME_FOREST) shade *= 0.72f;
-        if (biome == BIOME_JUNGLE) shade *= 0.80f;
+        if (biome == BIOME_RAINFOREST) shade *= 0.84f;
+        if (biome == BIOME_JUNGLE) shade *= 0.78f;
+        if (biome == BIOME_SWAMP) shade *= 0.76f;
         r = (float)c.r * shade; g = (float)c.g * shade; b = (float)c.b * shade;
       }
       unsigned char *o = px + ((size_t)py * MINIMAP_SIZE + (size_t)pxi) * 4;
