@@ -140,3 +140,83 @@ wish speed falls from 35 degrees to 0 at 45.6). On top of the walk setup (b5f80f
 - The grounded flicker on climbs is the game's (movement, not the rig); left as it is.
 - No automated test: the rig links only into the web build. The key-path search and the tick
   counts came from a throwaway native program in `/tmp/s77/up` (not in the repo).
+
+## Crouch
+Crouch idle and crouch move for the game's crouch state (`move.crouching` in `update.c`). On top
+of the uphill setup (9c6fee5). Not committed.
+
+### What
+- Clips `CROUCH` (36 frames, a loop) and `CROUCH_IDLE` (1 frame) added to `CLIPS` in
+  `bake_soma77.py`; header adds `SOMA77_CLIP_CROUCH`, `SOMA77_CLIP_CROUCH_IDLE` and
+  `SOMA77_CROUCH_STRIDE` (1.3724 m per cycle). Clips now: DANCE 150, STAND 1, JUMP 29, WALK 21,
+  UPHILL 24, CROUCH 36, CROUCH_IDLE 1 (262 frames).
+- Source: an existing Kimodo take, `~/sequences/soma/kimodo/anim/raw/crouch_s2/crouch_s2_00.npz`
+  (seed 2, sample 0, 5 s). Nothing new was generated and nothing was hand-keyed. The take is a deep
+  crouched walk with the torso bent forward: hips 0.62-0.71 m, head joint 0.93-1.02 m (the game's
+  crouch eye height is 1.1 m), 1.14 m/s.
+- Loop: `anim/clip_tool.py loop --travel 0.5` (picked frames 65-101, 8-frame tail fade), then the
+  frames rotated by -6 so that a phase shows the same foot ahead as in WALK (left minus right
+  foot, first harmonic: -0.162 against -0.172 of a cycle). Written to `anim/crouch.npz`. A killed
+  run had left the same cut there without the rotation; it is kept at
+  `/tmp/s77/crouch_prev_killed_run.npz`.
+- Idle: frame 43 of the same take (`clip_tool.py cut ... 43 43 --pin` -> `anim/crouch_idle.npz`),
+  the frame with at least 5 of 6 foot contacts and the feet closest together (0.47 m apart front
+  to back; the take never stands with the feet side by side).
+- Picked from the 4 `crouch_s*` takes by stride: 1.37 m against 1.10, 1.10 and 1.29 (the 1.29 one
+  has a 12.4 cm seam step). Seam step 4.4 cm, largest step inside 14.2 cm. Stance slide at the
+  take's speed, per foot joint (frames where the joint is under 5 cm and moves under half the
+  body's travel per frame): 7.1 to 10.7 cm per stance, at most 1.9 cm per clip frame. The walk
+  note's measure (joint within 3 cm of its lowest height) does not apply: the swing foot of this
+  take stays that low.
+- State machine (`live_pose`): two new states. While the game crouches on the ground: crouch idle
+  under the walk's speed thresholds (0.5 / 0.3 m/s), crouch move above. They take the place of
+  ground, walk, uphill and the landing recovery. Phase advances by ground distance / stride and is
+  shared with walk and uphill; facing and backward (reversed cycle) as in walk; 0.1 s cross-fade.
+- `RigMove` gains `crouch` (`mode == MODE_WALK && move.crouching`), filled in `main.c`. The slide
+  is not read (`sliding` clears `crouching` in the game).
+- How the game reaches the state: Ctrl on the ground starts a slide, which has no friction and
+  lasts while Ctrl is held; landing with Ctrl held starts one too. `crouching` is only set through
+  crouch storage: Shift and Ctrl down in the same tick on the ground (ground dash, then crouched
+  while Ctrl stays down), or a jump out of that crouch with Ctrl held. The recording uses Shift+Ctrl.
+- `record_gameplay.py`, `game.h` API otherwise, movement code: unchanged.
+
+### Measured
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0; warnings are the 6 `FENV_ACCESS`
+  ones and emcc's binaryen version notice. `baseform.html` 632,564 -> 643,223 bytes (+1.7 %);
+  `scene.wasm.js` 630,006 -> 640,665.
+- Per frame: one more compare on the ground; the pose cost is the walk's (idle: the stand's).
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync`,
+  9c6fee5 build and this one served side by side, 2.5 s windows, three per page, two rounds
+  (baseline 170-182): standing 173-175, before 172-174; Shift+Ctrl then still 172-174, before
+  173-176; then W held 170-182, before 172-182; the same with `cam3=3` 172-181, before 168-179.
+- Bake check: FK against `posed_joints` 0.08 mm.
+
+### Proof
+- `recordings/anim_crouch.mp4` (default scene, `?hud=0&cam3=3`, 17.6 s): Shift+Ctrl from the
+  stand (dash, then crouch idle), crouch forward, idle, backward, idle, strafe right, strafe
+  left, Ctrl released (stand), run backward, Shift+Ctrl into the crouch from the run, crouch
+  backward, idle, stand. `recordings/anim_crouch.png`: mid-step, crouching forward.
+  Script: `"600 +Shift +Control 80 -Shift 1500 +w 1000 shot:recordings/anim_crouch.png 600 -w 900 +s 1500 -s 800 +d 1200 -d 800 +a 1200 -a 800 -Control 900 +s 800 +Shift +Control 80 -Shift 1900 -s 900 -Control 1000"`.
+  Checked on a contact sheet of the video at 2.5 frames per second and two single frames.
+
+### Gaps
+- Cadence: the game crouches at 4.8 m/s, the take walks 1.14 m/s. At full crouch speed the cycle
+  runs 3.5 times per second (7 steps/s), 4.2 times the take's rate. No take on disk crouches faster.
+- Shift+Ctrl in the recorder are two key events a few ms apart; when they fall into different
+  ticks the game starts a dash slide instead. In one of three recordings the second entry ended
+  upright against a wall; the cause was not looked into. The kept recording has both entries in
+  the crouch. In the fps runs the crouch was not confirmed by
+  a picture; the before build got the same keys.
+- The slide (plain Ctrl) still shows the run cycle or the stand pose. Players will see that far
+  more often than this state.
+- Crouch idle is one frame, with one foot 0.47 m ahead of the other and a heading 5 degrees off
+  the view. No breathing.
+- The dash before the crouch shows the run cycle; the fade into the crouch starts when the game
+  sets `crouching`, at the dash's end.
+- Backward is the reversed cycle. Strafing turns the body into the motion, as the walk does.
+- Slopes: the crouch replaces the uphill cycle and its feet are for flat ground. Not checked.
+- Jump out of the crouch and the landing back into it (crouch storage) use the jump clip's
+  flight frames and fade straight to the crouch; not recorded.
+- The source take's prompt is not stored with the file.
+- Foot slide was measured on the clip, not in the game. First person view not checked.
+- No automated test: the rig links only into the web build.
