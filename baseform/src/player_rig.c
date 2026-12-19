@@ -28,12 +28,18 @@ _Static_assert(4 * RIG_NT <= BODY_NODE_ROWS * DATA_TEX_W, "body nodes must fit t
 // Local rotations (x, y, z, w) of the 77 joints and the root's position in the model.
 typedef struct { float q[SOMA77_NJ][4]; float root[3]; } Pose;
 
-enum { ST_GROUND, ST_WALK, ST_AIR, ST_LAND };
+enum { ST_GROUND, ST_WALK, ST_UPHILL, ST_AIR, ST_LAND };
 #define BLEND_TIME 0.1f   // [chosen] s: a change of state cross-fades from the pose shown at that moment
 #define AIR_GRACE 0.08f   // [chosen] s off the ground without a jump before the flight pose, so a step or a seam does not start it
 #define WALK_START 0.5f   // [chosen] m/s: ground speed that starts the walk cycle
 #define WALK_STOP 0.3f    // [chosen] m/s: and the lower speed that ends it, so it does not flicker around one value
 #define FACE_RATE 14.0f   // [chosen] 1/s: how fast the body turns toward the direction it moves in
+#define UPHILL_ON 0.70f   // [from update.c] rise over run of the motion where the game's uphill slow-down starts (tan 35 degrees)
+#define RISE_RATE 10.0f   // [chosen] 1/s: smoothing of the feet's rise and run; the ground flag and vel.y flicker tick by tick on a climb
+#define RISE_MAX 20.0f    // [chosen] m/s: a larger step in height is a respawn or a scene change, not a climb
+#define UPHILL_OFF 0.58f  // [chosen] tan 30 degrees: and the lower one that ends the climb cycle
+#define UPHILL_SLOW 1.9f  // [chosen] m/s: the climb cycle starts under it; there it steps as fast as the walk cycle does at full speed (2.6 1/s)
+#define UPHILL_FAST 2.3f  // [chosen] m/s: and ends over it, back to the walk cycle
 
 static struct {
   Pose cur, from;                // the pose shown, and the one the current cross-fade started from
@@ -43,6 +49,7 @@ static struct {
   float air_t;                   // s off the ground
   float last_t, last_vy;
   float phase;                   // 0..1 through the walk cycle
+  float rise, run, last_y;       // m/s the feet climb and cover on the ground, smoothed alike; their height at the last call
   float face;                    // rad the body is turned from the view's yaw, toward its motion
   int back;                      // moving backward: the cycle runs in reverse and the body faces away from the motion
   Mesh mesh;
@@ -132,21 +139,38 @@ static void loop_pose(int clip, float phase, Pose *o) {
 //           covered over the clip's stride, so the feet hold the ground at any speed. The body
 //           turns toward its motion; moving backward it keeps facing the view (within 90 degrees)
 //           and the cycle runs in reverse.
+//   uphill  the climb cycle instead, while the motion rises steeper than UPHILL_ON and the game's
+//           slow-down has it under UPHILL_SLOW: the clip's stride is a fifth of the walk's, so at
+//           more speed the walk cycle stays. Its feet stand on a 36 degree incline. Phase and
+//           facing are the walk's; backward stays the reversed walk.
 //   air     a flight frame of the jump clip picked by vertical speed: lift-off at +jump_speed, the
 //           apex at 0, touchdown at -jump_speed and below. A fall off a ledge enters at the apex.
 //   land    the jump clip from touchdown on, in time, then ground. A landing with ground speed
 //           goes to walk instead: the recovery frames stand still and would slide.
 // An upward kick in the air (air jump, wall jump, pad) fades to the lift-off frame again.
-static void live_pose(const RigMove *mv, float dt) {
+static void live_pose(const RigMove *mv, float feet_y, float dt) {
+  float hs = sqrtf(mv->vf * mv->vf + mv->vr * mv->vr);
+  // The slope under the motion is rise over run. The rise is read off the feet: on a climb the game
+  // leaves the ground every other tick and zeroes vel.y on each return. Both are smoothed at one
+  // rate, so their ratio holds from the first step out of a stand.
+  if (dt > 0.0f) {
+    float k = fminf(RISE_RATE * dt, 1.0f);
+    rig.rise += (fminf(fmaxf((feet_y - rig.last_y) / dt, -RISE_MAX), RISE_MAX) - rig.rise) * k;
+    rig.run += (hs - rig.run) * k;
+  }
+  rig.last_y = feet_y;
   int kicked = !mv->grounded && mv->vy - rig.last_vy > 0.25f * mv->jump_speed;
   rig.last_vy = mv->vy;
-  float hs = sqrtf(mv->vf * mv->vf + mv->vr * mv->vr);
   int next = rig.state;
   if (mv->grounded) {
     rig.air_t = 0.0f;
-    if (hs > (rig.state == ST_WALK ? WALK_STOP : WALK_START)) next = ST_WALK;
+    int moving = rig.state == ST_WALK || rig.state == ST_UPHILL, up = rig.state == ST_UPHILL;
+    if (hs > (moving ? WALK_STOP : WALK_START)) {
+      if (mv->vf < -0.3f * hs) rig.back = 1; else if (mv->vf > 0.3f * hs) rig.back = 0;
+      next = !rig.back && rig.rise > (up ? UPHILL_OFF : UPHILL_ON) * rig.run && hs < (up ? UPHILL_FAST : UPHILL_SLOW) ? ST_UPHILL : ST_WALK;
+    }
     else if (rig.state == ST_AIR) next = ST_LAND;
-    else if (rig.state == ST_WALK) next = ST_GROUND;
+    else if (moving) next = ST_GROUND;
     else if (rig.state == ST_LAND && SOMA77_JUMP_LAND + rig.state_t * SOMA77_FPS >= soma77_clip_frames[SOMA77_CLIP_JUMP] - 1) next = ST_GROUND;
   } else {
     rig.air_t += dt;
@@ -161,12 +185,11 @@ static void live_pose(const RigMove *mv, float dt) {
     rig.blend += dt;
   }
   // The facing: toward the motion while walking, back to the view when standing, held in the air.
-  if (rig.state == ST_WALK || rig.state == ST_GROUND) {
+  if (rig.state == ST_WALK || rig.state == ST_UPHILL || rig.state == ST_GROUND) {
     float face = 0.0f;
-    if (rig.state == ST_WALK) {
-      if (mv->vf < -0.3f * hs) rig.back = 1; else if (mv->vf > 0.3f * hs) rig.back = 0;
+    if (rig.state != ST_GROUND) {
       face = rig.back ? atan2f(-mv->vr, -mv->vf) : atan2f(mv->vr, mv->vf);
-      rig.phase += (rig.back ? -hs : hs) / SOMA77_WALK_STRIDE * dt;
+      rig.phase += (rig.back ? -hs : hs) / (rig.state == ST_UPHILL ? SOMA77_UPHILL_STRIDE : SOMA77_WALK_STRIDE) * dt;
       rig.phase -= floorf(rig.phase);
     }
     float turn = face - rig.face;
@@ -176,6 +199,7 @@ static void live_pose(const RigMove *mv, float dt) {
   Pose target, *o = rig.blend < BLEND_TIME ? &target : &rig.cur;
   if (rig.state == ST_GROUND) clip_pose(SOMA77_CLIP_STAND, 0.0f, o);
   else if (rig.state == ST_WALK) loop_pose(SOMA77_CLIP_WALK, rig.phase, o);
+  else if (rig.state == ST_UPHILL) loop_pose(SOMA77_CLIP_UPHILL, rig.phase, o);
   else if (rig.state == ST_AIR) {
     float u = fminf(fmaxf((mv->jump_speed - mv->vy) / (2.0f * mv->jump_speed), 0.0f), 1.0f);
     clip_pose(SOMA77_CLIP_JUMP, u * SOMA77_JUMP_LAND, o);
@@ -297,10 +321,11 @@ void player_rig_pose(const Bvh *world, int trace, Vector3 feet, float yaw, int m
     if (mode != rig.mode) {
       rig.from = rig.cur;
       rig.state = ST_GROUND;
-      rig.state_t = rig.air_t = rig.last_vy = 0.0f;
+      rig.state_t = rig.air_t = rig.last_vy = rig.rise = rig.run = 0.0f;
+      rig.last_y = feet.y;
       rig.blend = rig.mode < 0 ? BLEND_TIME : 0.0f;
     }
-    live_pose(mv, dt);
+    live_pose(mv, feet.y, dt);
   } else if (mode == RIG_CLIP) {
     // Frames are held, as the enemy's are; the clip is not a loop, so it jumps where it wraps.
     clip_pose(SOMA77_CLIP_DANCE, (float)((int)(t * SOMA77_FPS) % soma77_clip_frames[SOMA77_CLIP_DANCE]), &rig.cur);

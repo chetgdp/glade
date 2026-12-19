@@ -60,3 +60,83 @@ Ground movement clip for the SOMA77 player body, on top of the jump setup (ff566
 - Crouch, slide and dash show the walk or stand pose (those states are not read).
 - First person: arms and knees of the run may enter the view. Not checked.
 - No automated test: the rig links only into the web build.
+
+## Uphill
+Climb clip for steep uphill ground, where the game's slope slow-down acts (`update.c`: uphill
+wish speed falls from 35 degrees to 0 at 45.6). On top of the walk setup (b5f80fa). Not committed.
+
+### What
+- Clip `UPHILL` (24 frames, a loop) added to `CLIPS` in `bake_soma77.py`; header adds
+  `SOMA77_CLIP_UPHILL` and `SOMA77_UPHILL_STRIDE` (0.71346 m of ground per cycle). Clips now:
+  DANCE 150, STAND 1, JUMP 29, WALK 21, UPHILL 24 (225 frames).
+- Source: an existing Kimodo take, `~/sequences/soma/kimodo/anim/raw/uprun_s2/uprun_s2_00.npz`
+  (seed 2, sample 0, 4 s). Nothing new was generated: box refused the ssh key from this session.
+  The take climbs for real: 0.53 m up per 0.71 m forward, 36.4 degrees, 0.89 m/s, short stair-like steps.
+- Cut: `anim/clip_tool.py loop --a 73 --b 97 --climb` (rise and travel taken out of the root; the
+  feet keep the take's incline through the origin), then the frames rotated by 15 so that a phase
+  shows the same foot ahead as in WALK (left minus right foot, first harmonic: -0.154 against
+  -0.172 of a cycle). Written to `anim/uphill.npz`. The file a killed run had left there is kept at
+  `/tmp/s77/uphill_prev_killed_run.npz`: it was cut from an `uphill_s*` take, and those four takes
+  walk on flat ground with high steps (0.0 to 0.05 m rise per cycle).
+- Picked from the 8 `uprun`/`upstairs` takes (the 4 `climb` takes step 0.4 m per cycle or slide
+  18 cm): longest stride at an incline inside the slow-down band, and the smallest seam (4.2 cm
+  step at the loop point, 13.8 cm the largest step inside). Stance slide at constant speed (joint
+  within 3 cm of the incline): 5.3 cm left, 3.8 cm right, at most 2.4 cm per clip frame.
+- State machine (`live_pose`): new state uphill beside walk. Entered while moving forward when the
+  motion's rise over run is above 0.70 (35 degrees, where the slow-down starts) and the ground
+  speed under 1.9 m/s; left under 0.58 (30 degrees) or over 2.3 m/s. Phase advances by ground
+  distance / stride, as the walk does, and is shared with it; facing as in walk; 0.1 s cross-fade.
+- The speed gate: the clip's stride is 0.71 m against the run's 3.24 m. 1.9 m/s is where the climb
+  steps at the run's own top rate (2.6 cycles/s); faster climbs keep the run cycle.
+- Rise over run is read from the feet's height and the ground speed, both smoothed at 10 1/s
+  (the ratio holds from the first step out of a stand). `vel.y` and `grounded` could not be used:
+  on a terrain climb the game leaves the ground about every other tick (`vel.y > 0.01` without a
+  contact clears `grounded`) and zeroes `vel.y` on each return. Native run of `move_tick`, 'a' held
+  from the scene 5 spawn: 8 to 11 grounded ticks of 16 on the climb.
+- `RigMove`, `main.c`, `game.h`, `record_gameplay.py`: unchanged.
+
+### Measured
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0, no new warnings (the 6
+  `FENV_ACCESS` ones in `coremath` are in the b5f80fa build too). `baseform.html` 625,923 ->
+  632,564 bytes (+1.1 %); `scene.wasm.js` 623,365 -> 630,006. New data: 24 frames * 192 bytes = 4,608.
+- Per frame: two more smoothed values and three compares; the pose cost is the walk's.
+- Where the state applies in scene 5 (native `move_tick`, 808 two-leg key paths from the spawn,
+  ticks moving forward and up): at rise over run 0.8-0.9 the mean speed is 1.8 m/s and 70 % of
+  ticks are under 2.3 m/s; at 0.7-0.8 the mean is 4.7 m/s and 12 % are; below 0.7 under 8 %.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync`,
+  b5f80fa build and this one served side by side, two rounds:
+  standing (2.5 s windows) 172-175, before 172-175; W held 171-181, before 168-181; on the climb
+  in the uphill state (0.5 s windows, 1.0 m/s at rise over run 0.80-0.85) 171-176, before 171-182.
+  One build, earlier run: climb 174-182, with `cam3=3` 178-181, body hidden 174-182.
+- S held from the spawn drops to 151 and 111 fps in the third and fourth window; the b5f80fa
+  build gives 152 and 112 there, and 113 with the body hidden. Not from this change.
+- Bake check: FK against `posed_joints` 0.07 mm, as before.
+
+### Proof
+- `recordings/anim_uphill.mp4` (`?scene=5&hud=0&cam3=3`, 18.4 s): run from the spawn to the hill
+  at (-83, -115); climb in the uphill state from 7.8 s (1.0 m/s, rise over run 0.84); stop on
+  the slope at 8.6 s; climb again from the stand at 9.4 s; from 10.4 s the slope eases to 0.66 and
+  the speed is 2.7 m/s, so the run cycle takes over; back down with S; a second ascent on a line
+  that is climbed at 5.4 m/s (rise over run 0.78), which stays the run cycle.
+  `recordings/anim_uphill.png`: mid-step on the first climb.
+  Script: `"+w +a 5000 -a 3300 shot:recordings/anim_uphill.png 300 -w 700 +w 2600 -w 500 +s 1500 -s 400 +w 2500 -w 600"`.
+  Times and speeds are from a second run of the same keys with `?pos=1` logged every 100 ms.
+
+### Gaps
+- The clip shows only under 1.9 m/s (2.3 once in it). Steep ground climbed faster than that (most
+  of 35-40 degrees) keeps the run cycle, with its flat-ground feet. A climb clip with a longer
+  stride would need a faster take; none of the 12 on disk has one.
+- The source take's prompt is not stored with the file and was not recovered.
+- The feet are fitted to 36.4 degrees only. On the 40 degree slope of the recording the rear
+  foot floats and the front foot sinks by a few cm; frames were checked by eye only.
+- Foot slide was measured on the clip, not in the game.
+- Backward or sideways-and-back up a slope keeps the reversed walk cycle.
+- A traverse across a steep slope is slowed by the game as well, but its own rise is small, so
+  it shows the walk cycle at low speed.
+- Rise is the feet's height change: a step up or a mantle while under 1.9 m/s can show the climb
+  cycle for the time of the smoothing (about 0.1 s). A respawn is bounded to 20 m/s of rise. Not checked.
+- Only the terrain of scene 5 was run. The ramps of scene 2 (collision solids) were not.
+- Crouch speed on a slope uses the same gate; not checked.
+- The grounded flicker on climbs is the game's (movement, not the rig); left as it is.
+- No automated test: the rig links only into the web build. The key-path search and the tick
+  counts came from a throwaway native program in `/tmp/s77/up` (not in the repo).
