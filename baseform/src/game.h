@@ -105,6 +105,10 @@ float lights_level(const Scene *s);  // 0..1: the arena's night fade (with its L
 int lights_on(const Scene *s);       // the light-grid programs draw this frame
 void load_scene_preset(Scene *s, int preset);  // generate, build, upload, mesh, respawn
 
+// player_rig.c: the player's skinned body, visual only
+void player_rig_init(void);
+void player_rig_draw(Vector3 feet, float yaw, int clip, float t, const float light[3]);  // clip 0 = T-pose
+
 // perf.c
 void perf_init(Perf *p);
 void perf_frame(Perf *p);

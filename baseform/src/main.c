@@ -22,6 +22,11 @@ static struct {
   int n;
 } g_bones;
 static int g_hud = 1;
+// The player's body (player_rig.c). F cycles the pose, E the debug camera; ?rig=N and ?cam3=N set
+// them for an unattended recorder.
+static int g_rig = 1;        // 0 hidden, 1 T-pose, 2 the baked clip
+static int g_cam3;           // 0 first person, 1 behind the body, 2 in front of it looking back
+static Vector3 g_rig_feet;   // the body's feet this frame, interpolated like the camera
 
 // Every program that includes trace.fs carries the player's capsule and the enemy bones; the depth
 // programs have no such uniforms and SetShaderValue ignores their -1 location.
@@ -198,6 +203,7 @@ static Matrix draw_scene(Scene *s, Camera3D cam, int half) {
     draw_world(s, cam, half ? LIT_COMPOSITE : LIT_INLINE);
     draw_knife(s);
     draw_enemies();
+    if (g_rig) player_rig_draw(g_rig_feet, s->player.yaw, g_rig == 2, (float)GetTime(), s->sky.block.key_dir);
   EndMode3D();
   return vp;
 }
@@ -285,8 +291,13 @@ static void frame(void) {
     url_checked = 1;
     if (EM_ASM_INT(return /[?&]spawn=1/.test(location.search) ? 1 : 0;)) enemies_spawn(s);
     if (EM_ASM_INT(return /[?&]hud=0/.test(location.search) ? 1 : 0;)) g_hud = 0;
+    int rig = EM_ASM_INT({ var m = /[?&]rig=([0-2])/.exec(location.search); return m ? parseInt(m[1]) : -1; });
+    if (rig >= 0) g_rig = rig;
+    g_cam3 = EM_ASM_INT({ var m = /[?&]cam3=([12])/.exec(location.search); return m ? parseInt(m[1]) : 0; });
   }
   if (IsKeyPressed(KEY_Q)) enemies_spawn(s);
+  if (IsKeyPressed(KEY_F)) g_rig = (g_rig + 1) % 3;
+  if (IsKeyPressed(KEY_E)) { g_cam3 = (g_cam3 + 1) % 3; reset = 1; }
   if (reset) { svgf_reset(s); taa_reset(s); ris_reset(s); }
 
   // Click captures the pointer (browsers require a gesture). After that, movement
@@ -354,12 +365,22 @@ static void frame(void) {
     sh[8] = s->gpu.lit_vgi.sh; sh[9] = s->gpu.lit_face.sh; sh[10] = s->gpu.lit_path_face.sh;
     for (int i = 0; i < 11; i++) SetShaderValue(sh[i], GetShaderLocation(sh[i], "u_fog_off"), &off, SHADER_UNIFORM_FLOAT);
   }
+  // The body stands under the first-person eye whichever view is drawn (as the capsule does).
+  Vector3 fp_eye = eye;
+  g_rig_feet = Vector3Add(s->player.feet, Vector3Subtract(fp_eye, eye_of(&s->player)));
+  // Debug view of the body from 3.2 m, level with its chest. [chosen]
+  if (g_cam3 && top_view <= 0) {
+    float side = g_cam3 == 1 ? -3.2f : 3.2f;
+    cam.target = (Vector3){ g_rig_feet.x, g_rig_feet.y + 1.0f, g_rig_feet.z };
+    eye = (Vector3){ cam.target.x + side * sinf(s->player.yaw), cam.target.y + 0.3f, cam.target.z - side * cosf(s->player.yaw) };
+    cam.position = eye;
+  }
 
   float vp[3] = { eye.x, eye.y, eye.z };
   // The pill follows the interpolated eye so it moves at frame rate like the camera; the sim
   // feet only advance at the tick rate and made the shadow step on strafes. Render-only.
   Vector3 cur_eye = eye_of(&s->player);
-  Vector3 feet = { s->player.feet.x + eye.x - cur_eye.x, s->player.feet.y + eye.y - cur_eye.y, s->player.feet.z + eye.z - cur_eye.z };
+  Vector3 feet = { s->player.feet.x + fp_eye.x - cur_eye.x, s->player.feet.y + fp_eye.y - cur_eye.y, s->player.feet.z + fp_eye.z - cur_eye.z };
   float pill_r = s->buildings.player_radius;
   float pill_a[4] = { feet.x, feet.y + pill_r, feet.z, pill_r };
   float pill_b[4] = { feet.x, feet.y + s->player.eye_h, feet.z, 0.0f };
@@ -551,6 +572,7 @@ int main(void) {
   if (url_scene >= 1 && url_scene <= SCENE_PRESETS) g.trace.preset = url_scene - 1;
   load_scene_preset(&g, g.trace.preset);
   perf_init(&g.perf);
+  player_rig_init();
 
   g.gpu.sky = LoadModelFromMesh(GenMeshCube(900, 900, 900));
   g.gpu.sky.materials[0].shader = g.gpu.sh_sky;
