@@ -159,3 +159,79 @@ The skinned mesh casts the shadow, for the sun, the moon and the lamps (every `o
 - No automated test. Checked by screenshots: scene switch (5 -> 1), `F` through clip, hidden and
   back, and a night shadow in scene 3 after `L` (moon or lamp was not told apart).
 - Recorded with scripts in `/tmp/s77` (key presses during recording); `record_gameplay.py` is unchanged.
+
+## Animation, phase 1: jump
+Multi-clip bake, a three-state machine in `player_rig.c`, one jump clip. Not committed.
+
+### Modes (changed)
+- `F` cycles live (default), test clip, T-pose, hidden. `?rig=1` live, `?rig=2` test clip (dance1, as
+  before), `?rig=3` T-pose, `?rig=0` hidden. Before: 1 was the T-pose and there was no live mode.
+- The earlier clip in the rig is `dance1`; there was no walk clip. Walking shows the standing frame.
+
+### Bake
+- `bake_soma77.py [soma_dir] [kimodo_repo] [clips_dir]`: the third argument is now the clips
+  directory (default `~/sequences/soma/kimodo`). The clip list is `CLIPS` in the script: name,
+  file, first and last frame. All clips share `soma77_anim_q` / `soma77_anim_root`; the header adds
+  `SOMA77_CLIP_<NAME>`, `soma77_clip_first[]`, `soma77_clip_frames[]`, `SOMA77_JUMP_LAND`.
+- The animated joint set is the union over all clips (still 30); joints that never move are stored once.
+- Clips now: DANCE 150 frames, STAND 1 frame, JUMP 29 frames (180 in total).
+- Per file the FK check against `posed_joints` runs as before (0.07 mm).
+
+### Jump clip
+- Source: Kimodo (not hand-keyed). `Kimodo-SOMA-RP-v1.2` on box (RTX 2060 SUPER), text encoder
+  served from pq9 (`TEXT_ENCODER_MODE=api`, port 9550). Prompt: "A person stands still, then jumps
+  straight up high with both feet, lands on both feet in the same spot, and stands still."
+  3 s, seed 1, 4 samples, `--no-postprocess`. Files: `~/sequences/soma/kimodo/jump/jump_00..03.npz`.
+- Sample 2 was picked from a stick-figure strip: 1 cm root drift, under 1 degree of yaw, feet off
+  the ground on frames 42-57 (`foot_contacts`), a moderate tuck (toes 0.6 m up, hips 0.29 m up).
+- No retarget and no loop cut: the rig is the 77-joint Kimodo skeleton, and a jump is not a loop.
+- Cut: STAND = frame 0. JUMP = frames 42-70: 42 lift-off, 58 touchdown (`SOMA77_JUMP_LAND` 16), 70 upright again.
+- Flight frames: the game moves the capsule, so the bake subtracts a ballistic arc from the hips'
+  height (flight time 16 frames, g 9.81, peak 0.349 m), cut where it would put the lowest foot joint
+  under the lift-off foot height. The feet stay at or above the capsule's bottom.
+
+### State machine (`live_pose`)
+- Input from `main.c` per frame: `move.grounded`, `player.vel.y`, `params.jump_speed`. Read only.
+- ground: STAND. air: a flight frame picked by vertical speed, frame = 16 * (jump_speed - vy) /
+  (2 * jump_speed), clamped: lift-off at +jump_speed, apex at 0, touchdown pose at -jump_speed and
+  faster. land: frames 16-28 in real time (0.4 s), then ground.
+- The game's jump is 0.81 s in the air, the clip's 0.53 s; picking by speed stretches it to fit,
+  and a fall of any length holds the touchdown pose.
+- The air state starts at once on an upward kick (vy up by more than a quarter of jump_speed in one
+  frame), otherwise after 0.08 s off the ground. A kick while in the air (air jump, wall jump, jump
+  pad) fades to the lift-off frame again.
+- Every state change cross-fades over 0.1 s from the pose on screen (normalised quaternion mix,
+  smoothstep). Frames inside a clip are mixed too; the test clip still holds frames.
+- No take-off crouch: the game's jump is instant, so the body goes from standing to the lift-off
+  frame through the 0.1 s fade.
+
+### Measured
+- `baseform.html`: 608,707 -> 619,097 bytes (+10,390, +1.7 %). `scene.wasm.js` 606,149 -> see below.
+  `soma77_data.h`: 141,356 -> 155,742 bytes of text. New data in the binary: 30 frames * (30 joints * 6 + 12) bytes = 5,760, plus 12 for the clip table.
+- Per frame in live mode: 77 + 60 quaternion unpacks, 30 mixes (107 during a fade), then the same 154 3x4 multiplies as before.
+  `scene.wasm.js`: 606,149 -> 616,539 bytes.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync`,
+  2.5 s windows, pages one after another (baseline 170-181):
+  standing 172-176; walking 170-179; Space held (jump on every landing, pose changes every frame)
+  170-174 and 170-172 walking; T-pose (`rig=3`) 174-175; hidden (`rig=0`) 172-173.
+  No difference outside the run-to-run spread.
+
+### Proof
+- `recordings/anim_jump.mp4` (default scene, `?hud=0&cam3=2`, 23 s): three standing jumps, a jump
+  with an air jump, two jumps while walking, Space held for 2.6 s, then two more with an air jump.
+  `recordings/anim_jump_midair.png`: one frame of it, in the tuck.
+- Recorded with `/tmp/s77/rec.py` (key script; Space held 80 ms per jump, a zero-length press is
+  not seen by the game). `record_gameplay.py` sends no keys and is unchanged.
+
+### Gaps
+- No walk, run, crouch, slide, dash, wall-jump or mantle clip: on the ground the body holds the
+  standing frame and slides; a mantle shows whatever `grounded` gives (not checked).
+- The debug camera follows the feet, so in the recording the jump's height shows only in the
+  ground and the shadow.
+- Landing always plays the full 0.4 s recovery, whatever the fall height; a held-Space re-jump
+  cuts it after one tick, through the fade.
+- Arms swing up at lift-off and the knees tuck: in first person they may enter the view. Not checked.
+- `vy` is read at the tick rate (128 Hz) without render interpolation; the flight frame steps with it.
+- The body's shadow tree keeps its bind-pose shape; the tuck did not show a cost in the fps above.
+- No automated test: the rig links only into the web build. Checked by the recording and frame strips.
+- The `E` presses in the recording script did not visibly change the camera; not investigated.

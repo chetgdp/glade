@@ -1,8 +1,9 @@
 // player_rig.c
 // The player's body: the SOMA xlo mesh on the 77 joints of SOMASkeleton77, skinned on the GPU.
-// Pose is the T-pose (identity local rotations) or the baked Kimodo clip. Movement and collision
-// do not read it. Shadow rays do: the same pose is skinned on the CPU into a small tree that
-// trace.fs walks (see player_rig_pose).
+// The pose is the T-pose (identity local rotations), a baked Kimodo clip, or what a small state
+// machine picks from the movement state (see live_pose). Movement and collision do not read it.
+// Shadow rays do: the same pose is skinned on the CPU into a small tree that trace.fs walks (see
+// player_rig_pose).
 #include "game.h"
 #include "rlgl.h"
 #include "soma77_data.h"
@@ -24,7 +25,20 @@ static const char skin_fs[] = {
 _Static_assert(3 * RIG_NT + 2 <= BODY_TRI_ROWS * DATA_TEX_W, "body triangles must fit their rows");
 _Static_assert(4 * RIG_NT <= BODY_NODE_ROWS * DATA_TEX_W, "body nodes must fit their rows");
 
+// Local rotations (x, y, z, w) of the 77 joints and the root's position in the model.
+typedef struct { float q[SOMA77_NJ][4]; float root[3]; } Pose;
+
+enum { ST_GROUND, ST_AIR, ST_LAND };
+#define BLEND_TIME 0.1f   // [chosen] s: a change of state cross-fades from the pose shown at that moment
+#define AIR_GRACE 0.08f   // [chosen] s off the ground without a jump before the flight pose, so a step or a seam does not start it
+
 static struct {
+  Pose cur, from;                // the pose shown, and the one the current cross-fade started from
+  int mode;                      // the mode of the last player_rig_pose
+  int state;
+  float state_t, blend;          // s in the state; s since the cross-fade started
+  float air_t;                   // s off the ground
+  float last_t, last_vy;
   Mesh mesh;
   Material mat;
   int bone_loc, light_loc;
@@ -41,7 +55,7 @@ static struct {
   float sent[SOMA77_NJ][12];
   float tri_buf[BODY_TRI_ROWS * DATA_TEX_W * 4];
   float node_buf[BODY_NODE_ROWS * DATA_TEX_W * 4];
-} rig = { .traced = -1 };
+} rig = { .traced = -1, .mode = -1 };
 
 // 3x4 row-major affine: rows of [R | t].
 static void mul34(const float a[12], const float b[12], float o[12]) {
@@ -51,15 +65,85 @@ static void mul34(const float a[12], const float b[12], float o[12]) {
   }
 }
 
-// Local joint transform from a baked quaternion and a translation. The bake stores x, y, z scaled
-// by 32767 and keeps w >= 0, so w is the rest of the unit length.
-static void local34(const short q[3], const float t[3], float o[12]) {
-  float x = q[0] / 32767.0f, y = q[1] / 32767.0f, z = q[2] / 32767.0f;
-  float w = sqrtf(fmaxf(0.0f, 1.0f - x * x - y * y - z * z));
+// Local joint transform from a unit quaternion and a translation.
+static void local34(const float q[4], const float t[3], float o[12]) {
+  float x = q[0], y = q[1], z = q[2], w = q[3];
   const float s = 2.0f;
   o[0] = 1.0f - s * (y * y + z * z); o[1] = s * (x * y - z * w); o[2] = s * (x * z + y * w); o[3] = t[0];
   o[4] = s * (x * y + z * w); o[5] = 1.0f - s * (x * x + z * z); o[6] = s * (y * z - x * w); o[7] = t[1];
   o[8] = s * (x * z - y * w); o[9] = s * (y * z + x * w); o[10] = 1.0f - s * (x * x + y * y); o[11] = t[2];
+}
+
+// The bake stores x, y, z scaled by 32767 and keeps w >= 0, so w is the rest of the unit length.
+static void unpack(const short s[3], float q[4]) {
+  q[0] = s[0] / 32767.0f; q[1] = s[1] / 32767.0f; q[2] = s[2] / 32767.0f;
+  q[3] = sqrtf(fmaxf(0.0f, 1.0f - q[0] * q[0] - q[1] * q[1] - q[2] * q[2]));
+}
+
+// a toward b by k along the shorter arc, renormalised. Neighbouring frames and 0.1 s fades are
+// close enough that the straight mix's uneven speed does not show.
+static void mix_q(const float a[4], const float b[4], float k, float o[4]) {
+  float kb = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] < 0.0f ? -k : k, ka = 1.0f - k;
+  float x = ka * a[0] + kb * b[0], y = ka * a[1] + kb * b[1], z = ka * a[2] + kb * b[2], w = ka * a[3] + kb * b[3];
+  float n = 1.0f / sqrtf(x * x + y * y + z * z + w * w);
+  o[0] = x * n; o[1] = y * n; o[2] = z * n; o[3] = w * n;
+}
+
+// Frame `frame` of a clip, clamped to the clip; a fraction mixes the two frames around it.
+static void clip_pose(int clip, float frame, Pose *o) {
+  int n = soma77_clip_frames[clip], first = soma77_clip_first[clip];
+  frame = fminf(fmaxf(frame, 0.0f), (float)(n - 1));
+  int f0 = (int)frame, f1 = f0 + 1 < n ? f0 + 1 : f0;
+  float k = frame - (float)f0;
+  const short *a = soma77_anim_q + (first + f0) * SOMA77_NA * 3, *b = soma77_anim_q + (first + f1) * SOMA77_NA * 3;
+  for (int j = 0; j < SOMA77_NJ; j++) unpack(soma77_still_q + j * 3, o->q[j]);
+  for (int i = 0; i < SOMA77_NA; i++) {
+    float qa[4], qb[4];
+    unpack(a + i * 3, qa);
+    unpack(b + i * 3, qb);
+    mix_q(qa, qb, k, o->q[soma77_anim_joint[i]]);
+  }
+  const float *ra = soma77_anim_root + (first + f0) * 3, *rb = soma77_anim_root + (first + f1) * 3;
+  for (int r = 0; r < 3; r++) o->root[r] = ra[r] + (rb[r] - ra[r]) * k;
+}
+
+// The pose for the movement state:
+//   ground  the standing frame.
+//   air     a flight frame of the jump clip picked by vertical speed: lift-off at +jump_speed, the
+//           apex at 0, touchdown at -jump_speed and below. A fall off a ledge enters at the apex.
+//   land    the jump clip from touchdown on, in time, then ground.
+// An upward kick in the air (air jump, wall jump, pad) fades to the lift-off frame again.
+static void live_pose(const RigMove *mv, float dt) {
+  int kicked = !mv->grounded && mv->vy - rig.last_vy > 0.25f * mv->jump_speed;
+  rig.last_vy = mv->vy;
+  int next = rig.state;
+  if (mv->grounded) {
+    rig.air_t = 0.0f;
+    if (rig.state == ST_AIR) next = ST_LAND;
+    else if (rig.state == ST_LAND && SOMA77_JUMP_LAND + rig.state_t * SOMA77_FPS >= soma77_clip_frames[SOMA77_CLIP_JUMP] - 1) next = ST_GROUND;
+  } else {
+    rig.air_t += dt;
+    if (kicked || rig.air_t > AIR_GRACE) next = ST_AIR;
+  }
+  if (next != rig.state || (kicked && rig.state == ST_AIR)) {
+    rig.from = rig.cur;
+    rig.state = next;
+    rig.state_t = rig.blend = 0.0f;
+  } else {
+    rig.state_t += dt;
+    rig.blend += dt;
+  }
+  Pose target, *o = rig.blend < BLEND_TIME ? &target : &rig.cur;
+  if (rig.state == ST_GROUND) clip_pose(SOMA77_CLIP_STAND, 0.0f, o);
+  else if (rig.state == ST_AIR) {
+    float u = fminf(fmaxf((mv->jump_speed - mv->vy) / (2.0f * mv->jump_speed), 0.0f), 1.0f);
+    clip_pose(SOMA77_CLIP_JUMP, u * SOMA77_JUMP_LAND, o);
+  } else clip_pose(SOMA77_CLIP_JUMP, SOMA77_JUMP_LAND + rig.state_t * SOMA77_FPS, o);
+  if (o == &rig.cur) return;
+  float k = rig.blend / BLEND_TIME;
+  k = k * k * (3.0f - 2.0f * k);
+  for (int j = 0; j < SOMA77_NJ; j++) mix_q(rig.from.q[j], target.q[j], k, rig.cur.q[j]);
+  for (int r = 0; r < 3; r++) rig.cur.root[r] = rig.from.root[r] + (target.root[r] - rig.from.root[r]) * k;
 }
 
 void player_rig_init(void) {
@@ -164,14 +248,27 @@ void player_rig_untrace(const Bvh *world) {
   rig.traced = 0;
 }
 
-void player_rig_pose(const Bvh *world, int trace, Vector3 feet, float yaw, int clip, float t) {
-  // Clip frames are held, as the enemy's are; the clip is not a loop, so it jumps where it wraps.
-  int f = clip ? (int)(t * SOMA77_FPS) % SOMA77_NF : 0;
-  const short identity[3] = { 0, 0, 0 };
-  const short *q[SOMA77_NJ];
-  for (int j = 0; j < SOMA77_NJ; j++) q[j] = clip ? soma77_still_q + j * 3 : identity;
-  if (clip)
-    for (int a = 0; a < SOMA77_NA; a++) q[soma77_anim_joint[a]] = soma77_anim_q + (f * SOMA77_NA + a) * 3;
+void player_rig_pose(const Bvh *world, int trace, Vector3 feet, float yaw, int mode, float t, const RigMove *mv) {
+  float dt = fminf(fmaxf(t - rig.last_t, 0.0f), 0.1f);
+  rig.last_t = t;
+  if (mode == RIG_LIVE) {
+    // Coming from another mode: fade from its pose to standing. The first call has no pose to fade from.
+    if (mode != rig.mode) {
+      rig.from = rig.cur;
+      rig.state = ST_GROUND;
+      rig.state_t = rig.air_t = rig.last_vy = 0.0f;
+      rig.blend = rig.mode < 0 ? BLEND_TIME : 0.0f;
+    }
+    live_pose(mv, dt);
+  } else if (mode == RIG_CLIP) {
+    // Frames are held, as the enemy's are; the clip is not a loop, so it jumps where it wraps.
+    clip_pose(SOMA77_CLIP_DANCE, (float)((int)(t * SOMA77_FPS) % soma77_clip_frames[SOMA77_CLIP_DANCE]), &rig.cur);
+  } else {
+    // T-pose: identity rotations, the root at its T-pose position.
+    for (int j = 0; j < SOMA77_NJ; j++) { rig.cur.q[j][0] = rig.cur.q[j][1] = rig.cur.q[j][2] = 0.0f; rig.cur.q[j][3] = 1.0f; }
+    memcpy(rig.cur.root, soma77_offset, sizeof rig.cur.root);
+  }
+  rig.mode = mode;
   // World = feet + yaw * model: the model's +Z (its front) onto the facing direction.
   float fx = sinf(yaw), fz = -cosf(yaw);
   const float w[12] = { fz, 0, fx, feet.x, 0, 1, 0, feet.y, -fx, 0, fz, feet.z };
@@ -179,8 +276,7 @@ void player_rig_pose(const Bvh *world, int trace, Vector3 feet, float yaw, int c
   for (int j = 0; j < SOMA77_NJ; j++) {
     int p = soma77_parent[j];
     float l[12];
-    // The root's offset is its T-pose position; the clip replaces it with the root track.
-    local34(q[j], p < 0 && clip ? soma77_anim_root + f * 3 : soma77_offset + j * 3, l);
+    local34(rig.cur.q[j], p < 0 ? rig.cur.root : soma77_offset + j * 3, l);
     if (p >= 0) mul34(g[p], l, g[j]); else mul34(w, l, g[j]);
     mul34(g[j], soma77_inv_bind + j * 12, rig.bone[j]);
   }

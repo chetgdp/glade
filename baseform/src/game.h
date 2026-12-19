@@ -108,10 +108,13 @@ void load_scene_preset(Scene *s, int preset);  // generate, build, upload, mesh,
 // player_rig.c: the player's skinned body: drawn, and traced by shadow rays. No movement or collision.
 void player_rig_init(void);
 void player_rig_reset(void);  // after bvh_upload: the body's rows in the new textures are empty
+enum { RIG_HIDDEN, RIG_LIVE, RIG_CLIP, RIG_TPOSE };
+typedef struct RigMove { int grounded; float vy, jump_speed; } RigMove;   // what RIG_LIVE reads of the movement
 // Once per frame while the body shows, before anything traces: poses the joints and, with trace
 // set and the pose changed, writes the skinned triangles and their boxes into the body's rows of
-// the world's node and triangle textures. clip 0 = T-pose.
-void player_rig_pose(const Bvh *world, int trace, Vector3 feet, float yaw, int clip, float t);
+// the world's node and triangle textures. mode: RIG_LIVE follows mv (jump, flight, landing),
+// RIG_CLIP plays the test clip, RIG_TPOSE holds the T-pose. t in seconds.
+void player_rig_pose(const Bvh *world, int trace, Vector3 feet, float yaw, int mode, float t, const RigMove *mv);
 void player_rig_untrace(const Bvh *world);  // clears the body's rows, so the capsule casts the shadow
 void player_rig_draw(const float light[3]);  // the pose of the last player_rig_pose
 

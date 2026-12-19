@@ -1,8 +1,8 @@
 # Writes src/soma77_data.h: the SOMA xlo body mesh bound to the 77 joints of Kimodo's SOMASkeleton77,
-# the inverse bind matrices, the joint tree and one Kimodo clip.
+# the inverse bind matrices, the joint tree and the Kimodo clips listed in CLIPS.
 #
 #   uv run --no-project --python 3.12 --with numpy --with usd-core --with torch \
-#       python bake_soma77.py [soma_dir] [kimodo_repo] [clip.npz]
+#       python bake_soma77.py [soma_dir] [kimodo_repo] [clips_dir]
 #
 # Sources:
 #   soma_dir/SOMA_template_rig.usda   c_skin_xlo: 612 vertices in the bind (A) pose, cm, weights on
@@ -10,7 +10,8 @@
 #   kimodo_repo/kimodo/skeleton/definitions.py           the 77 joint names, order and parents.
 #   kimodo_repo/kimodo/assets/skeletons/somaskel77/      joints.p (T-pose joint positions, m, Hips at 0),
 #                                                        skin_standard.npz (bind_rig_transform).
-#   clip.npz                          Kimodo output: local_rot_mats [F,77,3,3], root_positions [F,3].
+#   clips_dir/*.npz                   Kimodo outputs: local_rot_mats [F,77,3,3], root_positions [F,3],
+#                                     posed_joints [F,77,3].
 #
 # Kimodo rotations are relative to its standard T-pose: every joint frame is the world frame there.
 # bind_rig_transform is each joint's bind (A-pose) transform in that convention, so
@@ -24,7 +25,7 @@ from pxr import Usd, UsdGeom, UsdSkel
 
 soma = sys.argv[1] if len(sys.argv) > 1 else "/Users/che/sequences/soma"
 km = sys.argv[2] if len(sys.argv) > 2 else "/tmp/km"
-clip = sys.argv[3] if len(sys.argv) > 3 else f"{soma}/kimodo/dance1.npz"
+clips = sys.argv[3] if len(sys.argv) > 3 else f"{soma}/kimodo"
 sk77 = f"{km}/kimodo/assets/skeletons/somaskel77"
 
 # The 77 joints, in Kimodo's order.
@@ -92,12 +93,31 @@ for c in cnt:
 ib = np.array(tris, np.uint16)
 assert len(V) < 65536
 
-# The clip.
-d = np.load(clip)
-L = d["local_rot_mats"].astype(np.float64)
-root = d["root_positions"].astype(np.float64)
+# The clips: frames [first, last] of a Kimodo output each, stored one after another.
+#   DANCE  the first test clip, whole.
+#   STAND  one frame, held while the player is on the ground.
+#   JUMP   from the frame the feet leave the ground to standing again. The game carries the body
+#          through the air, so the flight frames lose the jump's own rise (see below) and the game
+#          picks the flight frame from the vertical speed. From SOMA77_JUMP_LAND, the touchdown,
+#          the clip plays in time.
+# Kimodo prompt for jump_02 (sample 2 of 4, seed 1, 3 s, no post-processing): "A person stands still,
+# then jumps straight up high with both feet, lands on both feet in the same spot, and stands still."
+JUMP_SRC, JUMP_LIFT, JUMP_LAND, JUMP_END = f"{clips}/jump/jump_02.npz", 42, 58, 70   # [chosen] from foot_contacts and root height
+CLIPS = [("DANCE", f"{clips}/dance1.npz", 0, None), ("STAND", JUMP_SRC, 0, 0), ("JUMP", JUMP_SRC, JUMP_LIFT, JUMP_END)]
+
+def load(path, a, b):
+    d = np.load(path)
+    L = d["local_rot_mats"].astype(np.float64)
+    assert L.shape[1:] == (NJ, 3, 3)
+    # Play in place: the source starts over the feet; its travel stays in the root track.
+    start = np.array([d["root_positions"][0, 0], 0.0, d["root_positions"][0, 2]], np.float64)
+    b = len(L) - 1 if b is None else b
+    return L[a:b + 1], d["root_positions"][a:b + 1] - start, d["posed_joints"][a:b + 1] - start
+parts = [load(p, a, b) for _, p, a, b in CLIPS]
+clip_frames = np.array([len(p[0]) for p in parts])
+clip_first = np.concatenate([[0], np.cumsum(clip_frames)[:-1]])
+L, root, ref = (np.concatenate([p[k] for p in parts]) for k in range(3))
 NF = len(L)
-assert L.shape[1:] == (NJ, 3, 3)
 
 def quat(R):
     """Rotation matrices [...,3,3] -> unit quaternions [...,4] (x, y, z, w), w >= 0."""
@@ -128,8 +148,6 @@ Q = np.round(quat(L) * 32767).astype(np.int16)                 # [F,77,4], cut t
 # the fingers from a fixed relaxed pose, so they all land here.
 moving = np.array([j for j in range(NJ) if np.abs(L[:, j] - L[0, j]).max() > 1e-5])
 still = [names[j] for j in range(NJ) if j not in moving]
-# Play in place: the clip starts over the feet; its travel stays in the root track.
-root = root - np.array([root[0, 0], 0.0, root[0, 2]])
 off = np.where(parent[:, None] >= 0, tpose - tpose[np.maximum(parent, 0)], bind[0, :3, 3][None])
 
 # Check: decode what the header holds and compare with Kimodo's own joint positions.
@@ -150,10 +168,17 @@ def unpack(q3):
 Q = Q[..., :3]
 Qd = np.repeat(Q[:1], NF, 0); Qd[:, moving] = Q[:, moving]
 G, P = fk(unpack(Qd), root)
-ref = d["posed_joints"].astype(np.float64)
-ref = ref - np.array([ref[0, 0, 0], 0.0, ref[0, 0, 2]])
 fk_err = np.abs(P - ref).max()
 assert fk_err < 0.002, fk_err
+# The jump's flight frames. The game's capsule already rises and falls, so the hips keep only what
+# they do relative to a ballistic arc of the clip's own flight time. Kimodo's flight is not exactly
+# ballistic, so the arc is cut where it would push the lowest foot joint under the ground.
+jf = clip_first[2] + np.arange(JUMP_LAND - JUMP_LIFT + 1)
+foot = [j for j in range(NJ) if "Foot" in names[j] or "Toe" in names[j]]
+clear = ref[jf][:, foot, 1].min(1) - ref[jf[0], foot, 1].min()
+u = np.linspace(0.0, 1.0, len(jf))
+arc = 4.0 * (9.81 * ((JUMP_LAND - JUMP_LIFT) / 30.0) ** 2 / 8.0) * u * (1.0 - u)
+root[jf, 1] -= np.clip(np.minimum(arc, clear), 0.0, None)
 # T-pose: identity rotations, Hips at its bind position.
 Gt, Pt = fk(np.tile(np.array([0.0, 0.0, 0.0, 1.0]), (1, NJ, 1)), off[0][None])
 A = np.concatenate([Gt[0], Pt[0][:, :, None]], 2) @ inv_bind    # [77,3,4]
@@ -169,6 +194,9 @@ out = ["// Generated by bake_soma77.py. Do not edit.\n",
        "// Joints, in order: " + " ".join(f"{k}:{n}" for k, n in enumerate(names)) + "\n",
        f"#define SOMA77_NV {len(V)}\n#define SOMA77_NI {ib.size}\n#define SOMA77_NJ {NJ}\n",
        f"#define SOMA77_NF {NF}\n#define SOMA77_NA {len(moving)}\n#define SOMA77_FPS 30\n",
+       "".join(f"#define SOMA77_CLIP_{n} {k}\n" for k, (n, *_) in enumerate(CLIPS)),
+       f"#define SOMA77_JUMP_LAND {JUMP_LAND - JUMP_LIFT}\n",
+       arr("unsigned short", "soma77_clip_first", clip_first, i), arr("unsigned short", "soma77_clip_frames", clip_frames, i),
        arr("float", "soma77_pos", V, f), arr("unsigned char", "soma77_joint", j4, i),
        arr("float", "soma77_weight", w4, f), arr("unsigned short", "soma77_index", ib, i),
        arr("signed char", "soma77_parent", parent, i), arr("float", "soma77_offset", off, f),
@@ -176,7 +204,8 @@ out = ["// Generated by bake_soma77.py. Do not edit.\n",
        arr("unsigned char", "soma77_anim_joint", moving, i), arr("short", "soma77_still_q", Q[0], i),
        arr("float", "soma77_anim_root", root, f), arr("short", "soma77_anim_q", Q[:, moving], i)]
 open("src/soma77_data.h", "w").write("".join(out))
-print(f"verts {len(V)} tris {len(ib)} joints {NJ} frames {NF} animated joints {len(moving)}")
+print(f"verts {len(V)} tris {len(ib)} joints {NJ} frames {NF} {dict(zip([c[0] for c in CLIPS], clip_frames.tolist()))} animated joints {len(moving)}")
+print(f"jump flight: arc peak {arc.max():.3f} m, removed peak {(np.minimum(arc, clear)).max():.3f} m, hips y {root[jf, 1].round(2)}")
 print(f"folded source joints ({len(folded)}): {' '.join(folded)}")
 print(f"static in clip ({len(still)}): {' '.join(still)}")
 print(f"bind joint mismatch usd vs kimodo {bind_err * 1000:.2f} mm; fk error vs posed_joints {fk_err * 1000:.2f} mm")
