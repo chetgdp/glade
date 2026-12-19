@@ -459,3 +459,87 @@ of the ground dash setup (941dc34). Not committed.
 - `clip_tool.py` is outside the repo (`~/sequences/soma/kimodo/anim/`); its copy from before this
   change is at `/tmp/s77/ad/clip_tool.before.py`.
 - No automated test: the rig links only into the web build.
+
+## Dash jump
+Flight pose for the game's dash jump (`air.from_dash_jump` in `update.c`: Space 0.30-0.55 s into a
+ground dash, 15.5 m/s along the dash direction and 8.1 m/s up, about 0.66 s of flight on level
+ground). On top of the air dash setup (88b58d0). Not committed.
+
+### What
+- Clip `DJUMP` (11 frames, not a loop) added to `CLIPS` in `bake_soma77.py`; header adds
+  `SOMA77_CLIP_DJUMP`. Clips now: DANCE 150, STAND 1, JUMP 29, WALK 21, UPHILL 24, CROUCH 36,
+  CROUCH_IDLE 1, SLIDE 20, GDASH 21, ADASH 15, DJUMP 11 (329 frames).
+- Source: an existing Kimodo take, `~/sequences/soma/kimodo/anim/raw/dashjump_s1/dashjump_s1_01.npz`
+  (seed 1, sample 1, 3 s). Nothing new was generated and nothing was hand-keyed. The take is a
+  running long jump: a split take-off with both arms thrown up, the legs drawn forward in the
+  air, a landing on both feet into a deep squat (2.1 m of travel in all).
+- Cut: `anim/clip_tool.py cut ... 36 46 --face --flight --pin` -> `anim/dashjump.npz`: the frames
+  with no foot contact, from the last of the push-off (36) to both feet reaching ahead just before
+  touchdown (46). `--flight` takes a ballistic arc out of the hips (the game carries the body), so
+  the lowest foot joint rides 1 to 14 cm over the capsule's bottom. The largest joint step between
+  frames is 25 cm; the game shows the 11 frames over about 0.66 s, not 0.37 s.
+- Of the 4 `dashjump_s*` takes: `s1_00` has 1 frame off the ground (a step); `s2_00` is a hop of
+  6 frames with a small split; `s2_01` is a leap of 7 frames that lands on one leg, with a narrower
+  split and the arms low. `s1_01` has the longest flight (8 frames by the `info` measure) and the
+  only two-footed landing reach. The `bhop_s*` takes leave the ground for 0 to 4 frames; the
+  `flip_s*` takes are somersaults.
+- The file a killed run had left at `anim/dashjump.npz` is the same 11 frames of the same take
+  with the heading 5 degrees different (joints up to 6.5 cm apart); kept at
+  `/tmp/s77/dj/dashjump_prev_killed_run.npz`. No code of that run was in the tree.
+- State machine (`live_pose` in `player_rig.c`): new state djump, off the ground for the airtime a
+  dash jump started; no grace time. The frame is picked by vertical speed, as the air state does
+  with the jump clip, with the dash jump's lift-off speed as the scale: frame 0 at +8.1 m/s, the
+  middle frame at the apex, the last frame at -8.1 m/s and below. The body turns toward the motion
+  (14 1/s) as in the air dash; backward it keeps facing the view. An air dash inside the airtime
+  shows the air dash clip and then comes back to this state (the game keeps its flag); an upward
+  kick (air jump) starts a new 0.1 s fade to the frame of the new speed. A landing leaves as from
+  air: walk at speed, else the landing recovery. 0.1 s cross-fade in (from the lunge) and out.
+- `RigMove` gains `djump` (0 = no dash jump, else `dash_jump_vspeed`), filled in `main.c` from
+  `air.from_dash_jump`.
+- `record_gameplay.py`, `clip_tool.py`, movement code: unchanged.
+
+### Measured
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0; warnings are the 6 `FENV_ACCESS`
+  ones and emcc's binaryen version notice, as before. `baseform.html` 660,024 -> 663,280 bytes
+  (+0.5 %); `scene.wasm.js` 657,466 -> 660,722. New data: 11 frames * 192 bytes = 2,112.
+- Per frame: one compare more in the air; the pose cost in the state is a jump frame's.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync`,
+  88b58d0 build and this one served side by side, three windows per page, two rounds (baseline
+  170-182): standing (2.5 s windows) 173-175, before 172-174; Shift, Space 0.36 s later, measured
+  over the 0.6 s after the key (three per page) 169-176, before 166-178; the same with `cam3=3`
+  173-181, before 172-178. Windows under 170 are there in both builds.
+- Bake check: FK against `posed_joints` 0.09 mm.
+
+### Proof
+- `recordings/anim_dashjump.mp4` (default scene, `?hud=0&cam3=3`, 21.8 s): dash jump from the
+  stand (it lands on the ramp), then out of a run backward, forward, to the right and to the left,
+  then run, dash jump and Shift 0.25 s into the flight (air dash inside the dash jump).
+  `recordings/anim_dashjump.png`: in the first dash jump, 0.3 s after Space, in the split.
+  Script: `"600 +Shift 80 -Shift 300 +Space 80 -Space 230 shot:recordings/anim_dashjump.png 1700 +s 400 +Shift 80 -Shift 300 +Space 80 -Space 1200 -s 1500 +w 400 +Shift 80 -Shift 300 +Space 80 -Space 1300 -w 1500 +d 400 +Shift 80 -Shift 300 +Space 80 -Space 1200 -d 1500 +a 400 +Shift 80 -Shift 300 +Space 80 -Space 1200 -a 1500 +w 300 +Shift 80 -Shift 300 +Space 80 -Space 250 +Shift 80 -Shift 1200 -w 1000"`.
+  Checked on the still, on a sheet of the first jump at 15 frames per second (lunge, split with the
+  arms up, arms coming down, landing into the run) and on a contact sheet of the whole video at
+  6 frames per second: the leap shows in the first, third and last jump; the others are too small
+  on the sheet to judge, and whether each of them was a dash jump was not confirmed.
+- The recordings of the same name from the killed run are replaced; copies in `/tmp/s77/dj/old/`.
+
+### Gaps
+- 11 frames for the whole flight, slowed to about 0.55 of the take's rate; no push-off and no
+  landing motion. The take's own squat landing is not used: a landing at 15 m/s fades to the run
+  cycle over 0.1 s from the feet-ahead frame.
+- The clip is not matched to the lunge frame before it (0.30-0.55 s into the ground dash) or to
+  the walk's phase after it; both ends rely on the 0.1 s fade.
+- The frame follows vertical speed only. A longer fall (off a ledge, onto lower ground) holds the
+  last frame, a half squat with both feet ahead. A down dash (Ctrl twice) jumps to that frame
+  without a fade. Landing on higher ground (the ramp in the recording) cuts the clip early.
+- One clip for every direction: a backward dash jump shows the forward leap while the body
+  travels backward facing the view.
+- The facing follows the motion for the whole airtime, also after the 0.25 s of extra air control.
+- Air jump and wall jump inside the airtime stay in this clip (the game keeps its flag until the
+  landing), at the frame of the new vertical speed. Not recorded.
+- The air dash inside the dash jump was recorded once and not looked at frame by frame.
+- The hips' heading in the clip is 14 to 19 degrees off the travel; left as generated.
+- The arms go up over the head at take-off. First person view not checked.
+- fps: three dash jumps per page cost 6 stamina bars; later ones on a page may have been plain
+  dashes. Not confirmed by a picture; the before build got the same keys. The 0.6 s windows are noisy.
+- The source take's prompt is not stored with the file.
+- No automated test: the rig links only into the web build.
