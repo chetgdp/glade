@@ -399,7 +399,19 @@ static void frame(void) {
                    s->dash.active && !s->dash.ground ? fminf(fmaxf(s->dash.t / s->params.air_dash_time, 1e-6f), 1.0f) : 0.0f,
                    s->move.mode == MODE_WALK && s->air.from_dash_jump ? s->params.dash_jump_vspeed : 0.0f,
                    s->move.mode == MODE_WALK && !s->move.grounded && s->air.down_dashes > 0 ? s->params.down_dash_speed : 0.0f,
-                   s->move.mode == MODE_WALK && !s->move.grounded ? s->air.jumps : 0 };
+                   s->move.mode == MODE_WALK && !s->move.grounded ? s->air.jumps : 0,
+                   s->move.mode == MODE_WALK && !s->move.grounded ? s->air.wall_jumps : 0, 0.0f };
+    // The wall of a wall jump is looked up once, on the frame the count goes up. The body has
+    // left it by up to a frame's travel, so the reach is wider than the game's own; a miss
+    // leaves the body facing the view.
+    static int wall_n;
+    static float wall_yaw;
+    if (mv.wjump > wall_n) {
+      Vector3 n = { 0, 0, 0 };
+      wall_yaw = wall_probe(s, 1.5f, &n) <= 1.5f ? atan2f(-n.x, n.z) : s->player.yaw;
+    }
+    wall_n = mv.wjump;
+    mv.wall = wall_yaw - s->player.yaw;
     player_rig_pose(&s->bvh, g_rig_trace, g_rig_feet, s->player.yaw, g_rig, (float)GetTime(), &mv);
   }
   else player_rig_untrace(&s->bvh);

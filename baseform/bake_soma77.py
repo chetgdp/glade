@@ -159,7 +159,8 @@ CLIPS = [("DANCE", f"{clips}/dance1.npz", 0, None), ("STAND", JUMP_SRC, 0, 0), (
          ("CROUCH", f"{clips}/anim/crouch.npz", 0, None), ("CROUCH_IDLE", f"{clips}/anim/crouch_idle.npz", 0, 0),
          ("SLIDE", f"{clips}/anim/slide.npz", 0, None), ("GDASH", f"{clips}/anim/gdash.npz", 0, None),
          ("ADASH", f"{clips}/anim/adash.npz", 0, None), ("DJUMP", f"{clips}/anim/dashjump.npz", 0, None),
-         ("DDASH", f"{clips}/anim/downdash.npz", 0, None), ("AJUMP", f"{clips}/anim/airjump.npz", 0, None)]
+         ("DDASH", f"{clips}/anim/downdash.npz", 0, None), ("AJUMP", f"{clips}/anim/airjump.npz", 0, None),
+         ("WJUMP", f"{clips}/anim/walljump.npz", 0, None)]
 
 def load(path, a, b):
     d = np.load(path)

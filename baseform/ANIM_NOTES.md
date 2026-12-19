@@ -729,3 +729,127 @@ On top of the down dash setup (82ec698). Not committed.
   (stamina: 1 per try); the before build got the same keys. The 0.6 s windows are noisy.
 - The source take's prompt is not stored with the file.
 - No automated test: the rig links only into the web build.
+
+## Wall jump
+Pose for the game's wall jump (`wall_jump` in `update.c`: Space off the ground within 0.3 m of a
+wall, `vel.y` set to `wall_launch_speed`, 5.6 m/s, less up to 20 % by fatigue; the move keys add
+5.6 m/s along the input with its into-wall part removed; free for the first one of an airtime,
+0.5 stamina after). On top of the air jump setup (3d790d3). Not committed.
+
+### What
+- Clip `WJUMP` (15 frames, not a loop) added to `CLIPS` in `bake_soma77.py`; header adds
+  `SOMA77_CLIP_WJUMP`. Clips now: DANCE 150, STAND 1, JUMP 29, WALK 21, UPHILL 24, CROUCH 36,
+  CROUCH_IDLE 1, SLIDE 20, GDASH 21, ADASH 15, DJUMP 11, DDASH 7, AJUMP 17, WJUMP 15 (368 frames).
+- Source: an existing Kimodo take, `~/sequences/soma/kimodo/anim/raw/walljump_s1/walljump_s1_00.npz`
+  (seed 1, sample 0, 3 s). Nothing new was generated. The take has no wall in it: it is a jump
+  backward off the ground (1.2 m of travel toward -Z), both arms thrown up in a V at take-off,
+  the body leaving with the feet trailing ahead of the hips, a half tuck at the top, a landing
+  with the arms reaching forward.
+- Cut: `anim/clip_tool.py cut ... 28 42 --kick 20 --flight --low 0 --pin --reach 0.5` ->
+  `anim/walljump.npz`: from the first frame without a foot contact (28) through the tuck (35-37)
+  to the legs nearly straight again (42). The take's landing frames (43-46) are left out: the
+  hands reach 0.85 m ahead in them, into the wall. No `--face`: the body keeps facing +Z, where the
+  wall is, and the take's travel is away from it. Largest joint step between frames 19.9 cm.
+  Heading -12 to 0 degrees; left as generated.
+- Edited by hand, through two new options of `clip_tool.py cut`: `--kick 20` tips the whole body
+  back about the hips by 20 degrees in the first frame, easing to 0 at the middle frame, so the
+  body leans away from the wall with the feet toward it (untipped it reads as a jump on the spot).
+  `--reach 0.5` moves a frame back along Z where a foot joint is more than 0.5 m ahead of the
+  capsule's axis (frames 0-4, by up to 0.27 m): the wall is 0.4 to 0.7 m from the axis (capsule
+  radius 0.4, `wall_reach` 0.3), and without it the toes were 0.77 m ahead, inside the wall.
+  `--flight` and `--low 0` as in the other air clips: hips at 0.85-1.10 m, the lowest joint up to
+  0.20 m over the capsule's bottom in the tuck.
+- Of the 4 `walljump_s*` takes, all jumps off the ground with a tuck: `s1_01` jumps on the spot
+  (0.2 m of travel); `s2_00` and `s2_01` travel 1.0 m backward with the feet 0.13-0.20 m ahead of
+  the hips at take-off, against 0.32 m in `s1_00`, and `s2_00` has the same high symmetric tuck as
+  the air jump clip. `s1_00` has the longest lean away at take-off. The `wallhold_s*` takes hang
+  or stand still.
+- No file or code of an earlier run was in the tree for this clip.
+- State machine (`live_pose` in `player_rig.c`): new state wjump. Entered off the ground on the
+  frame the game's wall jump count goes up; it comes after ddash and before ajump, adash and djump
+  (a wall jump in a dash jump's airtime or after an air jump shows the push-off). The frame is
+  picked by vertical speed, as the air state does: frame 0 at +jump_speed (the kick), the half
+  tuck at the apex, the last frame at -jump_speed and below. The body turns (14 1/s) to face the
+  wall it jumped from and keeps facing it when the view turns. A second wall jump starts a new
+  0.1 s fade to frame 0. It ends on an air dash (adash), a down dash (ddash), an air jump (ajump)
+  or a pad's kick (air, or djump in a dash jump's airtime) and does not come back without a new
+  wall jump. A landing leaves it as air does: walk at speed, else the landing recovery. 0.1 s
+  cross-fade in and out.
+- `RigMove` gains `wjump` (the wall jumps used in this airtime, 0 on the ground) and `wall` (rad
+  from the view's yaw to that wall), filled in `main.c`. The game does not keep the wall's normal,
+  so `main.c` calls the game's `wall_probe` once, on the frame the count goes up, with a reach of
+  1.5 m (the body has moved for up to a frame since the jump); a miss faces the view.
+- `record_gameplay.py`, movement code: unchanged.
+
+### Measured
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0; warnings are the 6 `FENV_ACCESS`
+  ones and emcc's binaryen version notice, as before. `baseform.html` 670,617 -> 675,414 bytes
+  (+0.7 %); `scene.wasm.js` 668,059 -> 672,856. New data: 15 frames * 192 bytes = 2,880.
+- Per frame: one compare and one store more in the air, two compares in `main.c`; one `wall_probe`
+  (the grid cells within 1.9 m) per wall jump. The pose cost in the state is a jump frame's.
+- How long the state shows: 0.46 s from the kick back down to the kick's height, then the last
+  frame until the landing.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync`,
+  3d790d3 build and this one served side by side, three windows per page, two rounds (baseline
+  170-182): standing (2.5 s windows) 170-173, before 170-172; Space, Space 0.31 s later (an air
+  jump: no wall at the spawn), measured over the 0.6 s after the keys 168-173, before 169-174; the
+  same with `cam3=3` 169-173, before 166-173. Windows under 170 are there in both builds.
+- The wall jump itself, default scene (`?novsync&hud=0&cam3=2`, A held 3.3 s to the wall, then
+  Space, Space 0.31 s later, 0.6 s windows, three per page, six rounds): 170-178, before 173-179.
+  This is not the scene 5 baseline.
+- Bake check: FK against `posed_joints` 0.10 mm.
+
+### Proof
+- `recordings/anim_walljump.mp4` (default scene, `?hud=0&cam3=2`, 20.3 s; the camera is in front
+  of the body looking back, the wall at x = -21.6 is on the right of the picture): strafe left to
+  the wall; jump and wall jump with no key (straight up); the same with D (away from the wall);
+  back to the wall, jump and wall jump with W (along the wall); jump and two wall jumps; jump,
+  wall jump with D and an air jump 0.35 s into it.
+  `recordings/anim_walljump.png`: the first wall jump at the kick, body leaning away with the
+  feet at the wall (frame at 4.88 s of the video; the recorder's own `shot:` came 0.12 s after the
+  key, in the tuck above the wall's top, and was replaced).
+  Script: `"400 +a 3300 -a 600 +Space 80 -Space 300 +Space 80 -Space 120 shot:recordings/anim_walljump.png 1700 +Space 80 -Space 300 +d +Space 80 -Space 700 -d 1300 +a 1500 -a 600 +Space 80 -Space 300 +w +Space 80 -Space 600 -w 1400 +Space 80 -Space 300 +Space 80 -Space 450 +Space 80 -Space 1800 +Space 80 -Space 300 +d +Space 80 -Space 350 +Space 80 -Space 700 -d 1200"`.
+- Checked on the still, on a sheet of the first wall jump, every video frame (25 per second: the
+  body turns to the wall, stretch with the arms up, half tuck, legs down, landing) and on a
+  contact sheet of the whole video at 6 frames per second. A second run of the same keys with
+  `?pos=1` logged per frame: five airtimes; the first, third, fourth and fifth reached at least
+  2.4, 2.9, 3.9 and 4.4 m against 1.5 m for a jump alone; the second landed 8.4 m from the wall,
+  the third 7.4 m along it. The wall jump count itself was not read out.
+  Sections two to five were not looked at frame by frame.
+
+### Gaps
+- The source is a backward jump off the ground. There is no foot planted on a wall and no push
+  with one leg: both feet point toward the wall in the first frames and leave together. The lean
+  is put in by hand (a turn of the whole body about the hips), not generated.
+- The body always turns to face the wall. Jumping along a wall (W held) it travels sideways; away
+  from it, backward; a player who looks away from the wall sees the body turn round, up to 180
+  degrees, most of it inside 0.15 s. No clip for a wall at the side or behind.
+- The wall in the recording is 3.2 m high and the jump goes over its top, so from the tuck on the
+  feet are above the edge, not at a wall face. A tall wall was not recorded.
+- `--reach` holds the foot joints 0.5 m from the capsule's axis; pressed against the wall (0.4 m)
+  the toes are up to 0.1 m plus the skin inside it for the first frames. The arms were not fitted.
+- The first frames show the body up to 0.27 m off the capsule's axis, away from the wall; the
+  0.1 s fade moves it there.
+- The frame follows vertical speed only and uses `jump_speed` as the scale (`wall_launch_speed`
+  has the same value; a fatigued wall jump starts up to 20 % in, at frame 1). A longer fall holds
+  the last frame, legs nearly straight and the arms half up. A wall hold after the jump (falling
+  while pushing into the wall: `vel.y` pinned to 0, then -2 m/s) holds the tuck or the frames just
+  after it. Not recorded.
+- The wall is found by a second probe a frame after the jump. A miss (not provoked) leaves the
+  body facing the view. In a corner the nearest wall of that frame is used, which may not be the
+  one the game jumped from.
+- After the state the facing stays toward the wall for the rest of the airtime (the air state
+  holds it), as seen from the view.
+- No landing of its own: the jump clip's 0.4 s recovery, or the run cycle at speed, through the fade.
+- Air dash, down dash, dash-jump airtime and pad kicks around a wall jump were reasoned from the
+  code, not recorded. The air jump after a wall jump is in the recording's last section and was
+  not looked at frame by frame.
+- Wall hold and mantle have no pose of their own.
+- The arms go up over the head at the kick. First person view not checked.
+- fps: a wall jump could not be set up at the scene 5 spawn; the scene 5 windows run the new
+  compare with an air jump, and the wall jump was timed in the default scene. The 0.6 s windows
+  are noisy.
+- The source take's prompt is not stored with the file.
+- `clip_tool.py` is outside the repo (`~/sequences/soma/kimodo/anim/`); its copy from before this
+  change is at `/tmp/s77/wj/clip_tool.before.py`.
+- No automated test: the rig links only into the web build.

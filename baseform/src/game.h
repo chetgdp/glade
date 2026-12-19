@@ -114,8 +114,10 @@ enum { RIG_HIDDEN, RIG_LIVE, RIG_CLIP, RIG_TPOSE };
 // far through a ground dash or an air dash the game is, 0 (none) to 1; djump = the dash jump's lift-off
 // speed, m/s, for the airtime a dash jump started, else 0; ddash = the down dash's speed, m/s, off
 // the ground in an airtime that had a down dash, else 0; ajump = the air jumps used in this
-// airtime, 0 on the ground.
-typedef struct RigMove { int grounded; float vy, jump_speed, vf, vr; int crouch, slide; float dash, adash, djump, ddash; int ajump; } RigMove;
+// airtime, 0 on the ground; wjump = the wall jumps used in this airtime, 0 on the ground; wall =
+// rad from the view's yaw to the wall of the last wall jump (the wall's own launch speed is the
+// jump's: wall_launch_speed and jump_speed are both 295 HU).
+typedef struct RigMove { int grounded; float vy, jump_speed, vf, vr; int crouch, slide; float dash, adash, djump, ddash; int ajump, wjump; float wall; } RigMove;
 // Once per frame while the body shows, before anything traces: poses the joints and, with trace
 // set and the pose changed, writes the skinned triangles and their boxes into the body's rows of
 // the world's node and triangle textures. mode: RIG_LIVE follows mv (walk, jump, flight, landing),

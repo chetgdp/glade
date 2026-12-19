@@ -28,7 +28,7 @@ _Static_assert(4 * RIG_NT <= BODY_NODE_ROWS * DATA_TEX_W, "body nodes must fit t
 // Local rotations (x, y, z, w) of the 77 joints and the root's position in the model.
 typedef struct { float q[SOMA77_NJ][4]; float root[3]; } Pose;
 
-enum { ST_GROUND, ST_WALK, ST_UPHILL, ST_CROUCH, ST_CROUCH_MOVE, ST_SLIDE, ST_GDASH, ST_AIR, ST_LAND, ST_DDASH, ST_AJUMP, ST_ADASH, ST_DJUMP };
+enum { ST_GROUND, ST_WALK, ST_UPHILL, ST_CROUCH, ST_CROUCH_MOVE, ST_SLIDE, ST_GDASH, ST_AIR, ST_LAND, ST_DDASH, ST_AJUMP, ST_WJUMP, ST_ADASH, ST_DJUMP };
 #define BLEND_TIME 0.1f   // [chosen] s: a change of state cross-fades from the pose shown at that moment
 #define AIR_GRACE 0.08f   // [chosen] s off the ground without a jump before the flight pose, so a step or a seam does not start it
 #define WALK_START 0.5f   // [chosen] m/s: ground speed that starts the walk cycle
@@ -52,6 +52,7 @@ static struct {
   float last_t, last_vy;
   int ddash;                     // the game had a down dash in this airtime at the last call: the plunge starts once, when that turns on
   int ajump;                     // the air jumps the game had used at the last call: the tuck starts when the count goes up
+  int wjump;                     // the wall jumps the game had used at the last call: the push-off starts when the count goes up
   float phase;                   // 0..1 through the walk cycle
   float rise, run, last_y;       // m/s the feet climb and cover on the ground, smoothed alike; their height at the last call
   float face;                    // rad the body is turned from the view's yaw, toward its motion
@@ -181,7 +182,13 @@ static void loop_pose(int clip, float phase, Pose *o) {
 //           ddash and adash and before djump; an air dash, a down dash or another kick (wall jump,
 //           pad) ends it and it does not come back without a new air jump. A landing leaves it as
 //           air does.
-// An upward kick in the air (wall jump, pad) fades to the lift-off frame again.
+//   wjump   off the ground from the frame of a wall jump: the push-off clip, its frame picked by
+//           vertical speed as in air (body stretched away from the wall with the feet toward it
+//           at +jump_speed, a half tuck at the apex, legs down at -jump_speed and below). The body
+//           turns to face the wall it jumped from. It comes after ddash and before ajump, adash
+//           and djump; an air dash, a down dash, an air jump or a pad's kick ends it and it does
+//           not come back without a new wall jump. A landing leaves it as air does.
+// An upward kick in the air from a pad fades to the lift-off frame again.
 static void live_pose(const RigMove *mv, float feet_y, float dt) {
   float hs = sqrtf(mv->vf * mv->vf + mv->vr * mv->vr);
   // The slope under the motion is rise over run. The rise is read off the feet: on a climb the game
@@ -215,6 +222,7 @@ static void live_pose(const RigMove *mv, float feet_y, float dt) {
   } else {
     rig.air_t += dt;
     if (mv->ddash > 0.0f && mv->adash <= 0.0f && mv->vy < -0.5f * mv->ddash && (rig.state == ST_DDASH || !rig.ddash)) next = ST_DDASH;
+    else if (mv->adash <= 0.0f && (mv->wjump > rig.wjump || (rig.state == ST_WJUMP && !kicked && mv->ajump <= rig.ajump))) next = ST_WJUMP;
     else if (mv->adash <= 0.0f && (mv->ajump > rig.ajump || (rig.state == ST_AJUMP && !kicked))) next = ST_AJUMP;
     else if (mv->adash > 0.0f || mv->djump > 0.0f) {
       next = mv->adash > 0.0f ? ST_ADASH : ST_DJUMP;
@@ -223,7 +231,9 @@ static void live_pose(const RigMove *mv, float feet_y, float dt) {
   }
   rig.ddash = mv->ddash > 0.0f;
   rig.ajump = mv->ajump;
-  if (next != rig.state || (kicked && (rig.state == ST_AIR || rig.state == ST_DJUMP || rig.state == ST_AJUMP))) {
+  int rekick = kicked && (rig.state == ST_AIR || rig.state == ST_DJUMP || rig.state == ST_AJUMP || rig.state == ST_WJUMP);
+  rig.wjump = mv->wjump;
+  if (next != rig.state || rekick) {
     rig.from = rig.cur;
     rig.state = next;
     rig.state_t = rig.blend = 0.0f;
@@ -231,10 +241,11 @@ static void live_pose(const RigMove *mv, float feet_y, float dt) {
     rig.state_t += dt;
     rig.blend += dt;
   }
-  // The facing: toward the motion while walking or dashing, back to the view when standing, held in the air.
-  if (rig.state < ST_AIR || rig.state >= ST_ADASH) {
+  // The facing: toward the motion while walking or dashing, back to the view when standing, toward the wall in a wall jump, else held in the air.
+  if (rig.state < ST_AIR || rig.state >= ST_WJUMP) {
     float face = 0.0f;
-    if (rig.state == ST_SLIDE) face = hs > WALK_STOP ? (rig.back ? atan2f(-mv->vr, -mv->vf) : atan2f(mv->vr, mv->vf)) : rig.face;   // stopped against a wall: as it is
+    if (rig.state == ST_WJUMP) face = mv->wall;
+    else if (rig.state == ST_SLIDE) face = hs > WALK_STOP ? (rig.back ? atan2f(-mv->vr, -mv->vf) : atan2f(mv->vr, mv->vf)) : rig.face;   // stopped against a wall: as it is
     else if (rig.state != ST_GROUND && rig.state != ST_CROUCH) {
       face = rig.back ? atan2f(-mv->vr, -mv->vf) : atan2f(mv->vr, mv->vf);
       if (rig.state < ST_GDASH) {
@@ -264,6 +275,10 @@ static void live_pose(const RigMove *mv, float feet_y, float dt) {
   else if (rig.state == ST_AJUMP) {
     float u = fminf(fmaxf((mv->jump_speed - mv->vy) / (2.0f * mv->jump_speed), 0.0f), 1.0f);
     clip_pose(SOMA77_CLIP_AJUMP, u * (float)(soma77_clip_frames[SOMA77_CLIP_AJUMP] - 1), o);
+  }
+  else if (rig.state == ST_WJUMP) {
+    float u = fminf(fmaxf((mv->jump_speed - mv->vy) / (2.0f * mv->jump_speed), 0.0f), 1.0f);
+    clip_pose(SOMA77_CLIP_WJUMP, u * (float)(soma77_clip_frames[SOMA77_CLIP_WJUMP] - 1), o);
   }
   else if (rig.state == ST_AIR) {
     float u = fminf(fmaxf((mv->jump_speed - mv->vy) / (2.0f * mv->jump_speed), 0.0f), 1.0f);
