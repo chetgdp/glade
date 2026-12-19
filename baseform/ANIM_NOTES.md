@@ -543,3 +543,96 @@ ground). On top of the air dash setup (88b58d0). Not committed.
   dashes. Not confirmed by a picture; the before build got the same keys. The 0.6 s windows are noisy.
 - The source take's prompt is not stored with the file.
 - No automated test: the rig links only into the web build.
+
+## Down dash
+Pose for the game's down dash (`air.down_dashes` in `update.c`: Ctrl twice within 0.44 s off the
+ground, once per airtime, velocity set to 17 m/s straight down). On top of the dash jump setup
+(bbc53d7). Not committed.
+
+### What
+- Clip `DDASH` (7 frames, not a loop) added to `CLIPS` in `bake_soma77.py`; header adds
+  `SOMA77_CLIP_DDASH`. Clips now: DANCE 150, STAND 1, JUMP 29, WALK 21, UPHILL 24, CROUCH 36,
+  CROUCH_IDLE 1, SLIDE 20, GDASH 21, ADASH 15, DJUMP 11, DDASH 7 (336 frames).
+- Source: an existing Kimodo take, `~/sequences/soma/kimodo/anim/raw/downdash_s2/downdash_s2_01.npz`
+  (seed 2, sample 1, 3 s). Nothing new was generated. The take hops with the right arm thrown up,
+  swings the arm down ahead while it comes down, and ends kneeling on the ground.
+- Cut: `anim/clip_tool.py cut ... 27 33 --yaw -33 --feet0 --pin` -> `anim/downdash.npz`: from the
+  stretched body with the arm overhead (27, the top of the hop) to the arm at shoulder height
+  ahead and the knees starting to bend (33). 7 frames are 0.23 s at 30 fps. The largest joint step
+  between frames is 22 cm (the hand). Head joint 2.23 to 1.67 m with the arm, hips 1.12 to 1.00 m.
+- Edited by hand: `--yaw -33`, a new option of `clip_tool.py cut`, turns the cut about +Y (the take
+  turns 22 to 45 degrees off its start heading in these frames; after the turn -11 to +12).
+  `--feet0` (already there) puts the lowest foot joint of every frame at the capsule's bottom.
+- Of the 4 `downdash_s*` takes: `s1_00` stays on the ground (a wide side lunge into a squat);
+  `s1_01` hops with one knee up, turns 170 degrees and ends lying on the ground; `s2_00` hops and
+  folds into a hunched squat, the arms close to the body. `s2_01` is the only one with a strike
+  downward on a body that is still stretched. The `landing_s*` takes float at 2.3 m and step down;
+  the `fall_s*` takes fall over on the ground.
+- The file a killed run had left at `anim/downdash.npz` (6 frames, a hunched pose with bent knees,
+  hips 0.92-0.96 m) is kept at `/tmp/s77/dd/downdash_prev_killed_run.npz`. No code of that run was
+  in the tree.
+- State machine (`live_pose` in `player_rig.c`): new state ddash. Entered off the ground on the
+  frame the game's down dash count turns on, and kept while the body falls faster than half the
+  down dash's speed. It comes before adash and djump. The clip plays in time from its first frame
+  and holds the last. The facing is held, as in air (the down dash zeroes the horizontal speed).
+  It ends on an air dash (adash), an upward kick or a fall slower than 8.5 m/s, as in a wall hold
+  (air, or djump in a dash jump's airtime), and does not come back in that airtime. A landing leaves
+  it as air does: walk at speed, else the landing recovery. 0.1 s cross-fade in and out.
+- `RigMove` gains `ddash` (0 = no down dash in this airtime or on the ground, else
+  `down_dash_speed`), filled in `main.c` from `air.down_dashes`.
+- `record_gameplay.py`, movement code: unchanged.
+
+### Measured
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0; warnings are the 6 `FENV_ACCESS`
+  ones and emcc's binaryen version notice, as before. `baseform.html` 663,280 -> 665,643 bytes
+  (+0.4 %); `scene.wasm.js` 660,722 -> 663,085. New data: 7 frames * 192 bytes = 1,344.
+- Per frame: one compare and one store more; the pose cost in the state is a jump frame's.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync`,
+  bbc53d7 build and this one served side by side, three windows per page (baseline 170-182):
+  standing (2.5 s windows, two rounds) 173-175, before 172-174; Space, Space, Ctrl twice, measured
+  over the 0.6 s after the keys (three per page, four rounds) 169-175, before 165-176; the same
+  with `cam3=3` 164-173, before 167-175. Windows under 170 are there in both builds.
+- How long the state shows: from the apex of a jump (1.5 m) 0.08 s, of a jump and an air jump
+  (3.0 m) 0.15 s; 17 m/s at the start, gravity on top.
+- Bake check: FK against `posed_joints` 0.09 mm.
+
+### Proof
+- `recordings/anim_downdash.mp4` (default scene, `?hud=0&cam3=3`, 22.1 s): jump, air jump and
+  down dash from the stand; jump and down dash; the first again out of a run forward; run, jump,
+  air dash and down dash 0.15 s into it (the down dash cuts the air dash); dash jump and down dash
+  0.25 s into the flight; the first again out of a run backward.
+  `recordings/anim_downdash.png`: in the first down dash, about 0.1 s in (frame at 1.76 s of the video;
+  the recorder's own `shot:` came before the dash and was replaced).
+  Script: `"600 +Space 80 -Space 330 +Space 80 -Space 380 +Control 40 -Control 50 +Control 30 -Control shot:recordings/anim_downdash.png 2000 +Space 80 -Space 380 +Control 40 -Control 50 +Control 40 -Control 2200 +w 400 +Space 80 -Space 330 +Space 80 -Space 380 +Control 40 -Control 50 +Control 40 -Control 800 -w 2200 +w 300 +Space 80 -Space 300 +Shift 80 -Shift 150 +Control 40 -Control 50 +Control 40 -Control 900 -w 2500 +Shift 80 -Shift 300 +Space 80 -Space 250 +Control 40 -Control 50 +Control 40 -Control 1500 +s 400 +Space 80 -Space 330 +Space 80 -Space 380 +Control 40 -Control 50 +Control 40 -Control 800 -s 1200"`.
+- Checked on the still and on a sheet of the first down dash, every video frame (25 per second):
+  the arm goes up and comes down over 4 frames, then the landing. A second run of the same keys
+  with `?pos=1` logged per frame had six falls faster than 12 m/s, one per section (from 2.8, 1.3,
+  2.8, 4.3, 2.7 and 2.6 m). The later five were not looked at frame by frame in the video.
+- The recordings of the same name from the killed run are replaced; copies in `/tmp/s77/dd/old/`.
+
+### Gaps
+- The state shows for 0.08 to 0.15 s from jump heights, and 0.1 s of that is the fade in. What is
+  seen is the arm going up and starting down; the clip's last frames show only on a longer drop
+  (over 4 m; the last frame then holds until the landing). The one 4.3 m drop in the recording,
+  out of the air dash, was not looked at frame by frame.
+- No impact: the landing is the jump clip's 0.4 s recovery, or the run cycle at speed. The take's
+  own crash onto the knees is not used, and a landing state of its own was not added.
+- The source hops on the spot with the feet under the body. It is a strike with one arm, not a
+  dive or a stomp; the legs hang nearly straight. No take on disk has a falling pose.
+- The clip is not matched to the pose before it (flight frame, air dash leap, dash jump split):
+  the 0.1 s fade covers it.
+- One clip whatever the body did before: out of a run or an air dash the facing stays where it
+  was and the body drops straight down in it.
+- Ctrl held through the landing starts the game's slide: the plunge then fades to the knee slide.
+  Not recorded.
+- The exit on a slow fall (wall hold) and the rule that the state does not come back were
+  reasoned from `update.c`, not provoked. An air jump after a down dash goes to the flight frames
+  (the kick); not recorded.
+- The right arm reaches over the head and comes down ahead of the face. First person view not checked.
+- fps: whether each of the three down dashes per page happened was not confirmed by a picture
+  (stamina: 1.5 per try); the before build got the same keys. In the first two rounds Ctrl stayed
+  down through the landing (a slide in the window). The 0.6 s windows are noisy.
+- The source take's prompt is not stored with the file.
+- `clip_tool.py` is outside the repo (`~/sequences/soma/kimodo/anim/`); its copy from before this
+  change is at `/tmp/s77/dd/clip_tool.before.py`.
+- No automated test: the rig links only into the web build.

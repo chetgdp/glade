@@ -397,7 +397,8 @@ static void frame(void) {
                    s->move.mode == MODE_WALK && s->move.crouching, s->move.mode == MODE_WALK && s->move.sliding,
                    s->dash.active && s->dash.ground ? fminf(fmaxf(s->dash.t / s->params.ground_dash_time, 1e-6f), 1.0f) : 0.0f,
                    s->dash.active && !s->dash.ground ? fminf(fmaxf(s->dash.t / s->params.air_dash_time, 1e-6f), 1.0f) : 0.0f,
-                   s->move.mode == MODE_WALK && s->air.from_dash_jump ? s->params.dash_jump_vspeed : 0.0f };
+                   s->move.mode == MODE_WALK && s->air.from_dash_jump ? s->params.dash_jump_vspeed : 0.0f,
+                   s->move.mode == MODE_WALK && !s->move.grounded && s->air.down_dashes > 0 ? s->params.down_dash_speed : 0.0f };
     player_rig_pose(&s->bvh, g_rig_trace, g_rig_feet, s->player.yaw, g_rig, (float)GetTime(), &mv);
   }
   else player_rig_untrace(&s->bvh);

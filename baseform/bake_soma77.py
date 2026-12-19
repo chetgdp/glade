@@ -147,11 +147,19 @@ JUMP_SRC, JUMP_LIFT, JUMP_LAND, JUMP_END = f"{clips}/jump/jump_02.npz", 42, 58, 
 #          hips). The game picks the frame by vertical speed, as for JUMP's flight.
 # Source take: anim/raw/dashjump_s1/dashjump_s1_01.npz (Kimodo, seed 1, sample 1 of 2, 3 s; prompt
 # not kept with the file).
+#   DDASH  a downward strike in the air, not a loop, in place, shown from the tick of the game's
+#          down dash: clips/anim/downdash.npz (`clip_tool.py cut ... 27 33 --yaw -33 --feet0 --pin`:
+#          the body stretched at the top of a hop, the right arm swung down from overhead; turned
+#          back onto +Z by hand, the lowest foot joint of every frame at the capsule's bottom).
+#          The game plays it in time and holds the last frame.
+# Source take: anim/raw/downdash_s2/downdash_s2_01.npz (Kimodo, seed 2, sample 1 of 2, 3 s; prompt
+# not kept with the file).
 CLIPS = [("DANCE", f"{clips}/dance1.npz", 0, None), ("STAND", JUMP_SRC, 0, 0), ("JUMP", JUMP_SRC, JUMP_LIFT, JUMP_END),
          ("WALK", f"{clips}/anim/walk.npz", 0, None), ("UPHILL", f"{clips}/anim/uphill.npz", 0, None),
          ("CROUCH", f"{clips}/anim/crouch.npz", 0, None), ("CROUCH_IDLE", f"{clips}/anim/crouch_idle.npz", 0, 0),
          ("SLIDE", f"{clips}/anim/slide.npz", 0, None), ("GDASH", f"{clips}/anim/gdash.npz", 0, None),
-         ("ADASH", f"{clips}/anim/adash.npz", 0, None), ("DJUMP", f"{clips}/anim/dashjump.npz", 0, None)]
+         ("ADASH", f"{clips}/anim/adash.npz", 0, None), ("DJUMP", f"{clips}/anim/dashjump.npz", 0, None),
+         ("DDASH", f"{clips}/anim/downdash.npz", 0, None)]
 
 def load(path, a, b):
     d = np.load(path)
