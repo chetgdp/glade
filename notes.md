@@ -26,7 +26,7 @@ take their skeleton and base our character on it
 
 the hands are what is important for the animation
 
-
+old 90s 3d renders for edm music 
 
 ## mechanics
 combat serves movement and movement serves combat.
@@ -73,6 +73,9 @@ how do we generate sound effects in a simple way? just pure mathematical wave fo
 ## fantasy
 https://www.youtube.com/watch?v=G34RFzc-FuQ
 https://www.youtube.com/watch?v=oMHB3GD8bR0
+https://www.youtube.com/watch?v=O1tIQIp2vf0
+https://www.youtube.com/watch?v=IDqd06cECQ4
+
 cyberpunk throwing knives + movement build. very fun to play as a cyberninja. stealth and lethality, insanely fast, parkour around. Knife spinning animations are pure juice.
 
 for this we need to render hands and the knife flipping animations.
