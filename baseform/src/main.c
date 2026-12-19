@@ -141,8 +141,19 @@ static void draw_enemies(void) {
 static void draw_knife(const Scene *s) {
   const Knife *k = &s->knife;
   if (Vector3Length(k->dir) < 1e-5f) return;  // never thrown yet
-  Vector3 tip = Vector3Lerp(k->prev_pos, k->pos, s->move.accum / s->params.tick_dt);
+  float a = s->move.accum / s->params.tick_dt;
+  Vector3 tip = Vector3Lerp(k->prev_pos, k->pos, a);
   Vector3 d = k->dir;
+  if (k->held) {
+    const Player *pl = &s->player;
+    float cp = cosf(pl->pitch), sp = sinf(pl->pitch), sy = sinf(pl->yaw), cy = cosf(pl->yaw);
+    Vector3 fwd = { sy * cp, sp, -cy * cp }, right = { cy, 0.0f, sy }, up = { -sy * sp, cp, cy * sp };
+    Vector3 eye = Vector3Lerp(pl->prev_eye, eye_of(pl), a);
+    Vector3 v = Vector3Lerp(k->prev_view, k->view, a);
+    tip = Vector3Add(eye, Vector3Add(Vector3Scale(right, v.x), Vector3Add(Vector3Scale(up, v.y), Vector3Scale(fwd, v.z))));
+    d = Vector3Add(Vector3Scale(right, k->view_dir.x),
+                   Vector3Add(Vector3Scale(up, k->view_dir.y), Vector3Scale(fwd, k->view_dir.z)));
+  }
   Vector3 u = fabsf(d.y) < 0.9f ? (Vector3){ 0, 1, 0 } : (Vector3){ 1, 0, 0 };
   Vector3 r = Vector3Normalize(Vector3CrossProduct(d, u));
   u = Vector3CrossProduct(r, d);

@@ -617,6 +617,8 @@ static void knife_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed) {
   Knife *k = &s->knife;
   float dt = p->tick_dt;
   k->prev_pos = k->pos;
+  int was_held = k->held;
+  k->held = 0;
   if (k->state == KNIFE_AWAY || k->state == KNIFE_READY) {
     // The held knife points at whatever the crosshair is on, so the aim point comes from a ray.
     Player *pl = &s->player;
@@ -654,6 +656,18 @@ static void knife_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed) {
     Vector3 d = Vector3Subtract(aim, k->pos);
     float len = Vector3Length(d);
     if (len > 1e-5f) k->dir = Vector3Scale(d, 1.0f / len);
+    {
+      float cp2 = cr_cosf(pl->pitch), sp2 = cr_sinf(pl->pitch);
+      float sy = cr_sinf(pl->yaw), cy = cr_cosf(pl->yaw);
+      Vector3 right = { cy, 0.0f, sy }, up = { -sy * sp2, cp2, cy * sp2 };
+      Vector3 rel = Vector3Subtract(k->pos, eye);
+      Vector3 v = { Vector3DotProduct(rel, right), Vector3DotProduct(rel, up), Vector3DotProduct(rel, fwd) };
+      k->prev_view = was_held ? k->view : v;
+      k->view = v;
+      k->view_dir = (Vector3){ Vector3DotProduct(k->dir, right), Vector3DotProduct(k->dir, up),
+                               Vector3DotProduct(k->dir, fwd) };
+      k->held = 1;
+    }
     if (k->state == KNIFE_READY && (down & BIND_AIM)) {
       k->hold_t = 0.0f;
     } else if (k->state == KNIFE_READY && !busy && (down & BIND_ATTACK)) {

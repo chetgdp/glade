@@ -204,6 +204,10 @@ typedef struct Knife {
     float hold_t;           // seconds the attack button has been held, -1 when up
     unsigned char crit;     // Juggler: a crit hit skips the cooldown
     unsigned char melee;    // 0 none, 1 swipe, 2 stab; the knife stays in hand
+    // Held knife in view space (right, up, forward from the eye). The draw rebuilds it on the
+    // frame's camera; blending world positions per tick lags the camera by up to a tick when turning.
+    Vector3 view, prev_view, view_dir;
+    unsigned char held;     // 1 when the last tick placed the knife in hand
 } Knife;
 #define KNIFE_SWIPE_REACH 2.0f   // [chosen] m
 #define KNIFE_STAB_REACH 2.5f    // [chosen] m
