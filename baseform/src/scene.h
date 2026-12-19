@@ -968,6 +968,11 @@ typedef struct BvhNode {
 #define BVH_SAH_TRAVERSE 0.0f
 // Texels per row of the node and triangle textures; WebGL2 guarantees at least 2048, Apple GPUs 16384.
 #define DATA_TEX_W 4096
+// Rows bvh_upload adds after the world's in each texture for the player's body, which
+// player_rig.c rewrites per frame: a header entry plus up to 2047 node entries, and 1365 triangles.
+// trace.fs finds the node rows from the texture's height and carries the same count.
+#define BODY_NODE_ROWS 2
+#define BODY_TRI_ROWS 1
 // Texture units; raylib's model draw binds only unit 0.
 #define NODE_UNIT 1
 #define TRI_UNIT 2

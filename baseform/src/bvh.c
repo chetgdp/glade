@@ -125,7 +125,8 @@ void bvh_upload(Bvh *b, const Tri *tris, int n) {
   int inner = 0;
   for (int i = 0; i < b->node_count; i++) gid[i] = b->nodes[i].count == 0 ? inner++ : -1;
   int entries = inner > 0 ? inner : 1;
-  int nh = (4 * entries + DATA_TEX_W - 1) / DATA_TEX_W;
+  // The body's rows start zeroed: a header with root entry 0 is "no body" in trace.fs.
+  int nh = (4 * entries + DATA_TEX_W - 1) / DATA_TEX_W + BODY_NODE_ROWS;
   BvhNode *wide = calloc((size_t)nh * DATA_TEX_W / 2, sizeof(BvhNode));
   if (inner == 0) {
     // Root is a leaf: both slots hold it; testing it twice is harmless.
@@ -145,7 +146,7 @@ void bvh_upload(Bvh *b, const Tri *tris, int n) {
   free(wide);
   free(gid);
 
-  int th = (3 * n + DATA_TEX_W - 1) / DATA_TEX_W;
+  int th = (3 * n + DATA_TEX_W - 1) / DATA_TEX_W + BODY_TRI_ROWS;
   float *buf = calloc((size_t)DATA_TEX_W * th * 4, sizeof(float));
   for (int j = 0; j < n; j++) {
     const Tri *t = &tris[b->order[j]];

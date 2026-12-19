@@ -26,6 +26,7 @@ static int g_hud = 1;
 // them for an unattended recorder.
 static int g_rig = 1;        // 0 hidden, 1 T-pose, 2 the baked clip
 static int g_cam3;           // 0 first person, 1 behind the body, 2 in front of it looking back
+static int g_rig_trace = 1;  // ?bodytrace=0: shadow rays see the capsule, not the body's triangles (an A/B switch)
 static Vector3 g_rig_feet;   // the body's feet this frame, interpolated like the camera
 
 // Every program that includes trace.fs carries the player's capsule and the enemy bones; the depth
@@ -52,6 +53,7 @@ void load_scene_preset(Scene *s, int preset) {
   collide_build(s);
   bvh_build(&s->bvh, s->world.tris, s->world.tri_count);
   bvh_upload(&s->bvh, s->world.tris, s->world.tri_count);
+  player_rig_reset();
   init_world_meshes(s);
   vgi_build(s);
   light_build(s);   // work list item 3: the lights the generator just recorded, laid out in cells
@@ -203,7 +205,7 @@ static Matrix draw_scene(Scene *s, Camera3D cam, int half) {
     draw_world(s, cam, half ? LIT_COMPOSITE : LIT_INLINE);
     draw_knife(s);
     draw_enemies();
-    if (g_rig) player_rig_draw(g_rig_feet, s->player.yaw, g_rig == 2, (float)GetTime(), s->sky.block.key_dir);
+    if (g_rig) player_rig_draw(s->sky.block.key_dir);
   EndMode3D();
   return vp;
 }
@@ -293,6 +295,7 @@ static void frame(void) {
     if (EM_ASM_INT(return /[?&]hud=0/.test(location.search) ? 1 : 0;)) g_hud = 0;
     int rig = EM_ASM_INT({ var m = /[?&]rig=([0-2])/.exec(location.search); return m ? parseInt(m[1]) : -1; });
     if (rig >= 0) g_rig = rig;
+    if (EM_ASM_INT(return /[?&]bodytrace=0/.test(location.search) ? 1 : 0;)) g_rig_trace = 0;
     g_cam3 = EM_ASM_INT({ var m = /[?&]cam3=([12])/.exec(location.search); return m ? parseInt(m[1]) : 0; });
   }
   if (IsKeyPressed(KEY_Q)) enemies_spawn(s);
@@ -386,6 +389,8 @@ static void frame(void) {
   float pill_b[4] = { feet.x, feet.y + s->player.eye_h, feet.z, 0.0f };
   float pill_col[3] = { 0.72f, 0.78f, 0.86f };
   bones_update(s);
+  if (g_rig) player_rig_pose(&s->bvh, g_rig_trace, g_rig_feet, s->player.yaw, g_rig == 2, (float)GetTime());
+  else player_rig_untrace(&s->bvh);
   SetShaderValue(s->gpu.sh_sky, s->gpu.view_loc_sky, vp, SHADER_UNIFORM_VEC3);
   for (int p = 0; p < 4; p++) {
     SetShaderValue(s->gpu.lit[p].sh, s->gpu.lit[p].view_loc, vp, SHADER_UNIFORM_VEC3);

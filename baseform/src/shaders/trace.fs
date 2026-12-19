@@ -140,28 +140,15 @@ vec3 safe_inv(vec3 rd) {
 
 
 // Node entry e is texels 4e..4e+3: (L.lo, L.ref), (L.hi, L.count), (R.lo, R.ref), (R.hi, R.count).
-// count > 0: leaf, ref = first triangle. count == 0: inner, ref = its entry. Entry 0 is the root.
+// count > 0: leaf, ref = first triangle. count == 0: inner, ref = its entry. Entry 0 is the world's root.
 // Leaves are tested as soon as their box is hit; only inner children go on the stack.
-// Any hit closer than tmax. A point light's shadow ray must stop at the light: a hit past it is
+// Any hit closer than tmax in the tree under entry e. A point light's shadow ray must stop at the light: a hit past it is
 // behind the light, and counting it lit a wall only where the line through the lamp happened to
 // escape the arena, thin straight bands in an X (the vertical court's pillar lamps). The sun and
 // the moon pass 1e30.
-bool occludedT(vec3 ro, vec3 rd, float tmax) {
-    float tp = pillT(ro, rd);
-    if (tp > 0.0 && tp < tmax) return true;
-    int bk;
-    if (bonesT(ro, rd, tmax, bk) > 0.0) return true;
-    if (u_trace_mode == 1) {
-        for (int j = 0; j < u_tri_count; j++) {
-            float t = triT(j, ro, rd);
-            if (t > 0.0 && t < tmax) return true;
-        }
-        return false;
-    }
-    vec3 inv = safe_inv(rd);
+bool walkAny(int e, vec3 ro, vec3 rd, vec3 inv, float tmax) {
     int stack[BVH_STACK];
     int sp = 0;
-    int e = 0;
     for (;;) {
         vec4 la = fetch(u_nodes, 4 * e), lb = fetch(u_nodes, 4 * e + 1);
         vec4 ra = fetch(u_nodes, 4 * e + 2), rb = fetch(u_nodes, 4 * e + 3);
@@ -184,6 +171,35 @@ bool occludedT(vec3 ro, vec3 rd, float tmax) {
         else return false;
     }
     return false;
+}
+
+// The player's body (player_rig.c) is a second tree in the same two textures: its skinned
+// triangles and refitted boxes are rewritten each frame into the rows bvh_upload reserves at the
+// end. The first reserved node texel holds the body's box and, in w, its root entry; w = 0 means
+// no body is posed, and the capsule casts the shadow instead. Shadow rays only: closest_hit still
+// sees the capsule.
+const int BODY_NODE_ROWS = 2;   // scene.h
+
+bool occludedT(vec3 ro, vec3 rd, float tmax) {
+    vec3 inv = safe_inv(rd);
+    int hb = (textureSize(u_nodes, 0).y - BODY_NODE_ROWS) << 12;
+    vec4 b0 = fetch(u_nodes, hb);
+    if (b0.w > 0.0) {
+        if (slab(b0.xyz, fetch(u_nodes, hb + 1).xyz, ro, inv, tmax) >= 0.0 && walkAny(int(b0.w), ro, rd, inv, tmax)) return true;
+    } else {
+        float tp = pillT(ro, rd);
+        if (tp > 0.0 && tp < tmax) return true;
+    }
+    int bk;
+    if (bonesT(ro, rd, tmax, bk) > 0.0) return true;
+    if (u_trace_mode == 1) {
+        for (int j = 0; j < u_tri_count; j++) {
+            float t = triT(j, ro, rd);
+            if (t > 0.0 && t < tmax) return true;
+        }
+        return false;
+    }
+    return walkAny(0, ro, rd, inv, tmax);
 }
 
 bool occluded(vec3 ro, vec3 rd) { return occludedT(ro, rd, 1e30); }

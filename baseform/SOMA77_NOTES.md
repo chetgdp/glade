@@ -90,9 +90,8 @@ drawn as the player's body in T-pose or playing one Kimodo clip. Visual only. No
 - First person: the camera sits at `eye_h` 1.7 m on the body's axis, inside the head (the mesh's eye
   joints are at about 1.66 m). Back-face culling hides the head; looking down shows the torso and
   arms. Nothing ties the head or arms to the view pitch, crouch height or the knife.
-- The body is drawn in the screen pass only, like the enemy capsules: it is not in the BVH, the
-  half-resolution bounce pass or the reflections. Shadows and bounce light still come from the
-  traced capsule ("pill"), which is unchanged.
+- The body is drawn in the screen pass only. Shadow rays trace its triangles (see "Shadows"
+  below); bounce and reflection rays (`closest_hit`) still see the capsule ("pill").
 - Shading is a flat half-Lambert of the key light direction with a fixed colour, in display space.
   It ignores the key light's intensity and colour, the fog and the exposure, so the body does not
   darken at night.
@@ -102,3 +101,61 @@ drawn as the player's body in T-pose or playing one Kimodo clip. Visual only. No
   `joints.p`. If `/tmp/km` is cleared, clone Kimodo again or pass its path as the second argument.
 - License of Kimodo's `skin_standard.npz` (the bind matrices come from it) is not checked.
 - No automated test in the repo for the rig. The bake asserts the two numeric checks above each run.
+
+## Shadows (step 2)
+The skinned mesh casts the shadow, for the sun, the moon and the lamps (every `occludedT` caller:
+`lit.fs`, `ris_gen.fs`, `vgi_accum.fs`). Not committed.
+
+### How
+- CPU skinning per frame in `player_rig_pose` (612 vertices, the same joint matrices the vertex
+  shader gets), written as 1220 triangles into rows that `bvh_upload` now reserves at the end of
+  the world's node and triangle textures (`BODY_NODE_ROWS` 2, `BODY_TRI_ROWS` 1 in `scene.h`).
+- A second tree over those triangles: built once at start over the bind pose with the existing
+  `bvh_build`, boxes refitted each frame, topology kept. `trace.fs` walks it with the same loop as
+  the world (`walkAny(entry, ...)`), after one box test against the whole body.
+- No new uniforms. The first reserved node texel holds the body's box and its root entry;
+  `trace.fs` finds it from `textureSize(u_nodes)`. Root entry 0 = no body: the capsule casts the
+  shadow instead (body hidden with `F` / `?rig=0`, or `?bodytrace=0`, an A/B switch).
+- A pose identical to the last uploaded one uploads nothing (standing still in T-pose). Otherwise
+  two `texSubImage2D` calls per frame: 4096x1 and 4096x2 RGBA32F, 192 KB.
+- `load_scene_preset` calls `player_rig_reset` after `bvh_upload`, since the new textures start empty.
+- GPU skinning was not tried: the tree needs the skinned positions on the CPU for the refit anyway.
+
+### Acne and self-shadowing
+- The body is not shaded by traced light (flat half-Lambert in `skin.fs`), so no ray starts on it
+  and it cannot self-shadow or show acne. Rays start on world surfaces, offset as before.
+- Checked in crops of third-person frames at noon and at low sun: the ground shadow joins the
+  feet, edges carry only the existing sun-disk dither, no speckle on the ground.
+
+### Measured (headless Chromium, Mac GPU, ANGLE Metal, Apple M5 Pro, 960x540, `?scene=5&novsync`, 2.5 s windows)
+- Before (4726542): 171-175 fps standing; 172-182 walking; `&spawn=1&hud=0` 146-148.
+- After: 173-176 standing; 170-181 walking (pose uploads every frame); clip (`rig=2`) 171-174;
+  body hidden 174-176; `&spawn=1&hud=0` 148-151.
+- At noon with the shadow on screen, third person, interleaved before/after pages: standing
+  172-174 before, 171-175 after; strafing 172-182 before, 171-182 after. No difference outside the spread.
+- Time from navigation to the first frame: 0.34-0.37 s before, 0.36-0.38 s after (warm browser
+  shader cache; a cold compile was not measured).
+- `baseform.html`: 603,002 -> 608,707 bytes.
+
+### Proof stills
+- `recordings/soma77_shadow_on.png` / `soma77_shadow_off.png`: default scene, `?hud=0&cam3=2`,
+  start hour 17.5 (low sun), same camera, same wait; off adds `&bodytrace=0` (capsule shadow).
+- Pixels differing by more than 12/255 in any channel, ground region x 440-660, y 250-390
+  (30,800 px): 3,594 on vs off. Controls: on vs a second on run 0, off vs off 2.
+- Recordings: `soma77_shadow_sun.mp4` (default scene, low sun, idle then walking),
+  `soma77_shadow_walk.mp4` (scene 5, scrubbed to about noon), `soma77_shadow_zombie.mp4` (`spawn=1`).
+
+### Gaps
+- The body receives no shadow: it stays lit inside a cliff's or a wall's shade (visible in
+  `soma77_shadow_walk.mp4` near the cliff). That needs traced lighting in `skin.fs`, and then ray
+  offsets against its own triangles.
+- Bounce and reflection rays still hit the capsule, so a mirror shows a capsule that casts a
+  person's shadow, and the soft bounce darkening at the feet is capsule shaped.
+- Scene 5's spawn is in terrain shade at the start hour (17.5): the body's shadow only shows there
+  after scrubbing the time (`,`).
+- First person: the shadow is the full T-pose body, arms out.
+- The tree's shape comes from the bind pose. The clip did not show a cost; a pose that folds the
+  body far from it (a crouch ball) would loosen the boxes. Not measured.
+- No automated test. Checked by screenshots: scene switch (5 -> 1), `F` through clip, hidden and
+  back, and a night shadow in scene 3 after `L` (moon or lamp was not told apart).
+- Recorded with scripts in `/tmp/s77` (key presses during recording); `record_gameplay.py` is unchanged.
