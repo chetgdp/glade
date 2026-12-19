@@ -747,6 +747,7 @@ typedef struct Gpu {
     struct Lit lit_inline_refl_night;
     struct Lit lit_vgi_refl_night;
     Texture2D mat_map;      // RGBA8, one texel per mesh corner: its flat face's FaceMaterial
+    Texture2D minimap;      // RGBA8 MINIMAP_SIZE square: scene 5's terrain from above, built once per scene load; id 0 elsewhere
     int refl_ready;         // 1 once the six programs above exist
     unsigned int sky_ubo;   // the Sky uniform block (SkyBlock), bound at binding point 0
     LightGrid light_grid;

@@ -67,8 +67,90 @@ static const char *lamps_label(const Scene *s) {
   return lights_level(s) > 0.0f ? "auto on" : "auto off";
 }
 
+// Scene 5's minimap: the heightfield from above, north up, one texel per 2 m. Land takes the colour
+// of the facet under the texel (grass, sand, rock, snow) with a north-west hillshade; anything under
+// sea level is water, lighter where it is shallow, so the river and the lake read apart from the sea.
+#define MINIMAP_SIZE 256
+static void build_minimap(Scene *s) {
+  if (s->gpu.minimap.id) {
+    UnloadTexture(s->gpu.minimap);
+    s->gpu.minimap = (Texture2D){ 0 };
+  }
+  const Terrain *t = &s->world.terrain;
+  int n = t->n;
+  if (n <= 0 || !t->h || s->world.tri_count < 2 * n * n) return;
+  unsigned char *px = malloc((size_t)MINIMAP_SIZE * MINIMAP_SIZE * 4);
+  if (!px) return;
+  float sea = DEFAULT_MAP.sea_level, bed = DEFAULT_MAP.sea_bed;
+  for (int py = 0; py < MINIMAP_SIZE; py++) {
+    float fz = ((float)py + 0.5f) * (float)n / (float)MINIMAP_SIZE;
+    int iz = (int)fz;
+    float v = fz - (float)iz;
+    for (int pxi = 0; pxi < MINIMAP_SIZE; pxi++) {
+      float fx = ((float)pxi + 0.5f) * (float)n / (float)MINIMAP_SIZE;
+      int ix = (int)fx;
+      float u = fx - (float)ix;
+      // The same two planes per cell that generate.c draws and collision.c samples.
+      const float *row = t->h + iz * (n + 1) + ix;
+      float h00 = row[0], h10 = row[1], h01 = row[n + 1], h11 = row[n + 2];
+      int second = u + v > 1.0f;
+      float dx = second ? h11 - h01 : h10 - h00, dz = second ? h11 - h10 : h01 - h00;
+      float h = second ? h11 - (1.0f - u) * dx - (1.0f - v) * dz : h00 + u * dx + v * dz;
+      float r, g, b;
+      if (h < sea) {
+        float d = Clamp((sea - h) / (sea - bed), 0.0f, 1.0f);
+        r = 104.0f - 74.0f * d; g = 184.0f - 104.0f * d; b = 214.0f - 84.0f * d;
+      } else {
+        Color c = s->world.tris[2 * (iz * n + ix) + second].col;
+        // Lit from the north-west: a facet rising towards the east or the south faces the light.
+        float shade = Clamp(1.0f + 0.35f * (dx + dz) / t->cell, 0.62f, 1.22f);
+        r = (float)c.r * shade; g = (float)c.g * shade; b = (float)c.b * shade;
+      }
+      unsigned char *o = px + ((size_t)py * MINIMAP_SIZE + (size_t)pxi) * 4;
+      o[0] = (unsigned char)(r > 255.0f ? 255.0f : r);
+      o[1] = (unsigned char)(g > 255.0f ? 255.0f : g);
+      o[2] = (unsigned char)(b > 255.0f ? 255.0f : b);
+      o[3] = 255;
+    }
+  }
+  s->gpu.minimap = (Texture2D){ rlLoadTexture(px, MINIMAP_SIZE, MINIMAP_SIZE, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1),
+                                MINIMAP_SIZE, MINIMAP_SIZE, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+  free(px);
+  rlTextureParameters(s->gpu.minimap.id, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_LINEAR);
+  rlTextureParameters(s->gpu.minimap.id, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_LINEAR);
+  rlTextureParameters(s->gpu.minimap.id, RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_CLAMP);
+  rlTextureParameters(s->gpu.minimap.id, RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_CLAMP);
+}
+
+// The minimap in the bottom-right corner (the readout owns the top-left), then the player's arrow:
+// its tip points where the body faces, yaw 0 = north = up. One textured quad; the frame and the
+// arrow ride the batch of the HUD text that follows.
+static void draw_minimap(const Scene *s) {
+  if (!s->gpu.minimap.id) return;
+  const Terrain *t = &s->world.terrain;
+  int w = s->input.width, h = s->input.height;
+  float sz = (float)(h / 3 < 96 ? 96 : h / 3), m = 12.0f;
+  Rectangle dst = { (float)w - sz - m, (float)h - sz - m, sz, sz };
+  DrawTexturePro(s->gpu.minimap, (Rectangle){ 0, 0, MINIMAP_SIZE, MINIMAP_SIZE }, dst, (Vector2){ 0, 0 }, 0.0f,
+                 (Color){ 255, 255, 255, 240 });
+  DrawRectangleLinesEx((Rectangle){ dst.x - 2.0f, dst.y - 2.0f, sz + 4.0f, sz + 4.0f }, 2.0f, (Color){ 0, 0, 0, 170 });
+  float span = (float)t->n * t->cell;
+  Vector2 p = { dst.x + sz * Clamp((s->player.feet.x - t->x0) / span, 0.0f, 1.0f),
+                dst.y + sz * Clamp((s->player.feet.z - t->z0) / span, 0.0f, 1.0f) };
+  Vector2 f = { sinf(s->player.yaw), -cosf(s->player.yaw) }, r = { -f.y, f.x };
+  // Tip, back-left, back-right: counter-clockwise on a y-down screen, as DrawTriangle wants.
+  for (int pass = 0; pass < 2; pass++) {
+    float a = pass ? 8.0f : 11.0f, bk = pass ? 5.0f : 7.0f, wd = pass ? 4.5f : 7.0f;
+    DrawTriangle((Vector2){ p.x + f.x * a, p.y + f.y * a },
+                 (Vector2){ p.x - f.x * bk - r.x * wd, p.y - f.y * bk - r.y * wd },
+                 (Vector2){ p.x - f.x * bk + r.x * wd, p.y - f.y * bk + r.y * wd },
+                 pass ? (Color){ 255, 72, 56, 255 } : (Color){ 0, 0, 0, 220 });
+  }
+}
+
 void draw_hud(const Scene *s) {
   int w = s->input.width, h = s->input.height;
+  draw_minimap(s);
   perf_draw(&s->perf);
   Color tc = { 255, 255, 255, 235 };
   DrawText(TextFormat("%d tris  %d faces  %d nodes  depth %d  build %.1f ms  %d draws", s->world.tri_count,
@@ -715,6 +797,7 @@ void init_world_meshes(Scene *s) {
   s->world.model_count = 0;
   build_face_map(s);
   build_mat_map(s);
+  build_minimap(s);
   for (int base = 0; base < s->world.tri_count; base += MESH_CHUNK_TRIS) {
     int n = s->world.tri_count - base;
     if (n > MESH_CHUNK_TRIS) n = MESH_CHUNK_TRIS;
