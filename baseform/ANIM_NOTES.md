@@ -1330,3 +1330,126 @@ fall, wall hold slip). On top of the fall setup (c789a6b). Not committed.
   this change is at `/tmp/s77/land/clip_tool.before.py`.
 - No automated test: the rig links only into the web build. The offline depth figures came from
   a throwaway script (`/tmp/s77/land/depth.py`, not in the repo).
+
+## Bunny hop
+Pose for the hops of a bunny hop chain (`update.c`, "held Space re-jumps on landing": on the first
+tick on the ground with Space down the game sets `vel.y` to `jump_speed`, applies no friction and
+keeps the speed; no stamina). The game has no flag for it; it is read from `grounded`, `vel.y`
+and the air jump and wall jump counts. On top of the landing setup (eb37313). Not committed.
+
+### What
+- Clip `BHOP` (24 frames: one leap of 12 frames, then the same leap mirrored left to right; not a
+  loop) added to `CLIPS` in `bake_soma77.py`; header adds `SOMA77_CLIP_BHOP`. Clips now: DANCE 150,
+  STAND 1, JUMP 29, WALK 21, UPHILL 24, CROUCH 36, CROUCH_IDLE 1, SLIDE 20, GDASH 21, ADASH 15,
+  DJUMP 11, DDASH 7, AJUMP 17, WJUMP 15, WHOLD 23, MANTLE 43, FALL 27, LANDING 28, BHOP 24
+  (513 frames).
+- Source: an existing Kimodo take, `~/sequences/soma/kimodo/anim/raw/bhop_s2/bhop_s2_01.npz`
+  (seed 2, sample 1, 4 s). Nothing new was generated. The take stands, makes one
+  leap forward off the left foot onto the right (0.56 m, no foot contact in frames 24-33, feet up
+  to 0.12 m) and stands again. It is one hop, not a chain.
+- Cut: `anim/clip_tool.py cut ... 23 34 --face --yaw -10 --pitch 10 --flight --low 0 --pin --mirror`
+  -> `anim/bhop.npz`: from the last frame with the left toe on the ground (23) to the first with
+  the right foot down (34). `--flight` takes the leap's own rise out, `--pin` its travel: hips at
+  0.92-1.00 m, the lowest joint 0 to 0.09 m over the capsule's bottom. Largest joint step between
+  frames 11 cm.
+- Edited by hand: `--yaw -10` (the take leaps with the hips turned 25 to 15 degrees off its
+  travel and the shoulders about 15 to 2; after the turn the shoulders are square to within
+  8 degrees and the hips go from 18 to 8), `--pitch 10` (the take is upright; the body is tipped 10 degrees forward about
+  the hips), and `--mirror`, new in `clip_tool.py cut`: the cut is appended mirrored (the opposite
+  side's joint rotation, reflected in x; the root's x negated), so the second half leaps off the
+  right foot onto the left. Joints Kimodo never moves (fingers) keep their own values in the
+  mirrored half, so the bake still stores them once (30 animated joints, as before). The
+  skeleton is symmetric to 4 mm (eye joints); asserted under 1 cm.
+- The 4 `bhop_s*` takes are all one short leap from a stand: `s1_00` and `s1_01` have 6 frames
+  without contact and feet up to 0.02 and 0.06 m, `s2_00` 8 frames and 0.04 m; `s2_01` has the
+  longest flight (10 frames) and the widest split (0.94 m between the foot joints).
+- The baked frames of the 18 earlier clips are unchanged (the header's arrays compared entry by
+  entry: equal, or equal up to the new clip's entries at the end).
+- No file or code of an earlier run was in the tree for this clip.
+- State machine (`live_pose` in `player_rig.c`): new state bhop, an air state. Entered on an
+  upward kick to `jump_speed` (within a quarter of it) with no air jump, wall jump, dash jump or
+  air dash behind it, at more than `BHOP_SPEED` (2 m/s) over the ground, when the kick follows a
+  touchdown at once: either the frame before was in the air, falling, after more than `BHOP_AIR`
+  (0.2 s) off the ground (the landing tick fell between two frames), or the body has been on the
+  ground for less than `BHOP_GAP` (0.05 s) after an airtime of more than 0.2 s (a frame showed the
+  landing tick). The first jump of a chain is not a hop and keeps the jump clip.
+- In the state the frame is picked by vertical speed, as the air state does: push-off with the
+  rear toe down at +jump_speed, the legs split at the apex, the front foot reaching down at
+  -jump_speed and below. Every hop takes the other half of the clip, so the leading leg
+  alternates. The body turns toward the motion (14 1/s) as in walk, so air strafing turns it;
+  moving backward it keeps facing the view. Each hop starts through the 0.1 s cross-fade from the
+  pose on screen. It ends on an air jump, a wall jump, an air dash, a down dash, a wall hold or a
+  pad's kick (those go where they went before), in the fall past 1.25 times the lift-off speed,
+  and on a landing as air does: walk at speed, else the landing clip.
+- Under 2 m/s (Space held on the spot) the hops stay the jump clip.
+- `RigMove`, `main.c`, `game.h`, `record_gameplay.py`, movement code: unchanged.
+
+### Measured
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0; warnings are the 6 `FENV_ACCESS`
+  ones and emcc's binaryen version notice, as before. `baseform.html` 711,716 -> 718,893 bytes
+  (+1.0 %); `scene.wasm.js` 709,158 -> 716,335. New data: 24 frames * 192 bytes = 4,608.
+- Per frame: one add on the ground, about eight compares on a kick frame in the air; the pose
+  cost in the state is a jump frame's (one sample of 2 frames).
+- How long the state shows: the whole hop, 0.81 s on level ground. The leap's 12 frames are
+  0.37 s in the take, so it plays at 0.45 times its rate.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync`,
+  eb37313 build and this one served side by side, 2.5 s windows, three per page, two rounds
+  (baseline 170-182): standing 170-175, before 173-176; W held 170-181, before 169-178; W and
+  Space held (the chain, pose changing every frame) 174-182, before 172-181; the same with
+  `cam3=3` 170-181, before 169-182. Windows under 170 are the first of a page.
+  The feet's height, read every 250 ms, moved 1.1 to 1.2 m inside every hop window in both builds
+  (hops over the terrain, down to the lower ground in the second window).
+- Bake check: FK against `posed_joints` 0.10 mm.
+
+### Proof
+- `recordings/anim_bhop.mp4` (default scene, `?hud=0&cam3=3`, 10.6 s; the camera is at the body's
+  right): W, then Space held to the end. The first jump out of the run is the jump clip; from
+  the second on the leap, three hops forward (the third and fourth onto the ramp at x -14); W
+  released and A held: hops to the left, the body turned into the travel; then D: the travel
+  reverses in the air over several hops (still the leap while over 2 m/s) and goes right; keys
+  released, last landing into the stand.
+  `recordings/anim_bhop.png`: the second jump of the chain (the first hop) near its apex, 1.2 s
+  after Space, from the recorder's `shot:`.
+  Script: `"600 +w 400 +Space 1200 shot:recordings/anim_bhop.png 1100 -w +a 2400 -a +d 2600 -d -Space 1200"`.
+- Checked on the still, on a sheet of every video frame (25 per second) from 1.6 to 3.6 s (jump
+  clip landing, then three leaps, the leading leg different in the second and the third) and on a
+  contact sheet of the whole video at 8 frames per second.
+
+### Gaps
+- The source is one small leap from a stand (0.56 m, 0.33 s). It reads as a long floating stride
+  with nearly straight legs and the arms low, not as a tucked hop: the knees are not drawn up and
+  the arms do not pump. Nothing in the 4 takes does that. At 0.45 times the take's rate over a
+  7 m hop the legs move slowly.
+- The second half of the clip is the first mirrored by hand; it was never generated. The yaw and
+  the forward tip are hand edits too.
+- There is no ground contact between hops: the push-off frame is reached through the 0.1 s fade
+  from the reach frame of the leg before, in the air's first tenth of a second. No squash.
+- The first jump of a chain is the jump clip (both feet, tuck): the chain is only known at the
+  second jump. Seen in the recording as a change of style after the first landing.
+- Detection is by speeds seen once per frame. A pad that kicks a falling body to between 0.75
+  and 1.25 times `jump_speed` would show the leap (no pad was run). A hop off a slide (the slide
+  hop: Ctrl held, the game's `slide_chain`) is a hop here too and shows the leap between slide
+  landings; not recorded. Space held through the end of a mantle jumps at once: that one keeps
+  the jump clip (the airtime before it is not counted). At frame times over 0.05 s a landing
+  tick seen on the ground would miss the gap; not provoked.
+- Hops on a steep climb: an airtime under 0.2 s before the jump (the single ticks off the ground
+  on terrain) gives the jump clip. The ramp of the recording and scene 5's terrain in the fps
+  runs were hopped; which clip showed in scene 5 was not looked at.
+- Moving backward the body faces the view and the leap is shown going backward (a forward leap
+  played while travelling back). Sideways the body turns into the travel, as the walk does.
+  Backward hops were not recorded.
+- Speed gate at 2 m/s without a lower exit value: a chain that slows through 2 m/s changes to
+  the jump clip at the next hop, not inside one. In the recording's reversal (A to D) one or two
+  hops may be the jump clip; the sheet at 8 per second does not settle which.
+- A fall takes over 0.86 m under the take-off height, as for any jump; a hop down a slope then
+  shows the fall loop before the next hop.
+- The feet reach 0.65 m ahead of and 0.68 m behind the capsule's axis: in front of a wall or
+  with one behind they pass into it.
+- The leading leg alternates by a counter; the counter is not tied to which foot the walk cycle
+  had down before the chain.
+- The arms swing in front of the chest. First person view not checked.
+- The source take's prompt is not stored with the file.
+- `clip_tool.py` is outside the repo (`~/sequences/soma/kimodo/anim/`); its copy from before this
+  change is at `/tmp/s77/bh/clip_tool.before.py`.
+- No automated test: the rig links only into the web build. The fps script is a throwaway
+  (`/tmp/s77/bh/fps.py`, not in the repo).

@@ -28,7 +28,7 @@ _Static_assert(4 * RIG_NT <= BODY_NODE_ROWS * DATA_TEX_W, "body nodes must fit t
 // Local rotations (x, y, z, w) of the 77 joints and the root's position in the model.
 typedef struct { float q[SOMA77_NJ][4]; float root[3]; } Pose;
 
-enum { ST_GROUND, ST_WALK, ST_UPHILL, ST_CROUCH, ST_CROUCH_MOVE, ST_SLIDE, ST_GDASH, ST_AIR, ST_LAND, ST_DDASH, ST_FALL, ST_AJUMP, ST_WJUMP, ST_WHOLD, ST_MANTLE, ST_ADASH, ST_DJUMP };
+enum { ST_GROUND, ST_WALK, ST_UPHILL, ST_CROUCH, ST_CROUCH_MOVE, ST_SLIDE, ST_GDASH, ST_AIR, ST_LAND, ST_DDASH, ST_FALL, ST_AJUMP, ST_WJUMP, ST_WHOLD, ST_MANTLE, ST_ADASH, ST_DJUMP, ST_BHOP };
 #define BLEND_TIME 0.1f   // [chosen] s: a change of state cross-fades from the pose shown at that moment
 #define AIR_GRACE 0.08f   // [chosen] s off the ground without a jump before the flight pose, so a step or a seam does not start it
 #define WALK_START 0.5f   // [chosen] m/s: ground speed that starts the walk cycle
@@ -46,6 +46,9 @@ enum { ST_GROUND, ST_WALK, ST_UPHILL, ST_CROUCH, ST_CROUCH_MOVE, ST_SLIDE, ST_GD
 #define LAND_FULL 2.0f    // [chosen] times jump_speed: the impact speed that plays the landing clip's squat at its full depth (a fall of 4 jump heights, 6 m)
 #define LAND_MIN 0.15f    // [chosen] the least share of the squat a landing shows (a step down)
 #define LAND_QUICK 0.4f   // [chosen] the share of the squat under which a landing does not get shorter: the clip never plays faster than 2.5 times
+#define BHOP_GAP 0.05f    // [chosen] s on the ground at most between a touchdown and the next jump for that jump to be a hop of a chain (the game jumps on the first tick after the landing; a frame may show that tick)
+#define BHOP_AIR 0.2f     // [chosen] s the airtime before a hop lasted at least: the single ticks off the ground on a slope are not landings
+#define BHOP_SPEED 2.0f   // [chosen] m/s over the ground a hop needs: the clip is a leap forward; under it the jump clip stays
 
 static struct {
   Pose cur, from;                // the pose shown, and the one the current cross-fade started from
@@ -53,6 +56,8 @@ static struct {
   int state;
   float state_t, blend;          // s in the state; s since the cross-fade started
   float air_t;                   // s off the ground
+  float gnd_t, flight;           // s on the ground since the last touchdown; s the airtime before it lasted
+  int side;                      // which half of the hop clip the last hop showed: the leading leg changes with every hop
   float slide_t;                 // s since the game last slid
   float last_t, last_vy;
   int ddash;                     // the game had a down dash in this airtime at the last call: the plunge starts once, when that turns on
@@ -244,6 +249,16 @@ static void land_pose(float frame, float k, const Pose *up, float low, Pose *o) 
 //           in and the legs under the body, and back). The facing is held as in air. It comes
 //           after ddash and whold; a wall jump, an air jump, an air dash or a pad's kick ends it
 //           (to wjump, ajump, adash, air or djump). A landing leaves it as air does.
+//   bhop    off the ground from a jump that follows a landing at once (Space held: the game jumps
+//           on the first tick on the ground and keeps the speed), with ground speed: the leap
+//           clip, its frame picked by vertical speed as in air (push-off with one leg behind at
+//           +jump_speed, the legs split at the apex, the front foot reaching down at -jump_speed
+//           and below). The clip holds the leap twice, the second mirrored, and every hop takes
+//           the other half, so the leading leg alternates. The body turns toward the motion as in
+//           walk (air strafing turns it). It comes after wjump and ajump and before adash and
+//           djump; an air dash, an air jump, a wall jump, a down dash or a pad's kick ends it, the
+//           fall takes over as from any jump, and the next hop starts it again through the fade.
+//           A landing leaves it as air does. The first jump of a chain is the jump clip.
 // An upward kick in the air from a pad fades to the lift-off frame again.
 static void live_pose(const RigMove *mv, float feet_y, float dt) {
   float hs = sqrtf(mv->vf * mv->vf + mv->vr * mv->vr);
@@ -265,10 +280,12 @@ static void live_pose(const RigMove *mv, float feet_y, float dt) {
   rig.hold_t = mv->whold > rig.whold ? 0.0f : rig.hold_t + dt;
   rig.whold = mv->whold;
   if (mv->mantle > 0.0f) {
-    rig.air_t = 0.0f;
+    rig.air_t = rig.flight = 0.0f;
     next = ST_MANTLE;
   } else if (mv->grounded) {
+    if (rig.air_t > 0.0f) { rig.flight = rig.air_t; rig.gnd_t = 0.0f; }
     rig.air_t = 0.0f;
+    rig.gnd_t += dt;
     int moving = rig.state == ST_WALK || rig.state == ST_UPHILL || rig.state == ST_CROUCH_MOVE || rig.state == ST_SLIDE || rig.state == ST_GDASH, up = rig.state == ST_UPHILL;
     int fast = hs > (moving ? WALK_STOP : WALK_START);
     if (fast) { if (mv->vf < -0.3f * hs) rig.back = 1; else if (mv->vf > 0.3f * hs) rig.back = 0; }
@@ -288,6 +305,12 @@ static void live_pose(const RigMove *mv, float feet_y, float dt) {
     }
     else if (rig.state == ST_LAND && rig.state_t * SOMA77_FPS >= fmaxf(rig.land, LAND_QUICK) * (float)(soma77_clip_frames[SOMA77_CLIP_LANDING] - 1)) next = ST_GROUND;
   } else {
+    // A hop of a chain: a ground jump right after a touchdown. The game lands at the end of one tick and jumps at
+    // the start of the next, so a frame shows the ground for one call or not at all (then the fall turns into the kick).
+    int hop = kicked && mv->ajump <= rig.ajump && mv->wjump <= rig.wjump && mv->djump <= 0.0f && mv->adash <= 0.0f &&
+              fabsf(mv->vy - mv->jump_speed) < 0.25f * mv->jump_speed && hs > BHOP_SPEED &&
+              (rig.air_t > 0.0f ? rig.air_t > BHOP_AIR && hit > 0.0f : rig.gnd_t < BHOP_GAP && rig.flight > BHOP_AIR);
+    if (hop) { rig.air_t = 0.0f; rig.side ^= 1; }
     rig.air_t += dt;
     if (mv->ddash > 0.0f && mv->adash <= 0.0f && mv->vy < -0.5f * mv->ddash && (rig.state == ST_DDASH || !rig.ddash)) next = ST_DDASH;
     else if (mv->whold > 0.0f && rig.hold_t < HOLD_GRACE && mv->vy <= 0.0f && mv->adash <= 0.0f) next = ST_WHOLD;
@@ -296,6 +319,10 @@ static void live_pose(const RigMove *mv, float feet_y, float dt) {
               (rig.state <= ST_LAND && rig.state != ST_AIR && rig.air_t > AIR_GRACE && mv->vy <= 0.0f))) next = ST_FALL;
     else if (mv->adash <= 0.0f && (mv->wjump > rig.wjump || (rig.state == ST_WJUMP && !kicked && mv->ajump <= rig.ajump))) next = ST_WJUMP;
     else if (mv->adash <= 0.0f && (mv->ajump > rig.ajump || (rig.state == ST_AJUMP && !kicked))) next = ST_AJUMP;
+    else if (mv->adash <= 0.0f && (hop || (rig.state == ST_BHOP && !kicked))) {
+      next = ST_BHOP;
+      if (mv->vf < -0.3f * hs) rig.back = 1; else if (mv->vf > 0.3f * hs) rig.back = 0;
+    }
     else if (mv->adash > 0.0f || mv->djump > 0.0f) {
       next = mv->adash > 0.0f ? ST_ADASH : ST_DJUMP;
       if (mv->vf < -0.3f * hs) rig.back = 1; else if (mv->vf > 0.3f * hs) rig.back = 0;
@@ -303,7 +330,7 @@ static void live_pose(const RigMove *mv, float feet_y, float dt) {
   }
   rig.ddash = mv->ddash > 0.0f;
   rig.ajump = mv->ajump;
-  int rekick = kicked && (rig.state == ST_AIR || rig.state == ST_DJUMP || rig.state == ST_AJUMP || rig.state == ST_WJUMP);
+  int rekick = kicked && (rig.state == ST_AIR || rig.state == ST_DJUMP || rig.state == ST_AJUMP || rig.state == ST_WJUMP || rig.state == ST_BHOP);
   rig.wjump = mv->wjump;
   if (next != rig.state || rekick) {
     rig.from = rig.cur;
@@ -317,7 +344,7 @@ static void live_pose(const RigMove *mv, float feet_y, float dt) {
   if (rig.state < ST_AIR || rig.state >= ST_WJUMP) {
     float face = 0.0f;
     if (rig.state == ST_WJUMP || rig.state == ST_WHOLD || rig.state == ST_MANTLE) face = mv->wall;
-    else if (rig.state == ST_SLIDE) face = hs > WALK_STOP ? (rig.back ? atan2f(-mv->vr, -mv->vf) : atan2f(mv->vr, mv->vf)) : rig.face;   // stopped against a wall: as it is
+    else if (rig.state == ST_SLIDE || rig.state == ST_BHOP) face = hs > WALK_STOP ? (rig.back ? atan2f(-mv->vr, -mv->vf) : atan2f(mv->vr, mv->vf)) : rig.face;   // stopped against a wall: as it is
     else if (rig.state != ST_GROUND && rig.state != ST_CROUCH) {
       face = rig.back ? atan2f(-mv->vr, -mv->vf) : atan2f(mv->vr, mv->vf);
       if (rig.state < ST_GDASH) {
@@ -355,6 +382,12 @@ static void live_pose(const RigMove *mv, float feet_y, float dt) {
   else if (rig.state == ST_WHOLD) loop_pose(SOMA77_CLIP_WHOLD, rig.state_t * SOMA77_FPS / (float)soma77_clip_frames[SOMA77_CLIP_WHOLD], o);
   else if (rig.state == ST_MANTLE) clip_pose(SOMA77_CLIP_MANTLE, mv->mantle * (float)(soma77_clip_frames[SOMA77_CLIP_MANTLE] - 1), o);
   else if (rig.state == ST_FALL) loop_pose(SOMA77_CLIP_FALL, rig.state_t * SOMA77_FPS / (float)soma77_clip_frames[SOMA77_CLIP_FALL], o);
+  else if (rig.state == ST_BHOP) {
+    int n = soma77_clip_frames[SOMA77_CLIP_BHOP] / 2, f0;
+    float frame = fminf(fmaxf((mv->jump_speed - mv->vy) / (2.0f * mv->jump_speed), 0.0f), 1.0f) * (float)(n - 1);
+    f0 = (int)frame;
+    frames_pose(SOMA77_CLIP_BHOP, rig.side * n + f0, rig.side * n + (f0 + 1 < n ? f0 + 1 : f0), frame - (float)f0, o);
+  }
   else if (rig.state == ST_AIR) {
     float u = fminf(fmaxf((mv->jump_speed - mv->vy) / (2.0f * mv->jump_speed), 0.0f), 1.0f);
     clip_pose(SOMA77_CLIP_JUMP, u * SOMA77_JUMP_LAND, o);
@@ -476,7 +509,7 @@ void player_rig_pose(const Bvh *world, int trace, Vector3 feet, float yaw, int m
     if (mode != rig.mode) {
       rig.from = rig.cur;
       rig.state = ST_GROUND;
-      rig.state_t = rig.air_t = rig.last_vy = rig.rise = rig.run = 0.0f;
+      rig.state_t = rig.air_t = rig.last_vy = rig.rise = rig.run = rig.flight = 0.0f;
       rig.slide_t = rig.hold_t = SLIDE_GRACE;
       rig.last_y = feet.y;
       rig.blend = rig.mode < 0 ? BLEND_TIME : 0.0f;
