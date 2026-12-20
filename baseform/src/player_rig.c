@@ -43,6 +43,9 @@ enum { ST_GROUND, ST_WALK, ST_UPHILL, ST_CROUCH, ST_CROUCH_MOVE, ST_SLIDE, ST_GD
 #define SLIDE_GRACE 0.04f // [chosen] s (5 ticks) the slide pose outlasts the game's flag: a tick in the air clears the flag, and the tick that lands sets it again
 #define HOLD_GRACE 0.04f  // [chosen] s the wall hold pose outlasts the game's hold timer standing still: the timer moves once per tick, a frame can fall between two ticks
 #define FALL_OVER 1.25f   // [chosen] times the lift-off speed, downward: past it a jump's airtime is a fall (a jump onto level ground lands at 1.0; 1.25 is 0.86 m further down)
+#define LAND_FULL 2.0f    // [chosen] times jump_speed: the impact speed that plays the landing clip's squat at its full depth (a fall of 4 jump heights, 6 m)
+#define LAND_MIN 0.15f    // [chosen] the least share of the squat a landing shows (a step down)
+#define LAND_QUICK 0.4f   // [chosen] the share of the squat under which a landing does not get shorter: the clip never plays faster than 2.5 times
 
 static struct {
   Pose cur, from;                // the pose shown, and the one the current cross-fade started from
@@ -57,6 +60,8 @@ static struct {
   int wjump;                     // the wall jumps the game had used at the last call: the push-off starts when the count goes up
   float whold, hold_t;           // the game's wall hold timer at the last call; s since it last grew
   float phase;                   // 0..1 through the walk cycle
+  float land, land_low;          // the share of the landing clip's squat this landing shows, from its impact speed; the lowest foot joint of land_up
+  Pose land_up;                  // the landing clip's last frame, standing: what a landing's squat is scaled from
   float rise, run, last_y;       // m/s the feet climb and cover on the ground, smoothed alike; their height at the last call
   float face;                    // rad the body is turned from the view's yaw, toward its motion
   int back;                      // moving backward: the cycle runs in reverse and the body faces away from the motion
@@ -141,6 +146,31 @@ static void loop_pose(int clip, float phase, Pose *o) {
   frames_pose(clip, f0, (f0 + 1) % n, frame - floorf(frame), o);
 }
 
+// Height of the lowest foot joint of a pose in the model.
+static float foot_low(const Pose *p) {
+  float g[SOMA77_NJ][12], low = 1e9f;
+  for (int j = 0; j < SOMA77_NJ; j++) {
+    int par = soma77_parent[j];
+    float l[12];
+    local34(p->q[j], par < 0 ? p->root : soma77_offset + j * 3, l);
+    if (par >= 0) mul34(g[par], l, g[j]); else memcpy(g[j], l, sizeof l);
+  }
+  for (int i = 0; i < (int)sizeof soma77_foot; i++) low = fminf(low, g[soma77_foot[i]][7]);
+  return low;
+}
+
+// The landing clip at `frame`, its squat scaled to the share k: every joint and the root mixed
+// from the clip's last frame `up` (standing, the feet where they are in the whole clip) toward
+// the frame. Scaled angles shorten the legs less than the scaled root comes down, so the root is
+// put where the lowest foot joint is at the height `low`.
+static void land_pose(float frame, float k, const Pose *up, float low, Pose *o) {
+  Pose sq;
+  clip_pose(SOMA77_CLIP_LANDING, frame, &sq);
+  for (int j = 0; j < SOMA77_NJ; j++) mix_q(up->q[j], sq.q[j], k, o->q[j]);
+  for (int r = 0; r < 3; r++) o->root[r] = up->root[r] + (sq.root[r] - up->root[r]) * k;
+  o->root[1] += low - foot_low(o);
+}
+
 // The pose for the movement state:
 //   ground  the standing frame, facing the view.
 //   walk    the walk cycle while the ground speed is above WALK_START, advanced by the distance
@@ -153,8 +183,11 @@ static void loop_pose(int clip, float phase, Pose *o) {
 //           facing are the walk's; backward stays the reversed walk.
 //   air     a flight frame of the jump clip picked by vertical speed: lift-off at +jump_speed, the
 //           apex at 0, touchdown at -jump_speed and below.
-//   land    the jump clip from touchdown on, in time, then ground. A landing with ground speed
-//           goes to walk instead: the recovery frames stand still and would slide.
+//   land    the landing clip (touchdown on straight legs, a squat, standing up), then ground. The
+//           impact speed sets how much of the squat shows (LAND_FULL times jump_speed: all of it)
+//           and how long it takes: a jump onto level ground shows half the joint angles in half
+//           the time. A landing with ground speed goes to walk instead: the clip stands still
+//           and would slide.
 //   crouch  while the game crouches on the ground: a single crouched frame when standing, and the
 //           crouch cycle when moving, advanced by distance over its own stride. It takes the place
 //           of ground, walk, uphill and land; phase, facing and backward are the walk's.
@@ -225,6 +258,7 @@ static void live_pose(const RigMove *mv, float feet_y, float dt) {
   rig.last_y = feet_y;
   if (mv->mantle > 0.0f) rig.rise = 0.0f;   // the mantle's rise is not a slope: no climb cycle on the ledge
   int kicked = !mv->grounded && mv->vy - rig.last_vy > 0.25f * mv->jump_speed;
+  float hit = -rig.last_vy;   // on a landing: the speed of the last frame in the air
   rig.last_vy = mv->vy;
   int next = rig.state;
   rig.slide_t = mv->slide ? 0.0f : rig.slide_t + dt;
@@ -246,8 +280,13 @@ static void live_pose(const RigMove *mv, float feet_y, float dt) {
     }
     else if (mv->crouch) next = ST_CROUCH;
     else if (moving || rig.state == ST_CROUCH || rig.state == ST_MANTLE) next = ST_GROUND;
-    else if (rig.state >= ST_DDASH || rig.state == ST_AIR) next = ST_LAND;
-    else if (rig.state == ST_LAND && SOMA77_JUMP_LAND + rig.state_t * SOMA77_FPS >= soma77_clip_frames[SOMA77_CLIP_JUMP] - 1) next = ST_GROUND;
+    else if (rig.state >= ST_DDASH || rig.state == ST_AIR) {
+      next = ST_LAND;
+      rig.land = fminf(fmaxf(hit / (LAND_FULL * mv->jump_speed), LAND_MIN), 1.0f);
+      clip_pose(SOMA77_CLIP_LANDING, (float)soma77_clip_frames[SOMA77_CLIP_LANDING], &rig.land_up);
+      rig.land_low = foot_low(&rig.land_up);
+    }
+    else if (rig.state == ST_LAND && rig.state_t * SOMA77_FPS >= fmaxf(rig.land, LAND_QUICK) * (float)(soma77_clip_frames[SOMA77_CLIP_LANDING] - 1)) next = ST_GROUND;
   } else {
     rig.air_t += dt;
     if (mv->ddash > 0.0f && mv->adash <= 0.0f && mv->vy < -0.5f * mv->ddash && (rig.state == ST_DDASH || !rig.ddash)) next = ST_DDASH;
@@ -319,7 +358,7 @@ static void live_pose(const RigMove *mv, float feet_y, float dt) {
   else if (rig.state == ST_AIR) {
     float u = fminf(fmaxf((mv->jump_speed - mv->vy) / (2.0f * mv->jump_speed), 0.0f), 1.0f);
     clip_pose(SOMA77_CLIP_JUMP, u * SOMA77_JUMP_LAND, o);
-  } else clip_pose(SOMA77_CLIP_JUMP, SOMA77_JUMP_LAND + rig.state_t * SOMA77_FPS, o);
+  } else land_pose(rig.state_t * SOMA77_FPS / fmaxf(rig.land, LAND_QUICK), rig.land, &rig.land_up, rig.land_low, o);
   if (o == &rig.cur) return;
   float k = rig.blend / BLEND_TIME;
   k = k * k * (3.0f - 2.0f * k);

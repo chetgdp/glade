@@ -1210,3 +1210,123 @@ from `grounded` and `vel.y`. On top of the mantle setup (6bd17b6). Not committed
 - No automated test: the rig links only into the web build. The key script depends on timing
   (the mantle route, and 1.1 s of D to stop in front of the ramp); the logged run and the
   recording gave the same path.
+
+## Landing
+Recovery after a touchdown without ground speed, scaled by the impact speed. It replaces the jump
+clip's fixed 0.4 s recovery for every airtime (jump, air jump, wall jump, dash jump, down dash,
+fall, wall hold slip). On top of the fall setup (c789a6b). Not committed.
+
+### What
+- Clip `LANDING` (28 frames, not a loop) added to `CLIPS` in `bake_soma77.py`; header adds
+  `SOMA77_CLIP_LANDING` and `soma77_foot` (the 6 foot and toe joints). Clips now: DANCE 150,
+  STAND 1, JUMP 29, WALK 21, UPHILL 24, CROUCH 36, CROUCH_IDLE 1, SLIDE 20, GDASH 21, ADASH 15,
+  DJUMP 11, DDASH 7, AJUMP 17, WJUMP 15, WHOLD 23, MANTLE 43, FALL 27, LANDING 28 (489 frames).
+- Source: an existing Kimodo take, `~/sequences/soma/kimodo/anim/raw/landing_s2/landing_s2_00.npz`
+  (seed 2, sample 0, 3 s). Nothing new was generated and nothing was hand-keyed. The take hops
+  off a height of about 1 m and lands. Frames 45-72: touchdown on the toes with the legs straight
+  (hips 1.02 m), a squat to hips at 0.43 m by frame 52 (0.23 s), hands in front of the face, then
+  standing up, hips at 0.99 m from frame 70. Both feet stay where they land (the foot joints
+  move 5 cm, the heels coming down in the first two frames); heading +1 to -3 degrees.
+- Cut: `anim/clip_tool.py cut ... 45 72 --stand` -> `anim/landing.npz`. `--stand` is new in
+  `clip_tool.py`: the root's x and z are measured from the last frame, so the clip ends over the
+  capsule's axis and the feet are not moved (the hips sit 13 cm behind the axis in the squat and
+  come forward over the feet, as in the take); the file gets a `stride` entry of 0 so that the
+  bake keeps the root as it is (see the wall hold gaps on `load`).
+- The other three `landing_s*` takes: `s1_00` (the fall clip's source) hops again on the way up
+  (no foot contact in frames 66-72); `s1_01` squats deepest (hips 0.33 m) and steps with the left
+  foot at the end; `s2_01` is close to the pick with a heading of 5 to 10 degrees and the feet
+  off centre.
+- The baked frames of the 17 earlier clips are unchanged (the header's arrays compared entry by
+  entry: equal, or equal up to the new clip's entries at the end).
+- No file or code of an earlier run was in the tree for this clip.
+- State machine (`live_pose` in `player_rig.c`): the state land now plays this clip. It is
+  entered as before (a touchdown out of any air state under the walk's speed threshold, not
+  crouching, not sliding, not from a mantle) and left as before (walk at speed, crouch, slide,
+  ground dash, a new jump; else ground when the clip ends). 0.1 s cross-fade in and out.
+- Scaling: the impact speed is the downward speed of the last frame in the air. Its share of
+  `LAND_FULL` (2.0) times `jump_speed`, 11.24 m/s, clamped to 0.15..1, is the share of the squat
+  shown: every joint and the root are mixed from the clip's last frame (standing, same feet)
+  toward the clip's frame by that share. The clip's time is scaled by the same share, not under
+  `LAND_QUICK` (0.4). The share is linear in speed; the hips' drop comes out about linear in
+  fall height:
+
+  | airtime | impact m/s | share | hips drop m | time s |
+  |---|---|---|---|---|
+  | step down of up to 0.14 m (a wall hold's slip, 2 m/s, is 0.18) | under 1.7 | 0.15 | 0.03 | 0.36 |
+  | jump onto level ground | 5.62 | 0.50 | 0.18 | 0.45 |
+  | jump and air jump (3.04 m) | 8.0 | 0.71 | 0.36 | 0.64 |
+  | 4 m fall | 9.2 | 0.82 | 0.44 | 0.74 |
+  | 6 m fall and over, down dash (17 m/s) | 11.24 and over | 1.00 | 0.55 | 0.90 |
+
+  (hips drop: the same mix done offline on the clip's rotation matrices; time: the clip's 27
+  frame steps times the share.)
+- Feet: scaled joint angles shorten the legs less than the scaled root comes down, so after the
+  mix the root is moved up or down until the lowest foot joint is where the standing frame has
+  it. That needs the joints' positions: `foot_low` runs the 77 joint transforms once per frame
+  of a landing.
+- The jump clip's frames after `SOMA77_JUMP_LAND` (12 frames) are no longer shown by the state
+  machine. They are still in the header: the committed clip data is not changed.
+- `RigMove`, `main.c`, `game.h`, `record_gameplay.py`, movement code: unchanged.
+
+### Measured
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0; warnings are the 6 `FENV_ACCESS`
+  ones and emcc's binaryen version notice, as before. `baseform.html` 703,007 -> 711,716 bytes
+  (+1.2 %); `scene.wasm.js` 700,449 -> 709,158. New data: 28 frames * 192 bytes = 5,376, and 6.
+- Per frame: nothing outside a landing. In one: one clip sample, 77 quaternion mixes and one
+  pass of 77 joint transforms more than the old recovery frame; once per landing one more
+  sample and pass.
+- The body's pose changes for up to 0.9 s after a touchdown (0.4 s before), so the traced copy
+  of the body is rewritten on that many more frames.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync`,
+  c789a6b build and this one served side by side, three windows per page, three rounds (baseline
+  170-182): standing (2.5 s windows) 168-175, before 169-175; jump, air jump, down dash, measured
+  over the 0.9 s from 0.15 s after the dash (the full landing; the feet were back on the ground
+  at the window's start in every page) 167-173, before 169-175; the same over 0.4 s 167-179,
+  before 165-173; the 0.9 s with `cam3=3` 168-175, before 170-175. Windows under 170 are there
+  in both builds.
+- Bake check: FK against `posed_joints` 0.10 mm.
+
+### Proof
+- `recordings/anim_landing.mp4` (default scene, `?hud=0&cam3=3`, 13.0 s; the camera is at the
+  body's right): a jump from the stand (share 0.5, video 1.1-1.7 s); jump and air jump (0.71, the
+  fall loop on the way down, landing at about 4.0 s); jump, air jump and down dash (full squat,
+  6.6-7.6 s); then W and a jump out of the run, which lands in the run cycle without the clip.
+  `recordings/anim_landing.png`: the third landing at the bottom of the squat (frame at 6.96 s of
+  the video; the script has no `shot:`).
+  Script: `"600 +Space 80 -Space 1900 +Space 80 -Space 330 +Space 80 -Space 2400 +Space 80 -Space 330 +Space 80 -Space 380 +Control 40 -Control 50 +Control 40 -Control 2600 +w 500 +Space 80 -Space 1300 -w 1000"`.
+- Checked on the still, on sheets of every video frame (25 per second) over the first and the
+  third landing, and on a contact sheet of the whole video at 12.5 frames per second: three
+  depths, the feet on the ground in each, standing at the end. The second landing was seen on
+  the 12.5 per second sheet only.
+
+### Gaps
+- A landing with ground speed (over 0.5 m/s) still goes straight to the run cycle through the
+  fade, whatever the impact: the clip stands still and would slide. That is most landings in
+  play. A landing that keeps its speed (a roll, a running recovery) needs another take; none of
+  the 4 on disk moves.
+- A landing with Ctrl held is the game's slide, a crouched one the crouch: no clip of this kind
+  there. A mantle ends without it, as before.
+- The impact shares were not measured in the game: the table's speeds are computed from the
+  game's parameters, the depths offline. A fall from the 4 m block onto the spot (no ground
+  speed) was not recorded; the recorder's keys cannot brake in the air.
+- The smallest share (0.15) also plays after a 0.08 s airtime off a curb or a terrain seam, when
+  standing: a 3 cm dip over 0.36 s. Not recorded.
+- Only the feet's height is corrected after the mix, not their place on the ground: at shares
+  between 0.15 and 0.5 the foot joints move up to 9 cm during the clip (5 cm at full depth, the
+  take's own). On a slope the feet are those of flat ground.
+- The time scaling plays the take up to 2.5 times its rate; the take's own impact phase (0.23 s
+  to the bottom) becomes 0.09 s at the smallest share, inside the 0.1 s fade.
+- Full depth comes at a 6 m fall. The game has no fall damage or landing lag to match: the body
+  can walk off inside the squat (it fades to the run cycle), and a jump inside it starts from the
+  squat through the fade.
+- The down dash always lands at full depth (17 m/s), from any height.
+- Hands come up in front of the face at the bottom (0.65 m over the ground at full depth). First
+  person view not checked.
+- The first frame of the clip has the arms forward at chest height; from the fall loop's
+  arms-in half the fade is short, from its arms-out half the arms swing in over 0.1 s.
+- fps: the 0.4 and 0.9 s windows are noisy; the new build is within the old one's spread.
+- The source take's prompt is not stored with the file.
+- `clip_tool.py` is outside the repo (`~/sequences/soma/kimodo/anim/`); its copy from before
+  this change is at `/tmp/s77/land/clip_tool.before.py`.
+- No automated test: the rig links only into the web build. The offline depth figures came from
+  a throwaway script (`/tmp/s77/land/depth.py`, not in the repo).
