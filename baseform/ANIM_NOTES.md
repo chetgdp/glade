@@ -1088,3 +1088,125 @@ of the wall hold setup (83feb60). Not committed.
 - The source take's prompt is not stored with the file.
 - No automated test: the rig links only into the web build. The key script depends on timing
   (60 ms of S to reach the gap); three runs of it gave the same path.
+
+## Fall
+Pose for a fall: off the ground without a jump (walked, run or slid off a ledge), and the way
+down of any jump once it is longer than the jump's own. The game has no state for it; it is read
+from `grounded` and `vel.y`. On top of the mantle setup (6bd17b6). Not committed.
+
+### What
+- Clip `FALL` (27 frames, a loop without travel) added to `CLIPS` in `bake_soma77.py`; header adds
+  `SOMA77_CLIP_FALL`. Clips now: DANCE 150, STAND 1, JUMP 29, WALK 21, UPHILL 24, CROUCH 36,
+  CROUCH_IDLE 1, SLIDE 20, GDASH 21, ADASH 15, DJUMP 11, DDASH 7, AJUMP 17, WJUMP 15, WHOLD 23,
+  MANTLE 43, FALL 27 (461 frames).
+- Source: an existing Kimodo take, `~/sequences/soma/kimodo/anim/raw/landing_s1/landing_s1_00.npz`
+  (seed 1, sample 0, 3 s). Nothing new was generated. The take stands on something 1.3 m high,
+  hops off, comes down and lands in a squat. Frames 30-44 are its way down, from the top of the
+  hop to the last frame before a foot contact (hips 2.52 -> 1.56 m): at the top the arms are out
+  to the sides at shoulder height, the back arched and the legs trailing behind; on the way down
+  the elbows bend, the hands come in to chest height and the legs come under the body.
+- Cut: `anim/clip_tool.py cut ... 30 44 --pin --level --swing 27` -> `anim/fall.npz`.
+- Edited by hand, through two new options of `clip_tool.py cut`: `--level` puts the hips at one
+  height for the whole cut (1.12 m; the take's own drop goes, the game moves the body), the one
+  where the lowest foot joint of the cut is at the capsule's bottom; the lowest joint is 0 to
+  0.08 m over it. `--swing 27` makes the loop: the 15 frames are played from the first to the last
+  and back, eased with a cosine so the motion rests where it turns; 27 frames, 0.9 s per cycle.
+  The second half of the loop is the take played backward. Largest joint step between loop frames
+  18 cm, 2.1 cm at the seam. Heading 2 to 4 degrees; left as generated.
+- The 4 `fall_s*` takes are no use here: all four are a collapse onto the ground from a stand
+  (hips down to 0.02-0.22 m, lying still for the last 2 s). Of the 4 `landing_s*` takes, all the
+  same hop off a height: `s1_00` has the longest way down (15 frames; 1.46 m foot height at the
+  top) and the widest arms; `s1_01` and `s2_00` keep the hands at the chest, `s2_01` is close to
+  `s1_00` with the arms lower.
+- No file or code of an earlier run was in the tree for this clip.
+- The baked frames of the 16 earlier clips are unchanged (the header's arrays compared entry by
+  entry: equal, or equal up to the new clip's entries at the end).
+- State machine (`live_pose` in `player_rig.c`): new state fall, between ddash and ajump in the
+  state list (the facing is held, as in air). Entered off the ground, with no air dash running
+  and no kick, wall jump or air jump on that frame, when either
+  - the body left the ground from a ground state without a kick, has been off it for `AIR_GRACE`
+    (0.08 s) and is not moving up (before: the jump clip's apex frame), or
+  - it falls faster than `FALL_OVER` (1.25) times the lift-off speed of its airtime (`jump_speed`,
+    5.62 m/s, or the dash jump's if that is larger): 7.0 m/s, reached 1.0 m under a jump's apex,
+    0.86 m under the take-off height. From there the jump, air jump, wall jump and dash jump clips
+    held their last frame.
+  It stays until a landing, a wall hold, a wall jump, an air jump, an air dash, a down dash or a
+  pad's kick; those go where they went before. The loop plays in time from its first frame.
+  A landing leaves it as air does: walk at speed, else the jump clip's 0.4 s recovery. 0.1 s
+  cross-fade in and out.
+- `RigMove`, `main.c`, `game.h`, `record_gameplay.py`, movement code: unchanged.
+
+### Measured
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0; warnings are the `FENV_ACCESS`
+  ones and emcc's binaryen version notice, as before. `baseform.html` 695,186 -> 703,007 bytes
+  (+1.1 %); `scene.wasm.js` 692,628 -> 700,449. New data: 27 frames * 192 bytes = 5,184.
+- Per frame: up to five compares more in the air; the pose cost in the state is the walk's (one
+  loop sample).
+- How long the state shows: a walk off a 4 m ledge 0.49 s (0.57 s of fall less the 0.08 s), off
+  3 m 0.41 s; after a jump with an air jump at its apex (3.04 m) the last 0.21 s.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync`,
+  6bd17b6 build and this one served side by side, three windows per page, two rounds (baseline
+  170-182): standing (2.5 s windows) 173-174, before 172-176; W held 171-183, before 168-181;
+  W held with `cam3=3` 169-182, before 170-181; Space, Space 0.33 s later, measured over the
+  0.6 s from 0.3 s after the second key (the way down) 168-176, before 168-175; the same with
+  `cam3=3` 170-176, before 164-173. Windows under 170 are there in both builds.
+- Bake check: FK against `posed_joints` 0.10 mm.
+
+### Proof
+- `recordings/anim_fall.mp4` (default scene, `?hud=0&cam3=3`, 21.0 s; the camera is at the body's
+  right): the mantle recording's way up onto the 4 m block (two mantles); D: walk off the block's
+  side toward the camera, a 4 m fall seen from the front (video 8.9-9.4 s); W: run up the
+  10 degree ramp at x -14, across its platform and off the end, a 3 m fall seen from the side
+  (15.2-15.7 s); W, jump, air jump 0.41 s later: the tuck, then the fall loop from 1 m under the
+  apex to the ground (about 18.5 s).
+  `recordings/anim_fall.png`: the first fall, 0.2 s in, arms out, beside the 4 m block (frame at
+  9.06 s of the video; the recorder's own `shot:` came later in the fall, with the arms half
+  drawn in, and was replaced).
+  Script: `"600 +s 60 -s 600 +a 2680 -a 800 +w 120 +Space 300 -Space -w 1300 +w 800 +Space 150 -Space -w 1000 +d 640 shot:recordings/anim_fall.png 330 -d 1200 +w 5200 -w 800 +w 600 +Space 80 -Space 330 +Space 80 -Space 1200 -w 1000"`.
+- Checked on the still, on three sheets of every video frame (25 per second) over the three
+  falls and on a contact sheet of the whole video at 5 frames per second. A run of the same keys
+  with `?pos=1` logged every 100 ms, before the recording and without the `shot:`: feet 4.0 -> 0 m
+  at x -22 to -18, 3.0 -> 0 m at z -41 to -46, and a jump to 3.04 m.
+
+### Gaps
+- The source is a hop off a 1.3 m height. The loop is its 0.5 s way down and the same frames
+  backward, eased by hand: the second half (arms going out again, legs going back) was never
+  generated as such. It is not a flail: 0.9 s per cycle, one motion.
+- The first frame has the arms straight out to the sides at shoulder height and the legs
+  together; with the 0.1 s fade it can read as the T-pose for a few frames (the first fall of the
+  recording, seen from the front).
+- The loop is played in time, not by speed or height: a 3 to 4 m fall lands near the middle of
+  the cycle, with the arms drawn in; a fall of 1 m lands inside the fade. Falls longer than 4 m
+  (more than half a cycle) were not recorded: the mantle tower (16 m) cannot be reached with the
+  recorder's keys, which do not turn the view.
+- A step down of any height starts the state after 0.08 s off the ground: a 0.3 m curb (0.16 s in
+  the air) shows 0.08 s of the fade toward the arms-out frame. Before, the same time went toward
+  the jump clip's apex frame. Not recorded.
+- Running downhill on terrain the game leaves the ground for single ticks (see Uphill); an
+  airtime over 0.08 s there starts the fall, as it started the flight frames before. Scene 5's
+  slopes were not run downhill with this build.
+- A run off a ramp's upper end with upward speed and no jump shows the jump clip's flight frames
+  first and the fall only past 7 m/s down. Not recorded (the ramp in the recording ends in a
+  flat platform).
+- The threshold for a jump's way down uses `jump_speed`; a fatigued wall jump (up to 20 % less)
+  and a pad's launch use the same 7 m/s. A down dash keeps the plunge clip while it falls faster
+  than half the down dash's speed, which under gravity is until the landing; the fall never
+  follows it. After an air dash the flight frames (or the dash jump clip) show until 7 m/s.
+- Wall hold after a fall, a fall after a wall hold (keys let go: flight frames, then the fall
+  past 7 m/s), a wall jump, an air dash and a down dash out of a fall were reasoned from the
+  code, not recorded. The air jump into the fall is in the recording.
+- No landing of its own and nothing that scales with the height: the jump clip's 0.4 s recovery,
+  or the run cycle at speed, through the fade. The take's own landing (a deep squat, frames
+  45-60) is unused.
+- The facing is held: walking off a ledge backward or sideways the body keeps the facing the
+  walk gave it; the legs trail behind the body, whatever the direction of travel.
+- The arms are out to 0.85 m at each side. Beside a wall they pass through it. First person view
+  not checked.
+- fps: whether the air jump of each timed window happened was not confirmed by a picture; the
+  before build got the same keys. The 0.6 s windows are noisy.
+- The source take's prompt is not stored with the file.
+- `clip_tool.py` is outside the repo (`~/sequences/soma/kimodo/anim/`); its copy from before this
+  change is at `/tmp/s77/fall/clip_tool.before.py`.
+- No automated test: the rig links only into the web build. The key script depends on timing
+  (the mantle route, and 1.1 s of D to stop in front of the ramp); the logged run and the
+  recording gave the same path.
