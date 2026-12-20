@@ -968,3 +968,123 @@ wall jump setup (8bf14cb). Not committed.
 - `clip_tool.py` is outside the repo (`~/sequences/soma/kimodo/anim/`); its copy from before this
   change is at `/tmp/s77/wh/clip_tool.before.py`.
 - No automated test: the rig links only into the web build.
+
+## Mantle
+Pose for the game's mantle (`mantle_try` / `mantle_tick` in `update.c`, `MODE_MANTLE`: Space and W
+held with a ledge at most 4.06 m over the feet and within 0.6 m ahead; the feet go straight up
+beside the wall for the first 70 % of the time, then over the edge; 0.2, 0.3, 0.4 or 0.5 s by the
+ledge's height; Ctrl held at the end starts the mantle glide, which is the game's slide). On top
+of the wall hold setup (83feb60). Not committed.
+
+### What
+- Clip `MANTLE` (43 frames, not a loop) added to `CLIPS` in `bake_soma77.py`; header adds
+  `SOMA77_CLIP_MANTLE`. Clips now: DANCE 150, STAND 1, JUMP 29, WALK 21, UPHILL 24, CROUCH 36,
+  CROUCH_IDLE 1, SLIDE 20, GDASH 21, ADASH 15, DJUMP 11, DDASH 7, AJUMP 17, WJUMP 15, WHOLD 23,
+  MANTLE 43 (434 frames).
+- Source: an existing Kimodo take, `~/sequences/soma/kimodo/anim/raw/mantle_s1/mantle_s1_00.npz`
+  (seed 1, sample 0, 3 s). Nothing new was generated and nothing was hand-keyed. The take is a
+  climb onto a step about 0.7 m high: the right knee comes up and the foot is set on the step,
+  both hands reach ahead to 1.3-1.5 m (the left ahead, the right out to the side), the body is
+  pulled up over the right foot, the left leg follows, the body stands. Hips 1.0 -> 1.74 m,
+  0.75 m of travel.
+- Cut: `anim/clip_tool.py cut ... 16 58 --feet0 --pin --reach 0.36` -> `anim/mantle.npz`: from the
+  knee on its way up (16) to standing on the step (58). `--feet0` puts the lowest foot joint of
+  every frame at the capsule's bottom, which takes the take's own rise out (the game lifts the
+  body): hips at 0.83-1.12 m over the capsule's bottom, the hands come down from 1.47 m to hip
+  height as the body passes them. `--pin`: in place. `--reach 0.36`: a frame is moved back along
+  Z where a foot joint is more than 0.36 m ahead of the capsule's axis (frames 6-30, by up to
+  0.34 m): beside the wall the raised foot would be up to 0.7 m ahead, inside it. Frame 0 is
+  not moved, so the bake's first-frame offset (see the wall hold gaps) takes nothing out here.
+  Largest joint step between frames 14 cm. Heading -18 degrees in the first frame (the take turns
+  its hips into the step), within 7 degrees from frame 9 on; left as generated.
+- `clip_tool.py` is unchanged (its copy is at `/tmp/s77/mt/clip_tool.before.py`).
+- Of the 4 `mantle_s*` takes, all the same step-up: `s1_01` and `s2_00` throw both arms out to the
+  sides at shoulder height on the way up; `s2_01` keeps the arms low and does not reach. `s1_00`
+  is the one whose hands go ahead to where a ledge would be. The `climb_s*` takes walk up stairs
+  (hips to 3 m over 4 s).
+- The baked frames of the 15 earlier clips are unchanged (the header's arrays compared entry by
+  entry: equal, or equal up to the new clip's entries at the end).
+- No file or code of an earlier run was in the tree for this clip.
+- State machine (`live_pose` in `player_rig.c`): new state mantle, ahead of every other state, on
+  the ground or off it, while the game is in `MODE_MANTLE`. The frame is picked by the mantle's
+  progress, as the dashes do, so the clip ends, standing, where the mantle does: clip frame 29 of
+  0..42, the trailing foot arriving, falls on the game's turn over the edge (70 %). The body
+  turns (14 1/s) to face the ledge (the game's `mantle.dir`). The mantle ends on the ground: walk
+  at speed, the slide on a mantle glide, else the standing frame, without the jump clip's landing
+  recovery. 0.1 s cross-fade in and out.
+- The smoothed rise that picks the uphill cycle is zeroed during a mantle (the uphill gap "a
+  mantle while under 1.9 m/s can show the climb cycle").
+- `RigMove` gains `mantle` (0, or how far through the mantle the game is, up to 1), filled in
+  `main.c`; `wall` carries the ledge's direction during a mantle.
+- `record_gameplay.py`, `clip_tool.py`, movement code: unchanged.
+
+### Measured
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0; warnings are the `FENV_ACCESS`
+  ones and emcc's binaryen version notice, as before. `baseform.html` 682,566 -> 695,186 bytes
+  (+1.8 %); `scene.wasm.js` 680,008 -> 692,628. New data: 43 frames * 192 bytes = 8,256.
+- Per frame: two compares and one divide more; in a mantle one `atan2f` and the pose cost of a
+  dash frame (one clip sample).
+- How long the state shows: the mantle's 0.2 to 0.5 s. The clip's 43 frames are 1.43 s in the
+  take, so it plays 2.9 to 7.2 times faster.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync`,
+  83feb60 build and this one served side by side, 2.5 s windows, three per page, two rounds
+  (baseline 170-182): standing 171-174, before 173-174; W held 172-183, before 169-182; W held
+  with `cam3=3` 169-181, before 168-182. Windows under 170 are the first of a page in both builds.
+- The mantle itself, default scene (`?novsync&hud=0&cam3=3`, the recording's keys; one window
+  over each of the three mantles, 0.6 to 0.7 s from the Space key, two rounds): 174-177, before
+  172-179. Feet at 3.2, 4.0 and 4.5 m after the three windows in all eight pages. This is not the
+  scene 5 baseline.
+- Bake check: FK against `posed_joints` 0.10 mm.
+
+### Proof
+- `recordings/anim_mantle.mp4` (default scene, `?hud=0&cam3=3`, 13.3 s; the camera is at the
+  body's right, the ledge blocks at x -26..-22 are seen end on and the body climbs to the right
+  of the picture): strafe left into the gap between the 2.4 m and the 3.2 m block; W and Space:
+  mantle onto the 3.2 m block from the ground (0.4 s); W off its far edge into the face of the
+  4 m block, a wall hold there with the feet at 2.14 m, Space: mantle of 1.86 m (0.3 s); Ctrl:
+  slide off the far edge to the foot of the 4.5 m block; W and Space with Ctrl kept down: mantle
+  from the ground (0.5 s), then the glide across the block's top in the slide pose, off its end
+  and a slide on the ground.
+  `recordings/anim_mantle.png`: the first mantle, the right knee up at the wall's face and the left
+  hand at the ledge's edge (frame at 5.08 s of the video; the script has no `shot:`).
+  Script: `"600 +s 60 -s 600 +a 2680 -a 800 +w 120 +Space 300 -Space -w 1300 +w 800 +Space 150 -Space -w 1300 +Control 900 +w +Space 100 -Space 1300 -Control -w 1200"`.
+- Checked on the still, on a sheet of the first mantle, every video frame (25 per second: run
+  cycle fading out, knee up, hand to the edge, body over it, standing) and on a contact sheet of
+  the whole video at 5 frames per second. A run of the same keys with `?pos=1` logged every
+  50 ms, before the recording: feet 0 -> 3.2 m, 2.14 -> 4.0 m, 0 -> 4.5 m, then 14 m/s along the
+  block. The second and third mantle were seen on the 5 per second sheet only (one or two
+  frames each).
+
+### Gaps
+- The source climbs a 0.7 m step. The clip is not fitted to the ledge: the hands are 1.2-1.5 m
+  over the capsule's bottom while the game is 36 to 52 % through, and the ledge's top is there
+  only for some heights (in the 3.2 m mantle of the still, yes). On a low ledge the hands reach
+  into the air over it, on a 4 m one they are at the wall's face for longer. No hang from the
+  edge, no pull with both arms.
+- The raised foot is held 0.36 m ahead of the capsule's axis by moving the whole body back, up
+  to 0.34 m; the 0.1 s fade and the last frames move it onto the axis again. Knees and hands are
+  not held back: on a ledge higher than about 2 m the left hand (up to 0.5 m ahead) is inside
+  the wall for the frames before the top comes level with it. A body that starts further from
+  the wall (up to 1.0 m from the edge) has a gap to it instead.
+- Speed: the clip plays 2.9 to 7.2 times the take's rate. On a 0.2 s mantle (ledges up to 1.63 m)
+  half of the state is the fade in; that length was not recorded (no such ledge is reachable with
+  the recorder's keys, which cannot turn the view).
+- One clip for every height and for a start on the ground, in a fall or out of a wall hold. The
+  right arm goes out to the side (0.65 m) while the left reaches ahead.
+- The body turns to face the ledge. A mantle with the view up to 60 degrees off the ledge
+  (the game allows it) turns the body by that much inside the mantle; not recorded.
+- The mantle glide has no clip of its own: it is the game's slide and shows the knee slide loop,
+  through the fade from the mantle's standing frame. Off the block's end, still gliding, the body
+  shows the flight frames upright. Space held through the end of a mantle jumps at once (the
+  game's bunny hop): the fade then goes from the standing frame to the flight frames.
+- The uphill fix (rise zeroed in a mantle) was reasoned, not provoked: no recording walks
+  slowly off a mantle.
+- Seen while scripting, not looked into (movement, not the rig): the 4.5 m block, which the
+  generator's comment calls out of reach from the floor, mantles from the floor.
+- The first-frame heading of -18 degrees shows only inside the fade.
+- The hands pass in front of the chest and face at 0.3-0.5 m. First person view not checked.
+- fps: the mantle could not be set up at the scene 5 spawn (no ledge there); it was timed in the
+  default scene. The windows of 0.6 to 0.7 s are noisy.
+- The source take's prompt is not stored with the file.
+- No automated test: the rig links only into the web build. The key script depends on timing
+  (60 ms of S to reach the gap); three runs of it gave the same path.

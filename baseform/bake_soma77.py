@@ -161,13 +161,22 @@ JUMP_SRC, JUMP_LIFT, JUMP_LAND, JUMP_END = f"{clips}/jump/jump_02.npz", 42, 58, 
 #          joint 0.36 m ahead of the capsule's axis, 4 cm short of the wall it is pressed against).
 # Source take: anim/raw/wallhold_s1/wallhold_s1_00.npz (Kimodo, seed 1, sample 0 of 2, 4 s; prompt
 # not kept with the file).
+#   MANTLE a climb onto a ledge ahead (+Z), not a loop, in place, shown while the game's mantle
+#          carries the body: clips/anim/mantle.npz (`clip_tool.py cut ... 16 58 --feet0 --pin
+#          --reach 0.36`: the right knee comes up, the hands reach ahead and press down, the left
+#          leg follows, the body stands; the lowest foot joint of every frame at the capsule's
+#          bottom, a frame moved back where a foot joint is more than 0.36 m ahead of the capsule's
+#          axis). The game picks the frame by the mantle's progress.
+# Source take: anim/raw/mantle_s1/mantle_s1_00.npz (Kimodo, seed 1, sample 0 of 2, 3 s; prompt
+# not kept with the file).
 CLIPS = [("DANCE", f"{clips}/dance1.npz", 0, None), ("STAND", JUMP_SRC, 0, 0), ("JUMP", JUMP_SRC, JUMP_LIFT, JUMP_END),
          ("WALK", f"{clips}/anim/walk.npz", 0, None), ("UPHILL", f"{clips}/anim/uphill.npz", 0, None),
          ("CROUCH", f"{clips}/anim/crouch.npz", 0, None), ("CROUCH_IDLE", f"{clips}/anim/crouch_idle.npz", 0, 0),
          ("SLIDE", f"{clips}/anim/slide.npz", 0, None), ("GDASH", f"{clips}/anim/gdash.npz", 0, None),
          ("ADASH", f"{clips}/anim/adash.npz", 0, None), ("DJUMP", f"{clips}/anim/dashjump.npz", 0, None),
          ("DDASH", f"{clips}/anim/downdash.npz", 0, None), ("AJUMP", f"{clips}/anim/airjump.npz", 0, None),
-         ("WJUMP", f"{clips}/anim/walljump.npz", 0, None), ("WHOLD", f"{clips}/anim/wallhold.npz", 0, None)]
+         ("WJUMP", f"{clips}/anim/walljump.npz", 0, None), ("WHOLD", f"{clips}/anim/wallhold.npz", 0, None),
+         ("MANTLE", f"{clips}/anim/mantle.npz", 0, None)]
 
 def load(path, a, b):
     d = np.load(path)
