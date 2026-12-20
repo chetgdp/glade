@@ -201,10 +201,11 @@ def load(path, a, b):
     d = np.load(path)
     L = d["local_rot_mats"].astype(np.float64)
     assert L.shape[1:] == (NJ, 3, 3)
-    # Play in place: the source starts over the feet; its travel stays in the root track. A loop
-    # from clip_tool.py is already in place and centred.
+    # Play in place: a raw take starts over the feet; its travel stays in the root track. A clip
+    # from clip_tool.py (anim/) is already in place: its root track is kept as cut, so a frame
+    # that `--reach` moved back off the capsule's axis stays back (WJUMP's first frames).
     stride = float(d["stride"]) if "stride" in d else 0.0
-    start = np.array([d["root_positions"][0, 0], 0.0, d["root_positions"][0, 2]], np.float64) * ("stride" not in d)
+    start = np.array([d["root_positions"][0, 0], 0.0, d["root_positions"][0, 2]], np.float64) * ("/anim/" not in path)
     b = len(L) - 1 if b is None else b
     return L[a:b + 1], d["root_positions"][a:b + 1] - start, d["posed_joints"][a:b + 1] - start, stride
 parts = [load(p, a, b) for _, p, a, b in CLIPS]

@@ -1582,3 +1582,47 @@ movement state; no movement state changes. On top of the bunny hop setup (25ea29
   change is at `/tmp/s77/kn/clip_tool.before.py`.
 - No automated test: the rig links only into the web build. The fps script is a throwaway
   (`/tmp/s77/kn/fps.py`, not in the repo).
+
+## Wall jump: root shift fix
+Fix to the wall jump clip of 8bf14cb. Not committed.
+
+### What
+- Defect: `clip_tool.py cut --reach 0.5` moves frames 0-4 of `anim/walljump.npz` back along Z
+  (away from the wall) and leaves frames 5-14 on the capsule's axis. `load` in `bake_soma77.py`
+  then subtracted the first frame's root x and z from every clip without a `stride` key, as it
+  does for a raw take. That put frame 0 on the axis and frames 5-14 0.272 m ahead of it, toward
+  the wall: the shift came out reversed.
+- Fix, `bake_soma77.py` `load` only: the first frame's x and z are subtracted for a raw take
+  (DANCE, STAND, JUMP), not for a file under `anim/`, which `clip_tool.py` has already put in
+  place. `clip_tool.py`, `walljump.npz`, `player_rig.c`, movement code: unchanged.
+- Rebaked header against the one before: only `soma77_anim_root` differs, only in frames 353-367
+  (WJUMP), only in z. Every other `anim/` clip without `stride` has x = z = 0 in its first frame,
+  so its bake is the same.
+
+### Measured
+- WJUMP root z per frame (m, + is toward the wall), from the header:
+  before `0 0.007 0.049 0.112 0.206 0.272 ... 0.272` (frames 5-14 at 0.272);
+  after `-0.272 -0.264 -0.223 -0.160 -0.066 0 ... 0` (frames 5-14 at 0), equal to the npz.
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0; warnings are the 6 `FENV_ACCESS`
+  ones and emcc's binaryen version notice. `baseform.html` 730,718 -> 730,714 bytes.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync`,
+  the build before and this one side by side, three windows per page, two rounds: standing
+  (2.5 s windows) 170-173, before 172-175; Space, Space 0.31 s later (0.6 s windows) 167-174,
+  before 170-176. One 0.6 s window at 167; no run-time code changed.
+- Bake check: FK against `posed_joints` 0.10 mm.
+
+### Proof
+- `recordings/anim_walljump.mp4` and `anim_walljump.png` recorded again with the script of the
+  wall jump section (20.3 s; the still is the frame at 4.88 s of the video, as before). Checked on
+  a sheet of the first wall jump, every video frame, next to the same sheet of the old video:
+  from the tuck on the body is at the green marker of the capsule; in the old video it was to the
+  right of it, toward the wall, and inside the wall on the way down.
+
+### Gaps
+- The offset in the game was read off the header and the sheets, not logged from the running rig.
+- Sections two to five of the video were not looked at.
+- In frames 0-4 the hips are now up to 0.27 m behind the capsule's axis, as `--reach` meant; with
+  the 0.1 s cross-fade in, the body moves back and returns inside the first 5 frames. Whether
+  that reads as a push or as a jolt at full speed was not judged beyond the sheet.
+- No automated test: the bake and the rig have none; the fps script is a throwaway
+  (`/tmp/wj_fps.py`).
