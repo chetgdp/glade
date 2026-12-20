@@ -154,13 +154,20 @@ JUMP_SRC, JUMP_LIFT, JUMP_LAND, JUMP_END = f"{clips}/jump/jump_02.npz", 42, 58, 
 #          The game plays it in time and holds the last frame.
 # Source take: anim/raw/downdash_s2/downdash_s2_01.npz (Kimodo, seed 2, sample 1 of 2, 3 s; prompt
 # not kept with the file).
+#   WHOLD  a cling to a wall ahead (+Z), a loop without travel, shown while the game's wall hold
+#          acts: clips/anim/wallhold.npz (`clip_tool.py loop ... --still --a 22 --b 45 --pitch 20
+#          --low 0.3 --reach 0.36`: knees drawn up toward the wall, hands at head height; tipped
+#          toward the wall by hand, the lowest joint 0.3 m over the capsule's bottom, the foremost
+#          joint 0.36 m ahead of the capsule's axis, 4 cm short of the wall it is pressed against).
+# Source take: anim/raw/wallhold_s1/wallhold_s1_00.npz (Kimodo, seed 1, sample 0 of 2, 4 s; prompt
+# not kept with the file).
 CLIPS = [("DANCE", f"{clips}/dance1.npz", 0, None), ("STAND", JUMP_SRC, 0, 0), ("JUMP", JUMP_SRC, JUMP_LIFT, JUMP_END),
          ("WALK", f"{clips}/anim/walk.npz", 0, None), ("UPHILL", f"{clips}/anim/uphill.npz", 0, None),
          ("CROUCH", f"{clips}/anim/crouch.npz", 0, None), ("CROUCH_IDLE", f"{clips}/anim/crouch_idle.npz", 0, 0),
          ("SLIDE", f"{clips}/anim/slide.npz", 0, None), ("GDASH", f"{clips}/anim/gdash.npz", 0, None),
          ("ADASH", f"{clips}/anim/adash.npz", 0, None), ("DJUMP", f"{clips}/anim/dashjump.npz", 0, None),
          ("DDASH", f"{clips}/anim/downdash.npz", 0, None), ("AJUMP", f"{clips}/anim/airjump.npz", 0, None),
-         ("WJUMP", f"{clips}/anim/walljump.npz", 0, None)]
+         ("WJUMP", f"{clips}/anim/walljump.npz", 0, None), ("WHOLD", f"{clips}/anim/wallhold.npz", 0, None)]
 
 def load(path, a, b):
     d = np.load(path)
@@ -169,7 +176,7 @@ def load(path, a, b):
     # Play in place: the source starts over the feet; its travel stays in the root track. A loop
     # from clip_tool.py is already in place and centred.
     stride = float(d["stride"]) if "stride" in d else 0.0
-    start = np.array([d["root_positions"][0, 0], 0.0, d["root_positions"][0, 2]], np.float64) * (stride == 0.0)
+    start = np.array([d["root_positions"][0, 0], 0.0, d["root_positions"][0, 2]], np.float64) * ("stride" not in d)
     b = len(L) - 1 if b is None else b
     return L[a:b + 1], d["root_positions"][a:b + 1] - start, d["posed_joints"][a:b + 1] - start, stride
 parts = [load(p, a, b) for _, p, a, b in CLIPS]

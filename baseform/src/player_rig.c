@@ -28,7 +28,7 @@ _Static_assert(4 * RIG_NT <= BODY_NODE_ROWS * DATA_TEX_W, "body nodes must fit t
 // Local rotations (x, y, z, w) of the 77 joints and the root's position in the model.
 typedef struct { float q[SOMA77_NJ][4]; float root[3]; } Pose;
 
-enum { ST_GROUND, ST_WALK, ST_UPHILL, ST_CROUCH, ST_CROUCH_MOVE, ST_SLIDE, ST_GDASH, ST_AIR, ST_LAND, ST_DDASH, ST_AJUMP, ST_WJUMP, ST_ADASH, ST_DJUMP };
+enum { ST_GROUND, ST_WALK, ST_UPHILL, ST_CROUCH, ST_CROUCH_MOVE, ST_SLIDE, ST_GDASH, ST_AIR, ST_LAND, ST_DDASH, ST_AJUMP, ST_WJUMP, ST_WHOLD, ST_ADASH, ST_DJUMP };
 #define BLEND_TIME 0.1f   // [chosen] s: a change of state cross-fades from the pose shown at that moment
 #define AIR_GRACE 0.08f   // [chosen] s off the ground without a jump before the flight pose, so a step or a seam does not start it
 #define WALK_START 0.5f   // [chosen] m/s: ground speed that starts the walk cycle
@@ -41,6 +41,7 @@ enum { ST_GROUND, ST_WALK, ST_UPHILL, ST_CROUCH, ST_CROUCH_MOVE, ST_SLIDE, ST_GD
 #define UPHILL_SLOW 1.9f  // [chosen] m/s: the climb cycle starts under it; there it steps as fast as the walk cycle does at full speed (2.6 1/s)
 #define UPHILL_FAST 2.3f  // [chosen] m/s: and ends over it, back to the walk cycle
 #define SLIDE_GRACE 0.04f // [chosen] s (5 ticks) the slide pose outlasts the game's flag: a tick in the air clears the flag, and the tick that lands sets it again
+#define HOLD_GRACE 0.04f  // [chosen] s the wall hold pose outlasts the game's hold timer standing still: the timer moves once per tick, a frame can fall between two ticks
 
 static struct {
   Pose cur, from;                // the pose shown, and the one the current cross-fade started from
@@ -53,6 +54,7 @@ static struct {
   int ddash;                     // the game had a down dash in this airtime at the last call: the plunge starts once, when that turns on
   int ajump;                     // the air jumps the game had used at the last call: the tuck starts when the count goes up
   int wjump;                     // the wall jumps the game had used at the last call: the push-off starts when the count goes up
+  float whold, hold_t;           // the game's wall hold timer at the last call; s since it last grew
   float phase;                   // 0..1 through the walk cycle
   float rise, run, last_y;       // m/s the feet climb and cover on the ground, smoothed alike; their height at the last call
   float face;                    // rad the body is turned from the view's yaw, toward its motion
@@ -188,6 +190,12 @@ static void loop_pose(int clip, float phase, Pose *o) {
 //           turns to face the wall it jumped from. It comes after ddash and before ajump, adash
 //           and djump; an air dash, a down dash, an air jump or a pad's kick ends it and it does
 //           not come back without a new wall jump. A landing leaves it as air does.
+//   whold   off the ground while the game's wall hold acts (falling while pushing into a wall:
+//           the height pinned, then a slow slip): the cling loop, played in time, knees and hands
+//           toward the wall. The body turns to face the wall. It comes after ddash and before
+//           every other air state; a wall jump (to wjump), an air jump (to ajump), an air dash or
+//           letting go of the wall (to air, or djump in a dash jump's airtime) ends it. A landing
+//           leaves it as air does.
 // An upward kick in the air from a pad fades to the lift-off frame again.
 static void live_pose(const RigMove *mv, float feet_y, float dt) {
   float hs = sqrtf(mv->vf * mv->vf + mv->vr * mv->vr);
@@ -204,6 +212,8 @@ static void live_pose(const RigMove *mv, float feet_y, float dt) {
   rig.last_vy = mv->vy;
   int next = rig.state;
   rig.slide_t = mv->slide ? 0.0f : rig.slide_t + dt;
+  rig.hold_t = mv->whold > rig.whold ? 0.0f : rig.hold_t + dt;
+  rig.whold = mv->whold;
   if (mv->grounded) {
     rig.air_t = 0.0f;
     int moving = rig.state == ST_WALK || rig.state == ST_UPHILL || rig.state == ST_CROUCH_MOVE || rig.state == ST_SLIDE || rig.state == ST_GDASH, up = rig.state == ST_UPHILL;
@@ -222,6 +232,7 @@ static void live_pose(const RigMove *mv, float feet_y, float dt) {
   } else {
     rig.air_t += dt;
     if (mv->ddash > 0.0f && mv->adash <= 0.0f && mv->vy < -0.5f * mv->ddash && (rig.state == ST_DDASH || !rig.ddash)) next = ST_DDASH;
+    else if (mv->whold > 0.0f && rig.hold_t < HOLD_GRACE && mv->vy <= 0.0f && mv->adash <= 0.0f) next = ST_WHOLD;
     else if (mv->adash <= 0.0f && (mv->wjump > rig.wjump || (rig.state == ST_WJUMP && !kicked && mv->ajump <= rig.ajump))) next = ST_WJUMP;
     else if (mv->adash <= 0.0f && (mv->ajump > rig.ajump || (rig.state == ST_AJUMP && !kicked))) next = ST_AJUMP;
     else if (mv->adash > 0.0f || mv->djump > 0.0f) {
@@ -241,10 +252,10 @@ static void live_pose(const RigMove *mv, float feet_y, float dt) {
     rig.state_t += dt;
     rig.blend += dt;
   }
-  // The facing: toward the motion while walking or dashing, back to the view when standing, toward the wall in a wall jump, else held in the air.
+  // The facing: toward the motion while walking or dashing, back to the view when standing, toward the wall in a wall jump or a wall hold, else held in the air.
   if (rig.state < ST_AIR || rig.state >= ST_WJUMP) {
     float face = 0.0f;
-    if (rig.state == ST_WJUMP) face = mv->wall;
+    if (rig.state == ST_WJUMP || rig.state == ST_WHOLD) face = mv->wall;
     else if (rig.state == ST_SLIDE) face = hs > WALK_STOP ? (rig.back ? atan2f(-mv->vr, -mv->vf) : atan2f(mv->vr, mv->vf)) : rig.face;   // stopped against a wall: as it is
     else if (rig.state != ST_GROUND && rig.state != ST_CROUCH) {
       face = rig.back ? atan2f(-mv->vr, -mv->vf) : atan2f(mv->vr, mv->vf);
@@ -280,6 +291,7 @@ static void live_pose(const RigMove *mv, float feet_y, float dt) {
     float u = fminf(fmaxf((mv->jump_speed - mv->vy) / (2.0f * mv->jump_speed), 0.0f), 1.0f);
     clip_pose(SOMA77_CLIP_WJUMP, u * (float)(soma77_clip_frames[SOMA77_CLIP_WJUMP] - 1), o);
   }
+  else if (rig.state == ST_WHOLD) loop_pose(SOMA77_CLIP_WHOLD, rig.state_t * SOMA77_FPS / (float)soma77_clip_frames[SOMA77_CLIP_WHOLD], o);
   else if (rig.state == ST_AIR) {
     float u = fminf(fmaxf((mv->jump_speed - mv->vy) / (2.0f * mv->jump_speed), 0.0f), 1.0f);
     clip_pose(SOMA77_CLIP_JUMP, u * SOMA77_JUMP_LAND, o);
@@ -402,7 +414,7 @@ void player_rig_pose(const Bvh *world, int trace, Vector3 feet, float yaw, int m
       rig.from = rig.cur;
       rig.state = ST_GROUND;
       rig.state_t = rig.air_t = rig.last_vy = rig.rise = rig.run = 0.0f;
-      rig.slide_t = SLIDE_GRACE;
+      rig.slide_t = rig.hold_t = SLIDE_GRACE;
       rig.last_y = feet.y;
       rig.blend = rig.mode < 0 ? BLEND_TIME : 0.0f;
     }

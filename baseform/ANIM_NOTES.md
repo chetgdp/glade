@@ -853,3 +853,118 @@ wall, `vel.y` set to `wall_launch_speed`, 5.6 m/s, less up to 20 % by fatigue; t
 - `clip_tool.py` is outside the repo (`~/sequences/soma/kimodo/anim/`); its copy from before this
   change is at `/tmp/s77/wj/clip_tool.before.py`.
 - No automated test: the rig links only into the web build.
+
+## Wall hold
+Pose for the game's wall hold (`update.c`, air branch: off the ground, not air dashing, falling,
+a move key pressed into a wall within `wall_reach`, 0.3 m: `vel.y` is pinned to 0 for
+`wall_hold_beats` beats, 0.47 s, then capped at `wall_slip_speed`, 2 m/s down). On top of the
+wall jump setup (8bf14cb). Not committed.
+
+### What
+- Clip `WHOLD` (23 frames, a loop without travel) added to `CLIPS` in `bake_soma77.py`; header adds
+  `SOMA77_CLIP_WHOLD`. Clips now: DANCE 150, STAND 1, JUMP 29, WALK 21, UPHILL 24, CROUCH 36,
+  CROUCH_IDLE 1, SLIDE 20, GDASH 21, ADASH 15, DJUMP 11, DDASH 7, AJUMP 17, WJUMP 15, WHOLD 23
+  (391 frames).
+- Source: an existing Kimodo take, `~/sequences/soma/kimodo/anim/raw/wallhold_s1/wallhold_s1_00.npz`
+  (seed 1, sample 0, 4 s). Nothing new was generated. The take hangs in the air (hips at 1.6 m,
+  lowest foot joint at 1.2 m) and barely moves: knees drawn up and ahead of the hips, the left
+  higher than the right, both hands in front of the face at head height, the torso leaning back
+  by about 17 degrees. It has no wall: it reads as hanging on a rope with the feet up.
+- Cut: `anim/clip_tool.py loop ... --still --a 22 --b 45 --pitch 20 --low 0.3 --reach 0.36` ->
+  `anim/wallhold.npz`. Frames 22-45 are the search's pick for a hold of 20 to 45 frames (seam
+  1.3 cm before the fade, 0.4 cm after; the joints move at most 3.2 cm over the loop).
+- Edited by hand, through two options of `clip_tool.py loop --still` (`--pitch` existed for `cut`,
+  `--reach` for `cut` in another form): `--pitch 20` tips the whole body toward the wall about the
+  hips, so the torso is upright and knees, hands and the left toes come near one plane (z 0.35,
+  0.22-0.26 and 0.34 m from the capsule's axis); untipped the hands were 0.5 m short of the
+  toes. `--reach 0.36` moves the loop along Z so that its foremost joint, the left knee, is
+  0.36 m ahead of the capsule's axis: in a hold the capsule is pressed on the wall, which is then
+  0.4 m from the axis. `--low 0.3`: the lowest joint, the right toe, 0.3 m over the capsule's
+  bottom; the head joint's end at 1.54 m.
+- The other three takes: `s1_01` is a tighter ball with the hands lower and uneven (a 3.8 cm seam);
+  `s2_00` and `s2_01` are handstands.
+- `bake_soma77.py`, `load`: a file with a `stride` entry (a `clip_tool.py loop` output) keeps its
+  root's x and z as they are; before, a still loop (stride 0) lost its first frame's x and z, which
+  would have taken the `--reach` shift out again. The frames of the 14 earlier clips come out of
+  the bake unchanged (the header's arrays compared, entry by entry).
+- No file or code of an earlier run was in the tree for this clip.
+- State machine (`live_pose` in `player_rig.c`): new state whold. The game keeps no flag for the
+  hold, only `air.wall_hold_t`, which grows on each tick the hold acts. The state is on while that
+  timer is above 0, has grown within the last 0.04 s, `vel.y` is not upward and no air dash runs.
+  It comes after ddash and before wjump, ajump, adash and djump. The loop plays in time. The body
+  turns (14 1/s) to face the wall, as in wjump. It ends on a wall jump (wjump: the game zeroes the
+  timer), an air jump (ajump), an air dash, or when the keys let go of the wall (air, or djump in a
+  dash jump's airtime); a landing leaves it as air does. 0.1 s cross-fade in and out.
+- `RigMove` gains `whold` (the game's hold timer, 0 on the ground), filled in `main.c`. `main.c`
+  calls the game's `wall_probe` (reach 1.5 m, as for the wall jump) on each frame the timer has
+  grown, at most once per tick, so the facing follows a corner; a miss keeps the last wall.
+- `record_gameplay.py`, movement code: unchanged.
+
+### Measured
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0; warnings are the 6 `FENV_ACCESS`
+  ones and emcc's binaryen version notice, as before. `baseform.html` 675,414 -> 682,566 bytes
+  (+1.1 %); `scene.wasm.js` 672,856 -> 680,008. New data: 23 frames * 192 bytes = 4,416.
+- Per frame: one compare, one add and one store more; in a hold one `wall_probe` per tick (the
+  game's own tick does one too) and the pose cost of the walk (one loop sample).
+- How long the state shows: 0.47 s at a fixed height, then the slip at 2 m/s to the ground (0.76 s
+  from a jump's apex, 1.5 m; 1.5 s from 3.05 m), as long as the key is held.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync`,
+  8bf14cb build and this one served side by side, three windows per page, two rounds (baseline
+  170-182): standing (2.5 s windows) 174-176, before 172-174; Space, measured over the 0.6 s from
+  0.25 s after the key 169-174, before 167-172; the same with `cam3=3` 170-175, before 166-173.
+  Windows under 170 are there in both builds.
+- The hold itself, default scene (`?novsync&hud=0&cam3=2`, A held to the wall and kept down, Space,
+  0.9 s windows from 0.25 s after the key, three per page, two rounds): 175-177, before 177-182.
+  This is not the scene 5 baseline.
+- Bake check: FK against `posed_joints` 0.10 mm.
+
+### Proof
+- `recordings/anim_wallhold.mp4` (default scene, `?hud=0&cam3=2`, 15.7 s; the camera is in front
+  of the body looking back, the wall at x = -21.6 is on the right of the picture, 3.2 m high):
+  strafe left to the wall with A kept down; jump, hold at 1.52 m, slip to the ground; jump, hold,
+  A up, wall jump, A down, hold again at 3.05 m (at the wall's top edge), slip to the ground;
+  jump, hold, A up 0.3 s into it (flight frames, landing); jump, hold, then D (away from the wall).
+  `recordings/anim_wallhold.png`: the first hold, at the fixed height.
+  Script: `"400 +a 3300 +Space 80 -Space 450 shot:recordings/anim_wallhold.png 1900 +Space 80 -Space 500 -a 60 +Space 80 -Space 100 +a 3200 +Space 80 -Space 550 -a 1300 +a 400 +Space 80 -Space 600 -a +d 500 -d 900"`.
+- Checked on the still, on a sheet of the first hold at 12.5 frames per second (the body turns to
+  the wall inside the jump's last frames, then the cling) and on a contact sheet of the whole video
+  at 5 frames per second: the cling shows in all five holds. A second run of the same keys with
+  `?pos=1`: heights 1.52 m (0.4 s) and 3.05 m (0.4 s), then 2 m/s down. Sections three and four
+  were logged but not looked at frame by frame.
+
+### Gaps
+- The source has no wall and no contact: hands and feet are not fitted to the wall's face. The
+  hands end 0.1 to 0.2 m short of the wall, the right leg hangs lower and 0.35 m short. The tip
+  toward the wall is put in by hand (one turn of the whole body about the hips), not generated.
+- One loop for the fixed-height phase and the slip. No hands dragging, no slide pose; the loop's
+  motion is 3 cm of sway.
+- The body always turns to face the wall. A player who backs or strafes into a wall sees the body
+  turn round to it; no clip for a wall at the side or behind.
+- The entry is the 0.1 s fade from whatever came before (flight frame, tuck, push-off). From a
+  jump at the wall the body also turns up to 90 degrees while it fades.
+- Space in a hold with the key still into the wall and a ledge within reach is the game's mantle,
+  not a wall jump (first recording: the body went over the wall). The mantle has no pose of its
+  own; the hold fades to the flight frames there. Not in the kept recording.
+- On a wall lower than the body the hold still acts while the capsule is beside it: in the second
+  section the body clings at the top edge with the hands over it.
+- Found while baking, not changed: `load` in `bake_soma77.py` takes the first frame's root x and z
+  out of every clip without a `stride` entry. For `walljump.npz` that is the `--reach` shift
+  (frame 0 at z -0.27): in the header the wall jump's first frame sits on the capsule's axis and
+  the frames from the sixth on are 0.27 m toward the wall, the reverse of what the wall jump note
+  describes.
+- The hold's detection is the timer growing, read once per frame with a 0.04 s grace: at the
+  32 Hz tick setting a tick is 0.031 s, close to it. Only 128 Hz was run.
+- A hold shorter than the fade (a brush along a wall with a key into it) starts the cling for
+  0.04 s and fades back. Not provoked.
+- A down dash onto a held wall, an air dash out of a hold and a hold in a dash jump's airtime
+  were reasoned from the code, not recorded.
+- The wall is the nearest steep face within 1.5 m at the frame; in a corner that may not be the
+  one the keys push into. Only the one flat wall of the default scene was run; none in scene 5.
+- No landing of its own: a slip to the ground ends in the jump clip's 0.4 s recovery.
+- The hands are in front of the face at eye height, 0.2 m from the axis. First person view not checked.
+- fps: whether each hold of the timed windows happened was not confirmed by a picture; the before
+  build got the same keys. The hold was timed in the default scene, not scene 5.
+- The source take's prompt is not stored with the file.
+- `clip_tool.py` is outside the repo (`~/sequences/soma/kimodo/anim/`); its copy from before this
+  change is at `/tmp/s77/wh/clip_tool.before.py`.
+- No automated test: the rig links only into the web build.

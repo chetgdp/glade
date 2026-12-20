@@ -400,17 +400,21 @@ static void frame(void) {
                    s->move.mode == MODE_WALK && s->air.from_dash_jump ? s->params.dash_jump_vspeed : 0.0f,
                    s->move.mode == MODE_WALK && !s->move.grounded && s->air.down_dashes > 0 ? s->params.down_dash_speed : 0.0f,
                    s->move.mode == MODE_WALK && !s->move.grounded ? s->air.jumps : 0,
-                   s->move.mode == MODE_WALK && !s->move.grounded ? s->air.wall_jumps : 0, 0.0f };
-    // The wall of a wall jump is looked up once, on the frame the count goes up. The body has
-    // left it by up to a frame's travel, so the reach is wider than the game's own; a miss
-    // leaves the body facing the view.
+                   s->move.mode == MODE_WALK && !s->move.grounded ? s->air.wall_jumps : 0, 0.0f,
+                   s->move.mode == MODE_WALK && !s->move.grounded ? s->air.wall_hold_t : 0.0f };
+    // The wall of a wall jump is looked up on the frame the count goes up, the wall of a wall hold
+    // on every frame the hold's timer has grown (once per tick). The body has left it by up to a
+    // frame's travel, so the reach is wider than the game's own; a miss leaves a wall jump facing
+    // the view and a hold facing the wall it had.
     static int wall_n;
-    static float wall_yaw;
-    if (mv.wjump > wall_n) {
+    static float wall_yaw, hold_t;
+    if (mv.wjump > wall_n || mv.whold > hold_t) {
       Vector3 n = { 0, 0, 0 };
-      wall_yaw = wall_probe(s, 1.5f, &n) <= 1.5f ? atan2f(-n.x, n.z) : s->player.yaw;
+      if (wall_probe(s, 1.5f, &n) <= 1.5f) wall_yaw = atan2f(-n.x, n.z);
+      else if (mv.wjump > wall_n) wall_yaw = s->player.yaw;
     }
     wall_n = mv.wjump;
+    hold_t = mv.whold;
     mv.wall = wall_yaw - s->player.yaw;
     player_rig_pose(&s->bvh, g_rig_trace, g_rig_feet, s->player.yaw, g_rig, (float)GetTime(), &mv);
   }
