@@ -139,6 +139,11 @@ int player_rig_knife(Vector3 v[4]);
 int player_rig_hand(Vector3 *p);  // 1 and the right hand joint of the last pose, world
 void player_rig_draw(const float light[3]);  // the pose of the last player_rig_pose
 
+// knife.c: the kunai, drawn with its own PBR shader
+void knife_init(void);
+// tip, direction d (unit), width axis r, thickness axis u, all world; eye = the camera
+void knife_draw(const Scene *s, Vector3 eye, Vector3 tip, Vector3 d, Vector3 r, Vector3 u);
+
 // perf.c
 void perf_init(Perf *p);
 void perf_frame(Perf *p);

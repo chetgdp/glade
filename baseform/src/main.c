@@ -161,45 +161,39 @@ static void knife_held(const Scene *s, Vector3 *tip, Vector3 *d) {
   *d = Vector3Subtract(view_point(s, k->view_dir), view_point(s, (Vector3){ 0, 0, 0 }));
 }
 
-// Unlit tetrahedron. A thrown knife keeps its world place in every view. A held one is drawn in
-// first person as the view model: at the game's view-space point, rebuilt on this frame's eye.
-// From outside (the debug cameras) that point is in part beyond the arm's reach, so there the
-// held knife is the one fixed to the body's right hand joint (player_rig_knife), which the
-// shadow rays trace in every view.
-static void draw_knife(const Scene *s) {
+// The kunai (knife.c) is placed by its tip, its direction d, and the two axes across it: r along
+// the blade's width, u along its thickness. A thrown knife keeps its world place in every view.
+// A held one is drawn in first person as the view model: at the game's view-space point, rebuilt
+// on this frame's eye. From outside (the debug cameras) that point is in part beyond the arm's
+// reach, so there the held knife is the one fixed to the body's right hand joint (player_rig_knife),
+// which the shadow rays trace in every view.
+static void draw_knife(const Scene *s, Vector3 eye) {
   const Knife *k = &s->knife;
   if (Vector3Length(k->dir) < 1e-5f) return;  // never thrown yet
   Vector3 v[4];   // tip, then the base's three corners
-  if (!(k->held && g_cam3 && g_rig && player_rig_knife(v))) {
+  Vector3 tip, d, r, u;
+  if (k->held && g_cam3 && g_rig && player_rig_knife(v)) {
+    tip = v[0];
+    Vector3 base = Vector3Scale(Vector3Add(v[1], Vector3Add(v[2], v[3])), 1.0f / 3.0f);
+    d = Vector3Normalize(Vector3Subtract(tip, base));
+    u = Vector3Normalize(Vector3Subtract(v[1], base));   // the base's first corner is on the back of the hand
+  } else {
     float a = s->move.accum / s->params.tick_dt;
-    Vector3 tip = Vector3Lerp(k->prev_pos, k->pos, a);
-    Vector3 d = k->dir;
+    tip = Vector3Lerp(k->prev_pos, k->pos, a);
+    d = k->dir;
     if (k->held) knife_held(s, &tip, &d);
-    Vector3 u = fabsf(d.y) < 0.9f ? (Vector3){ 0, 1, 0 } : (Vector3){ 1, 0, 0 };
-    Vector3 r = Vector3Normalize(Vector3CrossProduct(d, u));
-    u = Vector3CrossProduct(r, d);
+    u = fabsf(d.y) < 0.9f ? (Vector3){ 0, 1, 0 } : (Vector3){ 1, 0, 0 };
+    r = Vector3Normalize(Vector3CrossProduct(d, u));
+    u = Vector3CrossProduct(d, r);
     if (k->state == KNIFE_RETURNING) {
       // [chosen] two full rolls per beat while it flies back
-      float a = (k->t - k->ret_t0) / s->params.beat * 4.0f * PI;
-      Vector3 r2 = Vector3Add(Vector3Scale(r, cosf(a)), Vector3Scale(u, sinf(a)));
-      u = Vector3CrossProduct(r2, d);
-      r = r2;
+      float roll = (k->t - k->ret_t0) / s->params.beat * 4.0f * PI;
+      u = Vector3Add(Vector3Scale(u, cosf(roll)), Vector3Scale(r, sinf(roll)));
     }
-    Vector3 base = Vector3Subtract(tip, Vector3Scale(d, KNIFE_LEN));
-    float w = KNIFE_W;
-    v[0] = tip;
-    v[1] = Vector3Add(base, Vector3Scale(u, w));
-    v[2] = Vector3Add(base, Vector3Add(Vector3Scale(u, -0.5f * w), Vector3Scale(r, 0.866f * w)));
-    v[3] = Vector3Add(base, Vector3Add(Vector3Scale(u, -0.5f * w), Vector3Scale(r, -0.866f * w)));
   }
-  Color c = { 0, 255, 0, 255 };
-  rlDisableBackfaceCulling();
-  DrawTriangle3D(v[0], v[1], v[2], c);
-  DrawTriangle3D(v[0], v[2], v[3], c);
-  DrawTriangle3D(v[0], v[3], v[1], c);
-  DrawTriangle3D(v[1], v[3], v[2], c);
-  rlDrawRenderBatchActive();
-  rlEnableBackfaceCulling();
+  r = Vector3Normalize(Vector3CrossProduct(u, d));
+  u = Vector3CrossProduct(d, r);
+  knife_draw(s, eye, tip, d, r, u);
 }
 
 // Sky box then the world, into whichever target is bound. Both passes take the same jittered
@@ -219,7 +213,7 @@ static Matrix draw_scene(Scene *s, Camera3D cam, int half) {
     if (s->gpu.mat_map.id) rlEnableTexture(s->gpu.mat_map.id); else rlDisableTexture();
     rlActiveTextureSlot(0);
     draw_world(s, cam, half ? LIT_COMPOSITE : LIT_INLINE);
-    draw_knife(s);
+    draw_knife(s, cam.position);
     draw_enemies();
     // First person draws only the view model; the traced shadow still carries the body.
     if (g_rig && g_cam3) player_rig_draw(s->sky.block.key_dir);
@@ -652,6 +646,7 @@ int main(void) {
   load_scene_preset(&g, g.trace.preset);
   perf_init(&g.perf);
   player_rig_init();
+  knife_init();
 
   g.gpu.sky = LoadModelFromMesh(GenMeshCube(900, 900, 900));
   g.gpu.sky.materials[0].shader = g.gpu.sh_sky;
