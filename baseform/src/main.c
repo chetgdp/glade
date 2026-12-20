@@ -144,6 +144,23 @@ static void draw_enemies(void) {
   }
 }
 
+#define KNIFE_LEN 0.25f   // m from the base to the tip
+// A point given in view space (right, up, forward from the eye) on this frame's first-person camera.
+static Vector3 view_point(const Scene *s, Vector3 v) {
+  const Player *pl = &s->player;
+  float cp = cosf(pl->pitch), sp = sinf(pl->pitch), sy = sinf(pl->yaw), cy = cosf(pl->yaw);
+  Vector3 fwd = { sy * cp, sp, -cy * cp }, right = { cy, 0.0f, sy }, up = { -sy * sp, cp, cy * sp };
+  Vector3 eye = Vector3Lerp(pl->prev_eye, eye_of(pl), s->move.accum / s->params.tick_dt);
+  return Vector3Add(eye, Vector3Add(Vector3Scale(right, v.x), Vector3Add(Vector3Scale(up, v.y), Vector3Scale(fwd, v.z))));
+}
+
+// The held knife's tip and direction this frame.
+static void knife_held(const Scene *s, Vector3 *tip, Vector3 *d) {
+  const Knife *k = &s->knife;
+  *tip = view_point(s, Vector3Lerp(k->prev_view, k->view, s->move.accum / s->params.tick_dt));
+  *d = Vector3Subtract(view_point(s, k->view_dir), view_point(s, (Vector3){ 0, 0, 0 }));
+}
+
 // Unlit tetrahedron, tip at the knife position, base trailing along the throw direction.
 static void draw_knife(const Scene *s) {
   const Knife *k = &s->knife;
@@ -152,14 +169,11 @@ static void draw_knife(const Scene *s) {
   Vector3 tip = Vector3Lerp(k->prev_pos, k->pos, a);
   Vector3 d = k->dir;
   if (k->held) {
-    const Player *pl = &s->player;
-    float cp = cosf(pl->pitch), sp = sinf(pl->pitch), sy = sinf(pl->yaw), cy = cosf(pl->yaw);
-    Vector3 fwd = { sy * cp, sp, -cy * cp }, right = { cy, 0.0f, sy }, up = { -sy * sp, cp, cy * sp };
-    Vector3 eye = Vector3Lerp(pl->prev_eye, eye_of(pl), a);
-    Vector3 v = Vector3Lerp(k->prev_view, k->view, a);
-    tip = Vector3Add(eye, Vector3Add(Vector3Scale(right, v.x), Vector3Add(Vector3Scale(up, v.y), Vector3Scale(fwd, v.z))));
-    d = Vector3Add(Vector3Scale(right, k->view_dir.x),
-                   Vector3Add(Vector3Scale(up, k->view_dir.y), Vector3Scale(fwd, k->view_dir.z)));
+    knife_held(s, &tip, &d);
+    // Seen from outside (the debug cameras) the knife is in the body's fist: the game places it for
+    // the first-person view, in part beyond the arm's reach. First person keeps the game's place.
+    Vector3 grip;
+    if (g_cam3 && g_rig && player_rig_grip(&grip)) tip = Vector3Add(grip, Vector3Scale(d, KNIFE_LEN));
   }
   Vector3 u = fabsf(d.y) < 0.9f ? (Vector3){ 0, 1, 0 } : (Vector3){ 1, 0, 0 };
   Vector3 r = Vector3Normalize(Vector3CrossProduct(d, u));
@@ -171,7 +185,7 @@ static void draw_knife(const Scene *s) {
     u = Vector3CrossProduct(r2, d);
     r = r2;
   }
-  Vector3 base = Vector3Subtract(tip, Vector3Scale(d, 0.25f));
+  Vector3 base = Vector3Subtract(tip, Vector3Scale(d, KNIFE_LEN));
   float w = 0.07f;
   Vector3 b0 = Vector3Add(base, Vector3Scale(u, w));
   Vector3 b1 = Vector3Add(base, Vector3Add(Vector3Scale(u, -0.5f * w), Vector3Scale(r, 0.866f * w)));
@@ -418,6 +432,24 @@ static void frame(void) {
     wall_n = mv.wjump;
     hold_t = mv.whold;
     mv.wall = wall_yaw - s->player.yaw;
+    // The knife arm. The mode follows knife_tick: a swipe or a thrust while its clock runs, the
+    // aim point with the aim button down, else the guard; out of the hand the throw, then the catch.
+    const Knife *k = &s->knife;
+    if (k->held) {
+      Vector3 tip, d;
+      knife_held(s, &tip, &d);
+      mv.grip = Vector3Subtract(tip, Vector3Scale(d, KNIFE_LEN));
+      float u = k->melee ? k->t / ((k->melee == 1 ? 0.25f : 0.5f) * s->params.beat) : 1.0f;
+      mv.knife = u < 1.0f ? (k->melee == 1 ? RIG_KNIFE_SWIPE : RIG_KNIFE_STAB) :
+                 k->state == KNIFE_READY && (s->input.keys & BIND_AIM) ? RIG_KNIFE_AIM : RIG_KNIFE_GUARD;
+      mv.knife_u = k->melee == 1 ? u : sinf(u * PI);
+    } else if (k->state == KNIFE_RETURNING) {
+      mv.knife = RIG_KNIFE_CATCH;
+      mv.grip = view_point(s, (Vector3){ 0.52f, 0.40f, 0.6f });   // [from update.c] knife_hand, where the return flight ends
+    } else if (k->state == KNIFE_FLYING || k->state == KNIFE_STUCK) {
+      mv.knife = RIG_KNIFE_THROWN;
+      mv.knife_u = k->t + s->move.accum;
+    }
     player_rig_pose(&s->bvh, g_rig_trace, g_rig_feet, s->player.yaw, g_rig, (float)GetTime(), &mv);
   }
   else player_rig_untrace(&s->bvh);

@@ -2,6 +2,10 @@
 
 Usage: record_gameplay.py [url] [out.mp4] [key script]
 Key script, space separated: +k key down, -k key up, k press, N wait N ms, shot:PATH screenshot.
+MouseLeft and MouseRight are keys too. The game reads them under pointer lock, which headless
+Chromium does not grant: a script that uses them makes the page report the canvas as locked.
+look:DX,DY turns the view by that many mouse counts, added to the page's window.__lookX/Y over 0.16 s
+(headless mouse moves carry no movementX/Y).
 With a script the video starts where the script does; without one it runs 10 s.
 Aborts when WebGL falls back to a software renderer, so a recording never
 shows CPU-rendered frame rates.
@@ -45,8 +49,21 @@ with sync_playwright() as p:
         page.focus("canvas")
         if script:
             trim = time.time() - t0 - 0.3
+            if "Mouse" in script:
+                page.mouse.move(480, 270)
+                page.evaluate("Object.defineProperty(document, 'pointerLockElement', { get: () => document.getElementById('c') })")
             for k in script.split():
                 if k.startswith("shot:"): page.screenshot(path=k[5:])
+                elif k.lstrip("+-") in ("MouseLeft", "MouseRight"):
+                    b = k.lstrip("+-")[5:].lower()
+                    if k[0] == "+": page.mouse.down(button=b)
+                    elif k[0] == "-": page.mouse.up(button=b)
+                    else: page.mouse.down(button=b); page.wait_for_timeout(30); page.mouse.up(button=b)
+                elif k.startswith("look:"):
+                    dx, dy = (float(v) / 8 for v in k[5:].split(","))
+                    for _ in range(8):
+                        page.evaluate(f"window.__lookX += {dx}; window.__lookY += {dy}")
+                        page.wait_for_timeout(20)
                 elif k.startswith("+"): page.keyboard.down(k[1:])
                 elif k.startswith("-"): page.keyboard.up(k[1:])
                 elif k.isdigit(): page.wait_for_timeout(int(k))

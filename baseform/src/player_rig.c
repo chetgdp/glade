@@ -48,6 +48,9 @@ enum { ST_GROUND, ST_WALK, ST_UPHILL, ST_CROUCH, ST_CROUCH_MOVE, ST_SLIDE, ST_GD
 #define LAND_QUICK 0.4f   // [chosen] the share of the squat under which a landing does not get shorter: the clip never plays faster than 2.5 times
 #define BHOP_GAP 0.05f    // [chosen] s on the ground at most between a touchdown and the next jump for that jump to be a hop of a chain (the game jumps on the first tick after the landing; a frame may show that tick)
 #define BHOP_AIR 0.2f     // [chosen] s the airtime before a hop lasted at least: the single ticks off the ground on a slope are not landings
+#define KNIFE_FADE 0.06f  // [chosen] s: a change of the knife arm's mode cross-fades from the arm shown at that moment (a swipe lasts 0.12 s)
+#define KNIFE_PALM 0.08f  // [chosen] m from the wrist joint, along the forearm, to the knife's base in the fist
+#define KNIFE_REACH 0.98f // [chosen] share of the straight arm the knife arm stretches to at most, so the elbow keeps a side to bend to
 #define BHOP_SPEED 2.0f   // [chosen] m/s over the ground a hop needs: the clip is a leap forward; under it the jump clip stays
 
 static struct {
@@ -70,6 +73,11 @@ static struct {
   float rise, run, last_y;       // m/s the feet climb and cover on the ground, smoothed alike; their height at the last call
   float face;                    // rad the body is turned from the view's yaw, toward its motion
   int back;                      // moving backward: the cycle runs in reverse and the body faces away from the motion
+  int kn;                        // the knife arm's mode at the last call, -1 before the first
+  float kn_blend;                // s since that mode started
+  float kn_q[4][4], kn_from[4][4]; // the right arm's four local rotations as shown, and as they were when the mode started
+  int grip_on;                   // the shown hand holds the knife
+  float grip[3];                 // where the knife's base is in that hand, world
   Mesh mesh;
   Material mat;
   int bone_loc, light_loc;
@@ -86,7 +94,7 @@ static struct {
   float sent[SOMA77_NJ][12];
   float tri_buf[BODY_TRI_ROWS * DATA_TEX_W * 4];
   float node_buf[BODY_NODE_ROWS * DATA_TEX_W * 4];
-} rig = { .traced = -1, .mode = -1 };
+} rig = { .traced = -1, .mode = -1, .kn = -1 };
 
 // 3x4 row-major affine: rows of [R | t].
 static void mul34(const float a[12], const float b[12], float o[12]) {
@@ -427,6 +435,10 @@ void player_rig_init(void) {
   free(t);
   for (int i = 0; i < rig.bvh.node_count; i++) rig.gid[i] = rig.nodes[i].count == 0 ? (short)rig.inner++ : -1;
   assert(rig.inner > 0 && rig.inner < RIG_NT);
+  // The knife layer's chain: hips, spine 1 to 3 (the chest), then the right shoulder, upper arm, forearm and hand in a row.
+  enum { SH = SOMA77_RIGHT_SHOULDER };
+  assert(soma77_parent[SH] == 3 && soma77_parent[3] == 2 && soma77_parent[2] == 1 && soma77_parent[1] == 0 &&
+         soma77_parent[SH + 1] == SH && soma77_parent[SH + 2] == SH + 1 && soma77_parent[SH + 3] == SH + 2);
 }
 
 void player_rig_reset(void) { rig.traced = -1; }
@@ -501,6 +513,146 @@ void player_rig_untrace(const Bvh *world) {
   rig.traced = 0;
 }
 
+// Quaternions (x, y, z, w): o = a b; v turned by q; the shortest turn that takes the unit vector a onto b.
+static void qmul(const float a[4], const float b[4], float o[4]) {
+  float x = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], y = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+  float z = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], w = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+  o[0] = x; o[1] = y; o[2] = z; o[3] = w;
+}
+static void qrot(const float q[4], const float v[3], float o[3]) {
+  float tx = 2.0f * (q[1] * v[2] - q[2] * v[1]), ty = 2.0f * (q[2] * v[0] - q[0] * v[2]), tz = 2.0f * (q[0] * v[1] - q[1] * v[0]);
+  float x = v[0] + q[3] * tx + q[1] * tz - q[2] * ty, y = v[1] + q[3] * ty + q[2] * tx - q[0] * tz, z = v[2] + q[3] * tz + q[0] * ty - q[1] * tx;
+  o[0] = x; o[1] = y; o[2] = z;
+}
+static void qarc(const float a[3], const float b[3], float o[4]) {
+  float x = a[1] * b[2] - a[2] * b[1], y = a[2] * b[0] - a[0] * b[2], z = a[0] * b[1] - a[1] * b[0];
+  float w = 1.0f + a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  if (w < 1e-4f) {   // opposite: half a turn about any axis across a
+    w = 0.0f;
+    if (fabsf(a[0]) < 0.9f) { x = 0.0f; y = -a[2]; z = a[1]; } else { x = -a[1]; y = a[0]; z = 0.0f; }
+  }
+  float n = 1.0f / sqrtf(x * x + y * y + z * z + w * w);
+  o[0] = x * n; o[1] = y * n; o[2] = z * n; o[3] = w * n;
+}
+static float norm3(float v[3]) {
+  float l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+  if (l > 1e-6f) { v[0] /= l; v[1] /= l; v[2] /= l; }
+  return l;
+}
+
+// The right arm from the shoulder joint's rotation qs (in the model) and the upper arm joint's
+// place s: the elbow e, the knife's base in the fist g (KNIFE_PALM past the wrist), and the
+// model rotations of the upper arm and the forearm.
+static void arm_fk(const float qs[4], const float s[3], const float qa[4], const float qf[4], float e[3], float g[3], float ga[4], float gf[4]) {
+  const float *oe = soma77_offset + (SOMA77_RIGHT_SHOULDER + 2) * 3, *ow = soma77_offset + (SOMA77_RIGHT_SHOULDER + 3) * 3;
+  float v[3], l = sqrtf(ow[0] * ow[0] + ow[1] * ow[1] + ow[2] * ow[2]), k = (l + KNIFE_PALM) / l;
+  float og[3] = { ow[0] * k, ow[1] * k, ow[2] * k };
+  qmul(qs, qa, ga);
+  qrot(ga, oe, v);
+  for (int r = 0; r < 3; r++) e[r] = s[r] + v[r];
+  qmul(ga, qf, gf);
+  qrot(gf, og, v);
+  for (int r = 0; r < 3; r++) g[r] = e[r] + v[r];
+}
+
+// The knife layer: the right arm (shoulder, upper arm, forearm, hand) over whatever the movement
+// state shows; no other joint is touched. The arm's rotations come from the knife clip, by the
+// knife's mode:
+//   guard   frame 0, the hand ahead of the right shoulder.
+//   stab    frames 0 to the thrust's end, by how far out the game's thrust is.
+//   swipe   the swipe part, out to the right and across to the left, by the swipe's progress.
+//   aim     the throw part's first frame, the hand cocked beside the head. The return flight's
+//           catch uses it too.
+//   thrown  the throw part in time from the release; at its end the arm goes back to the
+//           movement clip's until the knife flies back.
+// While the hand holds the knife (every mode but thrown) the upper arm and the forearm are then
+// turned so that the knife's base in the fist is where the game has it (two-bone IK; the elbow
+// keeps the side the clip's pose bends to). The game places the knife in view space, in part
+// beyond the arm's length (the aim point, the left end of a swipe, the stab's 1.2 m thrust):
+// there the arm is straight toward it and the fist stays short. A change of mode cross-fades
+// over KNIFE_FADE from the arm shown. w is the model's place in the world.
+static void knife_layer(const RigMove *mv, const float w[12], float dt, Pose *p) {
+  enum { SH = SOMA77_RIGHT_SHOULDER };
+  _Static_assert(SOMA77_KNIFE_SWIPE > 1 && SOMA77_KNIFE_THROW > SOMA77_KNIFE_SWIPE + 1, "the knife clip's parts");
+  int mode = mv->knife, n = soma77_clip_frames[SOMA77_CLIP_KNIFE];
+  if (mode == RIG_KNIFE_THROWN && mv->knife_u * SOMA77_FPS >= (float)(n - 1 - SOMA77_KNIFE_THROW)) mode = RIG_KNIFE_NONE;
+  float q[4][4];
+  if (mode == RIG_KNIFE_NONE) memcpy(q, p->q[SH], sizeof q);
+  else {
+    Pose c;
+    float u = fminf(fmaxf(mv->knife_u, 0.0f), 1.0f);
+    clip_pose(SOMA77_CLIP_KNIFE, mode == RIG_KNIFE_STAB ? u * (float)(SOMA77_KNIFE_SWIPE - 1) :
+              mode == RIG_KNIFE_SWIPE ? (float)SOMA77_KNIFE_SWIPE + u * (float)(SOMA77_KNIFE_THROW - SOMA77_KNIFE_SWIPE - 1) :
+              mode == RIG_KNIFE_THROWN ? (float)SOMA77_KNIFE_THROW + mv->knife_u * SOMA77_FPS :
+              mode == RIG_KNIFE_GUARD ? 0.0f : (float)SOMA77_KNIFE_THROW, &c);
+    memcpy(q, c.q[SH], sizeof q);
+  }
+  // The chain down to the upper arm joint, in the model: hips, three spine joints, shoulder.
+  float qs[4], s[3], v[3];
+  memcpy(qs, p->q[0], sizeof qs);
+  memcpy(s, p->root, sizeof s);
+  for (int j = 1; j <= 5; j++) {
+    int jt = j <= 3 ? j : SH + j - 4;
+    qrot(qs, soma77_offset + jt * 3, v);
+    for (int r = 0; r < 3; r++) s[r] += v[r];
+    if (j <= 4) qmul(qs, j <= 3 ? p->q[j] : q[0], qs);
+  }
+  float e[3], g[3], ga[4], gf[4];
+  int hold = mode != RIG_KNIFE_NONE && mode != RIG_KNIFE_THROWN;
+  if (hold) {
+    arm_fk(qs, s, q[1], q[2], e, g, ga, gf);
+    // The game's point in the model.
+    float dx = mv->grip.x - w[3], dz = mv->grip.z - w[11];
+    float t[3] = { w[0] * dx + w[8] * dz - s[0], mv->grip.y - w[7] - s[1], w[2] * dx + w[10] * dz - s[2] };
+    float ua[3] = { e[0] - s[0], e[1] - s[1], e[2] - s[2] }, fa[3] = { g[0] - e[0], g[1] - e[1], g[2] - e[2] };
+    float l1 = norm3(ua), l2 = norm3(fa);
+    float d = fminf(fmaxf(norm3(t), fabsf(l1 - l2) + 0.02f), (l1 + l2) * KNIFE_REACH);
+    float along = ua[0] * t[0] + ua[1] * t[1] + ua[2] * t[2];
+    float pole[3] = { ua[0] - along * t[0], ua[1] - along * t[1], ua[2] - along * t[2] };
+    if (norm3(pole) < 1e-3f) {   // the clip's upper arm points at the target: the elbow goes down and out
+      float dn = -t[1];
+      pole[0] = -0.5f - dn * t[0]; pole[1] = -1.0f - dn * t[1]; pole[2] = -dn * t[2];
+      norm3(pole);
+    }
+    float a = (l1 * l1 - l2 * l2 + d * d) / (2.0f * d), h = sqrtf(fmaxf(l1 * l1 - a * a, 0.0f));
+    float ue[3], fe[3], d1[4], d2[4], f1[3], inv[4];
+    for (int r = 0; r < 3; r++) { ue[r] = t[r] * a + pole[r] * h; fe[r] = t[r] * d - ue[r]; }
+    norm3(ue); norm3(fe);
+    qarc(ua, ue, d1);
+    qrot(d1, fa, f1);
+    qarc(f1, fe, d2);
+    qmul(d1, ga, ga);
+    qmul(d1, gf, gf);
+    qmul(d2, gf, gf);
+    inv[0] = -qs[0]; inv[1] = -qs[1]; inv[2] = -qs[2]; inv[3] = qs[3];
+    qmul(inv, ga, q[1]);
+    inv[0] = -ga[0]; inv[1] = -ga[1]; inv[2] = -ga[2]; inv[3] = ga[3];
+    qmul(inv, gf, q[2]);
+  }
+  if (rig.kn < 0) rig.kn_blend = KNIFE_FADE;
+  else if (mode != rig.kn) { memcpy(rig.kn_from, rig.kn_q, sizeof rig.kn_from); rig.kn_blend = 0.0f; }
+  else rig.kn_blend += dt;
+  rig.kn = mode;
+  if (rig.kn_blend < KNIFE_FADE) {
+    float k = rig.kn_blend / KNIFE_FADE;
+    k = k * k * (3.0f - 2.0f * k);
+    for (int i = 0; i < 4; i++) mix_q(rig.kn_from[i], q[i], k, q[i]);
+  }
+  memcpy(rig.kn_q, q, sizeof q);
+  memcpy(p->q[SH], q, sizeof q);
+  rig.grip_on = hold;
+  if (!hold) return;
+  arm_fk(qs, s, q[1], q[2], e, g, ga, gf);
+  rig.grip[0] = w[0] * g[0] + w[2] * g[2] + w[3];
+  rig.grip[1] = g[1] + w[7];
+  rig.grip[2] = w[8] * g[0] + w[10] * g[2] + w[11];
+}
+
+int player_rig_grip(Vector3 *g) {
+  if (rig.grip_on) *g = (Vector3){ rig.grip[0], rig.grip[1], rig.grip[2] };
+  return rig.grip_on;
+}
+
 void player_rig_pose(const Bvh *world, int trace, Vector3 feet, float yaw, int mode, float t, const RigMove *mv) {
   float dt = fminf(fmaxf(t - rig.last_t, 0.0f), 0.1f);
   rig.last_t = t;
@@ -523,17 +675,21 @@ void player_rig_pose(const Bvh *world, int trace, Vector3 feet, float yaw, int m
     for (int j = 0; j < SOMA77_NJ; j++) { rig.cur.q[j][0] = rig.cur.q[j][1] = rig.cur.q[j][2] = 0.0f; rig.cur.q[j][3] = 1.0f; }
     memcpy(rig.cur.root, soma77_offset, sizeof rig.cur.root);
   }
-  if (mode != RIG_LIVE) rig.face = 0.0f;
+  if (mode != RIG_LIVE) { rig.face = 0.0f; rig.kn = -1; rig.grip_on = 0; }
   rig.mode = mode;
   // World = feet + yaw * model: the model's +Z (its front) onto the facing direction.
   yaw += rig.face;
   float fx = sinf(yaw), fz = -cosf(yaw);
   const float w[12] = { fz, 0, fx, feet.x, 0, 1, 0, feet.y, -fx, 0, fz, feet.z };
+  // The knife arm goes over a copy: the state machine's fades start from its own pose.
+  static Pose shown;
+  const Pose *ps = &rig.cur;
+  if (mode == RIG_LIVE) { shown = rig.cur; knife_layer(mv, w, dt, &shown); ps = &shown; }
   float g[SOMA77_NJ][12];
   for (int j = 0; j < SOMA77_NJ; j++) {
     int p = soma77_parent[j];
     float l[12];
-    local34(rig.cur.q[j], p < 0 ? rig.cur.root : soma77_offset + j * 3, l);
+    local34(ps->q[j], p < 0 ? ps->root : soma77_offset + j * 3, l);
     if (p >= 0) mul34(g[p], l, g[j]); else mul34(w, l, g[j]);
     mul34(g[j], soma77_inv_bind + j * 12, rig.bone[j]);
   }

@@ -1453,3 +1453,132 @@ and the air jump and wall jump counts. On top of the landing setup (eb37313). No
   change is at `/tmp/s77/bh/clip_tool.before.py`.
 - No automated test: the rig links only into the web build. The fps script is a throwaway
   (`/tmp/s77/bh/fps.py`, not in the repo).
+
+## Knife
+Right arm layer for the green knife (`knife_tick` in `update.c`: guard, right button aims, left
+tap swipes, left hold stabs, left while aiming throws, the knife flies back). It runs over every
+movement state; no movement state changes. On top of the bunny hop setup (25ea292). Not committed.
+
+### What
+- Clip `KNIFE` (27 frames, three parts, not a loop) added to `CLIPS` in `bake_soma77.py`; header
+  adds `SOMA77_CLIP_KNIFE`, `SOMA77_KNIFE_SWIPE` (6), `SOMA77_KNIFE_THROW` (16) and
+  `SOMA77_RIGHT_SHOULDER` (39). Clips now: the 19 before and KNIFE 27 (540 frames).
+- Sources: three existing Kimodo takes, nothing new generated, nothing hand-keyed:
+  `anim/raw/stab_s1/stab_s1_00.npz` frames 12-17 (a guard with the hand 0.32 m ahead of the right
+  shoulder, into a straight thrust to 0.51 m), `anim/raw/swipe_s1/swipe_s1_00.npz` frames 30-39
+  (the hand 0.47 m out to the right, then across the chest to 0.14 m left of the shoulder),
+  `anim/raw/throw_s2/throw_s2_00.npz` frames 30-40 (the hand cocked 0.27 m over the shoulder, an
+  overhand throw forward and down, the arm out). Joined with `anim/clip_tool.py join` (new: frames
+  of several takes one after another, each in place, `stride` 0, `marks` = the first frame of each
+  part) into `anim/knife.npz`.
+- The 12 `stab_s*`, `swipe_s*`, `throw_s*` takes: all stand in a wide sideways stance and the
+  prompt changed little (the three `s1_00` takes are nearly one motion). Picked by the right hand's
+  path in the chest's frame. Only the right arm's four joints are read from the clip; the takes'
+  stance, legs, spine and left arm are stored (the bake stores whole frames) and never shown.
+- The baked frames of the 19 earlier clips are unchanged (the header's arrays compared entry by
+  entry: equal, or equal up to the new clip's entries at the end).
+- Layer (`knife_layer` in `player_rig.c`, RIG_LIVE only): after the state machine, on a copy of
+  its pose (its cross-fades keep starting from its own pose). The right shoulder, upper arm,
+  forearm and hand take the clip's rotations by the knife's mode: guard = frame 0; stab = frames
+  0-5 by how far out the game's thrust is; swipe = the swipe part by the swipe's progress; aim and
+  the catch of the return flight = the throw part's first frame; thrown = the throw part in time
+  from the release (0.33 s), then the movement clip's own arm until the knife flies back.
+- Then, in every mode with the knife in the hand, a two-bone IK turns the upper arm and the
+  forearm so that the knife's base in the fist (8 cm past the wrist joint) is where the game has
+  it this frame; the elbow keeps the side the clip's pose bends to. The arm stretches to 98 % of
+  its length (0.63 m shoulder joint to fist) at most. So the hand follows the view's pitch, the
+  stab's wind-up, the swipe's sweep and the body's turn away from the view while strafing.
+- A change of mode cross-fades the four joints over 0.06 s from the arm shown.
+- `RigMove` gains `knife` (mode), `knife_u`, `grip` (the knife's base, world), filled in `main.c`
+  from `s->knife` and the aim button; `player_rig_grip` returns the fist's point of the last pose.
+- `draw_knife` (`main.c`): first person is unchanged (the tip and direction code moved into
+  `knife_held` / `view_point`, same values). With a debug camera (`cam3` 1-3) the held knife is
+  drawn with its base in the body's fist instead of the game's view-space point, same direction.
+  Where the fist reaches the game's point the two are the same place.
+- `record_gameplay.py`: `MouseLeft` / `MouseRight` as keys (`+`, `-`, or a 30 ms press) and
+  `look:DX,DY` (mouse counts added to `window.__lookX/Y`). Headless Chromium grants no pointer
+  lock and the game reads the buttons only under it, so a script with these makes the page report
+  the canvas as `document.pointerLockElement`. Scripts without them run as before.
+- `update.c`, movement code: unchanged.
+
+### Measured
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0; warnings are the 6 `FENV_ACCESS`
+  ones and emcc's binaryen version notice, as before. `baseform.html` 718,893 -> 730,718 bytes (+1.6 %);
+  `scene.wasm.js` 716,335 -> 728,160. New data: 27 frames * 192 bytes = 5,184.
+- Per frame in live mode: a copy of the pose (1.2 KB), one clip sample, a chain of 7 quaternion
+  products, about 10 more for the IK. The arm holds the guard from the first tick, so the layer
+  runs on every frame.
+- Standing still the pose stays bit-equal between frames (the traced body is not uploaded again);
+  during a swipe, a stab, a throw or a turn of the view it changes every frame.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync`,
+  25ea292 build and this one served side by side, 2.5 s windows, three per page, two rounds
+  (baseline 170-182): standing 171-175, before 170-175; W held 168-180, before 170-182; standing,
+  in each window three swipes, an aimed throw and the catch 168-172, before 168-173; the same with
+  W held 168-180, before 171-180; the same standing with `cam3=3` 168-171, before 170-173.
+  Windows under 170 are there in both builds.
+- Bake check: FK against `posed_joints` 0.10 mm.
+- Reach, from the game's constants and the skeleton (upper arm 0.287 m, forearm 0.271 m): the
+  guard and the stab's wind-up are inside the arm's length; the aim point (0.52 m right, 0.40 m
+  over the eye) is about 0.2 m beyond it, the left end of a swipe about 0.1 m, the stab's thrust
+  (1.2 m forward) about 1 m.
+
+### Proof
+- `recordings/anim_knife.mp4` (default scene, `?hud=0&cam3=2`, 26.2 s). From the front: two
+  swipes, a held stab, aim, throw, the arm down, the catch. `E` at 6.8 s, from the body's right:
+  a swipe, a stab (wind-up 8.0 s, thrust 8.5 s), aim and throw (9.5-10.0 s), catch (11.5 s); the
+  view pitched up with a swipe, then down with a swipe (900 mouse counts each way from level; the angle was not read); W with two swipes, a jump and a
+  swipe in the air. `E` at 18.9 s, first person: a swipe, a stab (the knife leaves the fist at the
+  thrust), aim and throw, the hand coming up for the catch.
+  `recordings/anim_knife.png`: the stab's thrust from the side (frame at 8.52 s of the video; the
+  script has no `shot:`, a screenshot takes longer than a swipe).
+  Script: `"600 MouseLeft 500 MouseLeft 600 +MouseLeft 700 -MouseLeft 900 +MouseRight 600 MouseLeft 200 -MouseRight 2400 +e 80 -e 400 MouseLeft 500 +MouseLeft 700 -MouseLeft 900 +MouseRight 600 MouseLeft 200 -MouseRight 2400 look:0,-900 500 MouseLeft 500 look:0,1800 500 MouseLeft 500 look:0,-900 400 +w 700 MouseLeft 400 MouseLeft 400 +Space 80 -Space 400 MouseLeft 600 -w 600 +e 80 -e 400 MouseLeft 500 +MouseLeft 700 -MouseLeft 900 +MouseRight 600 MouseLeft 200 -MouseRight 2400 600"`.
+- Checked on the still, on contact sheets of the video at 6.25 and 5 frames per second, on a
+  sheet of every frame over the stab, and in test recordings from the side and the front on
+  sheets of single frames over the throw, the catch, the swipe, strafing left and right and a
+  jump.
+
+### Gaps
+- The game places the knife for the first-person picture, not for an arm. In first person the
+  fist is short of the knife wherever the point is beyond the arm: by about 1 m at the stab's
+  thrust (the knife visibly leaves the hand), 0.1 m at the left end of a swipe, 0.2 m at the aim
+  point (there the arm is outside the picture). Seen from outside the knife stays in the fist
+  instead, so the outside view does not show the game's 1.2 m thrust or the full sweep.
+- The knife in the fist is a debug-camera drawing only (`cam3`); mirrors and bounce rays do not
+  see the knife at all, and the body's shadow has the raised arm but no knife.
+- Aim from outside: a straight arm up and to the right (the aim point is 0.4 m over the eye),
+  which reads as a raised hand more than a cocked throw. The clip's cocked frame only sets the
+  elbow's side. The throw itself is 0.33 s of the take, after a 0.06 s fade from that straight arm.
+- Guard: the game's guard point is 0.35 m ahead of the eye and 0.14 m under it, so the fist is in
+  front of the face in every movement state, running included. The right arm no longer swings
+  with the run; the left arm does.
+- Only the arm moves: no step, no turn or lean of the chest into a stab, a swipe or a throw, and
+  the left arm does nothing for them. Strafing turns the body away from the view (the walk's
+  facing) and the arm reaches across the chest or out to the side to keep the knife ahead of
+  the view; strafing right the forearm passes close to the face. No joint limits in the IK: the
+  elbow's side comes from the clip's frame projected onto the new direction. Looking straight
+  up or down was not recorded (a moderate pitch each way was).
+- The hand joint keeps the clip's rotation relative to the forearm; it is not turned to the
+  knife's direction, and the fingers are the bake's fixed relaxed pose (no grip). The knife's
+  direction (at the crosshair's hit point) is the game's.
+- Swipe: 0.12 s in the game, half of it inside the 0.06 s fade. The clip part is 10 frames
+  (0.33 s of the take) played 2.8 times its rate; it sets little beyond the elbow's side.
+- After a stab the game keeps the knife in the hand through its cooldown (state AWAY): guard.
+  After a throw the arm hangs with the movement clip until the return flight (the last beat
+  before the catch), then goes up to the catch point through the fade. A crit's return starts at
+  once and cuts the throw's follow-through. With an enemy (Q) nothing was recorded.
+- Crouch, slide, wall hold, mantle, dashes: the layer runs there too (the eye is lower in a
+  crouch and a slide, the arm follows it). Not recorded. In a mantle or a wall hold the right
+  hand holds the knife instead of reaching for the wall.
+- T-pose and test clip modes (`F`) have no layer; the knife is drawn at the game's point there.
+- The mode is read once per frame from the tick's state; the knife's place is interpolated
+  between ticks as the draw does, the clip frame (swipe and stab progress) is not.
+- `main.c` repeats `knife_hand`'s view-space point (0.52, 0.40, 0.6) for the catch, since
+  `update.c` keeps it static; a change there has to be made twice.
+- The recorder's pointer-lock stand-in is not the browser's lock: a real click on the canvas and
+  real mouse movement were not tested headless. Swipes in the fps runs were not confirmed by a
+  picture; both builds got the same input and the old build has no arm to move.
+- The source takes' prompts are not stored with the files.
+- `clip_tool.py` is outside the repo (`~/sequences/soma/kimodo/anim/`); its copy from before this
+  change is at `/tmp/s77/kn/clip_tool.before.py`.
+- No automated test: the rig links only into the web build. The fps script is a throwaway
+  (`/tmp/s77/kn/fps.py`, not in the repo).

@@ -119,13 +119,18 @@ enum { RIG_HIDDEN, RIG_LIVE, RIG_CLIP, RIG_TPOSE };
 // speed is the jump's: wall_launch_speed and jump_speed are both 295 HU); whold = the game's wall
 // hold timer, s, off the ground (it grows on every tick the hold acts), else 0; mantle = how far
 // through a mantle the game is, 0 (none) to 1.
-typedef struct RigMove { int grounded; float vy, jump_speed, vf, vr; int crouch, slide; float dash, adash, djump, ddash; int ajump, wjump; float wall, whold, mantle; } RigMove;
+// knife = what the right arm does with the knife (the knife layer, over any movement state); knife_u =
+// SWIPE: 0 to 1 through the swipe, STAB: 0 to 1 how far out the thrust is, THROWN: s since the release;
+// grip = where the game has the knife's base, world, in every mode that holds it (CATCH: where it will land).
+enum { RIG_KNIFE_NONE, RIG_KNIFE_GUARD, RIG_KNIFE_SWIPE, RIG_KNIFE_STAB, RIG_KNIFE_AIM, RIG_KNIFE_THROWN, RIG_KNIFE_CATCH };
+typedef struct RigMove { int grounded; float vy, jump_speed, vf, vr; int crouch, slide; float dash, adash, djump, ddash; int ajump, wjump; float wall, whold, mantle; int knife; float knife_u; Vector3 grip; } RigMove;
 // Once per frame while the body shows, before anything traces: poses the joints and, with trace
 // set and the pose changed, writes the skinned triangles and their boxes into the body's rows of
 // the world's node and triangle textures. mode: RIG_LIVE follows mv (walk, jump, flight, landing),
 // RIG_CLIP plays the test clip, RIG_TPOSE holds the T-pose. t in seconds.
 void player_rig_pose(const Bvh *world, int trace, Vector3 feet, float yaw, int mode, float t, const RigMove *mv);
 void player_rig_untrace(const Bvh *world);  // clears the body's rows, so the capsule casts the shadow
+int player_rig_grip(Vector3 *g);  // 1 and the knife's base in the fist of the last pose, world, while the hand holds the knife
 void player_rig_draw(const float light[3]);  // the pose of the last player_rig_pose
 
 // perf.c
