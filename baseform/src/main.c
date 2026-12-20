@@ -144,7 +144,7 @@ static void draw_enemies(void) {
   }
 }
 
-#define KNIFE_LEN 0.25f   // m from the base to the tip
+// KNIFE_LEN and KNIFE_W (game.h) size the knife: both views and the traced copy draw the same shape.
 // A point given in view space (right, up, forward from the eye) on this frame's first-person camera.
 static Vector3 view_point(const Scene *s, Vector3 v) {
   const Player *pl = &s->player;
@@ -161,41 +161,43 @@ static void knife_held(const Scene *s, Vector3 *tip, Vector3 *d) {
   *d = Vector3Subtract(view_point(s, k->view_dir), view_point(s, (Vector3){ 0, 0, 0 }));
 }
 
-// Unlit tetrahedron, tip at the knife position, base trailing along the throw direction.
+// Unlit tetrahedron. A thrown knife keeps its world place in every view. A held one is drawn in
+// first person as the view model: at the game's view-space point, rebuilt on this frame's eye.
+// From outside (the debug cameras) that point is in part beyond the arm's reach, so there the
+// held knife is the one fixed to the body's right hand joint (player_rig_knife), which the
+// shadow rays trace in every view.
 static void draw_knife(const Scene *s) {
   const Knife *k = &s->knife;
   if (Vector3Length(k->dir) < 1e-5f) return;  // never thrown yet
-  float a = s->move.accum / s->params.tick_dt;
-  Vector3 tip = Vector3Lerp(k->prev_pos, k->pos, a);
-  Vector3 d = k->dir;
-  if (k->held) {
-    knife_held(s, &tip, &d);
-    // Seen from outside (the debug cameras) the knife is in the body's fist: the game places it for
-    // the first-person view, in part beyond the arm's reach. First person keeps the game's place.
-    Vector3 grip;
-    if (g_cam3 && g_rig && player_rig_grip(&grip)) tip = Vector3Add(grip, Vector3Scale(d, KNIFE_LEN));
+  Vector3 v[4];   // tip, then the base's three corners
+  if (!(k->held && g_cam3 && g_rig && player_rig_knife(v))) {
+    float a = s->move.accum / s->params.tick_dt;
+    Vector3 tip = Vector3Lerp(k->prev_pos, k->pos, a);
+    Vector3 d = k->dir;
+    if (k->held) knife_held(s, &tip, &d);
+    Vector3 u = fabsf(d.y) < 0.9f ? (Vector3){ 0, 1, 0 } : (Vector3){ 1, 0, 0 };
+    Vector3 r = Vector3Normalize(Vector3CrossProduct(d, u));
+    u = Vector3CrossProduct(r, d);
+    if (k->state == KNIFE_RETURNING) {
+      // [chosen] two full rolls per beat while it flies back
+      float a = (k->t - k->ret_t0) / s->params.beat * 4.0f * PI;
+      Vector3 r2 = Vector3Add(Vector3Scale(r, cosf(a)), Vector3Scale(u, sinf(a)));
+      u = Vector3CrossProduct(r2, d);
+      r = r2;
+    }
+    Vector3 base = Vector3Subtract(tip, Vector3Scale(d, KNIFE_LEN));
+    float w = KNIFE_W;
+    v[0] = tip;
+    v[1] = Vector3Add(base, Vector3Scale(u, w));
+    v[2] = Vector3Add(base, Vector3Add(Vector3Scale(u, -0.5f * w), Vector3Scale(r, 0.866f * w)));
+    v[3] = Vector3Add(base, Vector3Add(Vector3Scale(u, -0.5f * w), Vector3Scale(r, -0.866f * w)));
   }
-  Vector3 u = fabsf(d.y) < 0.9f ? (Vector3){ 0, 1, 0 } : (Vector3){ 1, 0, 0 };
-  Vector3 r = Vector3Normalize(Vector3CrossProduct(d, u));
-  u = Vector3CrossProduct(r, d);
-  if (k->state == KNIFE_RETURNING) {
-    // [chosen] two full rolls per beat while it flies back
-    float a = (k->t - k->ret_t0) / s->params.beat * 4.0f * PI;
-    Vector3 r2 = Vector3Add(Vector3Scale(r, cosf(a)), Vector3Scale(u, sinf(a)));
-    u = Vector3CrossProduct(r2, d);
-    r = r2;
-  }
-  Vector3 base = Vector3Subtract(tip, Vector3Scale(d, KNIFE_LEN));
-  float w = 0.07f;
-  Vector3 b0 = Vector3Add(base, Vector3Scale(u, w));
-  Vector3 b1 = Vector3Add(base, Vector3Add(Vector3Scale(u, -0.5f * w), Vector3Scale(r, 0.866f * w)));
-  Vector3 b2 = Vector3Add(base, Vector3Add(Vector3Scale(u, -0.5f * w), Vector3Scale(r, -0.866f * w)));
   Color c = { 0, 255, 0, 255 };
   rlDisableBackfaceCulling();
-  DrawTriangle3D(tip, b0, b1, c);
-  DrawTriangle3D(tip, b1, b2, c);
-  DrawTriangle3D(tip, b2, b0, c);
-  DrawTriangle3D(b0, b2, b1, c);
+  DrawTriangle3D(v[0], v[1], v[2], c);
+  DrawTriangle3D(v[0], v[2], v[3], c);
+  DrawTriangle3D(v[0], v[3], v[1], c);
+  DrawTriangle3D(v[1], v[3], v[2], c);
   rlDrawRenderBatchActive();
   rlEnableBackfaceCulling();
 }
@@ -219,7 +221,8 @@ static Matrix draw_scene(Scene *s, Camera3D cam, int half) {
     draw_world(s, cam, half ? LIT_COMPOSITE : LIT_INLINE);
     draw_knife(s);
     draw_enemies();
-    if (g_rig) player_rig_draw(s->sky.block.key_dir);
+    // First person draws only the view model; the traced shadow still carries the body.
+    if (g_rig && g_cam3) player_rig_draw(s->sky.block.key_dir);
   EndMode3D();
   return vp;
 }
@@ -434,6 +437,7 @@ static void frame(void) {
     mv.wall = wall_yaw - s->player.yaw;
     // The knife arm. The mode follows knife_tick: a swipe or a thrust while its clock runs, the
     // aim point with the aim button down, else the guard; out of the hand the throw, then the catch.
+    // knife_held says whether the hand has the knife: the rig fixes it to the hand joint then.
     const Knife *k = &s->knife;
     if (k->held) {
       Vector3 tip, d;
@@ -450,7 +454,15 @@ static void frame(void) {
       mv.knife = RIG_KNIFE_THROWN;
       mv.knife_u = k->t + s->move.accum;
     }
+    mv.knife_held = k->held;
     player_rig_pose(&s->bvh, g_rig_trace, g_rig_feet, s->player.yaw, g_rig, (float)GetTime(), &mv);
+    // ?pos=1 also publishes, in m: the hand-fixed knife's base to the right hand joint, and the
+    // game's view-space base (the first-person view model's) to that joint.
+    Vector3 kv[4], hand;
+    if (pos_hook > 0 && k->held && player_rig_knife(kv) && player_rig_hand(&hand)) {
+      Vector3 base = Vector3Scale(Vector3Add(kv[1], Vector3Add(kv[2], kv[3])), 1.0f / 3.0f);
+      EM_ASM((window["__knife"] = [$0, $1, $2]), Vector3Distance(base, hand), Vector3Distance(mv.grip, hand), mv.knife);
+    }
   }
   else player_rig_untrace(&s->bvh);
   SetShaderValue(s->gpu.sh_sky, s->gpu.view_loc_sky, vp, SHADER_UNIFORM_VEC3);

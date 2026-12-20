@@ -121,16 +121,22 @@ enum { RIG_HIDDEN, RIG_LIVE, RIG_CLIP, RIG_TPOSE };
 // through a mantle the game is, 0 (none) to 1.
 // knife = what the right arm does with the knife (the knife layer, over any movement state); knife_u =
 // SWIPE: 0 to 1 through the swipe, STAB: 0 to 1 how far out the thrust is, THROWN: s since the release;
-// grip = where the game has the knife's base, world, in every mode that holds it (CATCH: where it will land).
+// grip = where the game has the knife's base, world, in every mode that holds it (CATCH: where it will land);
+// knife_held = the knife is in the hand (not thrown, stuck or flying back).
 enum { RIG_KNIFE_NONE, RIG_KNIFE_GUARD, RIG_KNIFE_SWIPE, RIG_KNIFE_STAB, RIG_KNIFE_AIM, RIG_KNIFE_THROWN, RIG_KNIFE_CATCH };
-typedef struct RigMove { int grounded; float vy, jump_speed, vf, vr; int crouch, slide; float dash, adash, djump, ddash; int ajump, wjump; float wall, whold, mantle; int knife; float knife_u; Vector3 grip; } RigMove;
+typedef struct RigMove { int grounded; float vy, jump_speed, vf, vr; int crouch, slide; float dash, adash, djump, ddash; int ajump, wjump; float wall, whold, mantle; int knife; float knife_u; Vector3 grip; int knife_held; } RigMove;
+#define KNIFE_LEN 0.25f   // m from the knife's base to its tip
+#define KNIFE_W 0.07f     // m from the base's centre to each of its three corners
 // Once per frame while the body shows, before anything traces: poses the joints and, with trace
 // set and the pose changed, writes the skinned triangles and their boxes into the body's rows of
 // the world's node and triangle textures. mode: RIG_LIVE follows mv (walk, jump, flight, landing),
 // RIG_CLIP plays the test clip, RIG_TPOSE holds the T-pose. t in seconds.
 void player_rig_pose(const Bvh *world, int trace, Vector3 feet, float yaw, int mode, float t, const RigMove *mv);
 void player_rig_untrace(const Bvh *world);  // clears the body's rows, so the capsule casts the shadow
-int player_rig_grip(Vector3 *g);  // 1 and the knife's base in the fist of the last pose, world, while the hand holds the knife
+// The knife fixed to the right hand joint of the last pose, world: v = its tip, then the base's
+// three corners. 0 while the hand does not hold it. The traced body carries the same four faces.
+int player_rig_knife(Vector3 v[4]);
+int player_rig_hand(Vector3 *p);  // 1 and the right hand joint of the last pose, world
 void player_rig_draw(const float light[3]);  // the pose of the last player_rig_pose
 
 // perf.c

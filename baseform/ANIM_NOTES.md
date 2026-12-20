@@ -1626,3 +1626,61 @@ Fix to the wall jump clip of 8bf14cb. Not committed.
   that reads as a push or as a jolt at full speed was not judged beyond the sheet.
 - No automated test: the bake and the rig have none; the fps script is a throwaway
   (`/tmp/wj_fps.py`).
+
+## Knife: view split
+The held knife is drawn two ways. First person: the view model, at the game's view-space point,
+as before. Debug cameras (`cam3` 1-3, `E`) and the traced body: fixed to the right hand joint.
+A thrown knife (flying, stuck, flying back) keeps its world place in every view.
+
+### What
+- `player_rig.c`: `knife_place` builds the knife's four corners from the right hand joint's world
+  matrix of the frame's pose (`g[42]`, after the knife layer). Grip in the joint's axes (-x along
+  the fingers, +z the thumb's side, -y the palm's): base at (-0.075, -0.025, 0) m, blade leaning
+  70 degrees from the thumb's side toward the fingers, the base's first corner on the back of the
+  hand. `player_rig_knife` returns the corners while `RigMove.knife_held` is set;
+  `player_rig_hand` returns the joint. `player_rig_grip` and the fist point of the layer are gone.
+- `draw_knife` (`main.c`): held and `cam3` set and the body shown: the four corners from the rig.
+  Otherwise the code as before (held: the view model on the frame's eye; else the world place).
+  One knife is drawn per view; the body's knife is not drawn in first person.
+- Traced body: `RIG_NT` is the mesh's 1220 triangles plus the knife's 4, in the same tree (built
+  with the knife at the bind pose's hand, refitted per frame). Out of the hand the four faces are
+  points at the hand joint (the tracer's `det` test drops them). The upload also runs when the
+  held state changes. The body's shadow has the hand's knife in first person too.
+- `KNIFE_LEN` moved to `game.h`, with `KNIFE_W` (0.07 m, was a local in `draw_knife`).
+- `?pos=1` also sets `window.__knife` = [hand-fixed base to hand joint, game's base to hand joint,
+  knife mode], m, on frames with the knife held.
+- The layer's IK still pulls the fist toward the game's point; `update.c` is unchanged.
+
+### Measured
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0; `baseform.html` 730,714 -> 731,881 bytes.
+- Knife base to right hand joint, `?hud=0&pos=1&cam3=3`, read per frame from `window.__knife`
+  (`/tmp/kv/measure.py`, throwaway): 0.0791 m on every frame (260 guard, 21 swipe, 28 stab), the
+  grip offset's length; the fixed knife does not move in the hand. The game's point on the same
+  frames is up to 1.07 m from the joint at the stab's thrust, 0.25 m in a swipe, 0.32 m in guard.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync`,
+  the build before and this one side by side, 2.5 s windows, three per page, two rounds
+  (baseline 168-183): standing 173-175, before 171-173; W held 171-181, before 168-180; standing
+  with three swipes, an aimed throw and the catch 168-172, before 170-172; the same with W held
+  168-180, before 168-179; the same standing with `cam3=3` 168-173, before 168-170.
+
+### Proof
+- `recordings/knife_third_person.mp4` (`?hud=0&cam3=2`, 12.9 s): from the front two swipes and a
+  held stab; `E`, from the body's right two swipes, a stab (thrust 6.7 s), aim, throw, the catch,
+  a swipe. `recordings/knife_third_person_stab.png`: the frame at 6.74 s, the thrust.
+  Script: `"600 MouseLeft 500 MouseLeft 700 +MouseLeft 700 -MouseLeft 1300 +e 80 -e 600 MouseLeft 500 MouseLeft 700 +MouseLeft 700 -MouseLeft 1300 +MouseRight 600 MouseLeft 200 -MouseRight 2600 MouseLeft 600"`.
+- `recordings/knife_first_person.mp4` (`?hud=0`, 12.2 s): two swipes, a stab, aim, throw, catch, a
+  swipe, the view pitched 500 counts, a swipe, a stab.
+  Script: `"600 MouseLeft 500 MouseLeft 700 +MouseLeft 700 -MouseLeft 1300 +MouseRight 600 MouseLeft 200 -MouseRight 2600 MouseLeft 500 look:0,500 600 MouseLeft 500 +MouseLeft 700 -MouseLeft 1300"`.
+- Checked on contact sheets (6 and 5 frames per second) and on every frame over the side stab.
+
+### Gaps
+- First person still shows the body's arm short of the view model at the stab's thrust (about
+  1 m) and at a swipe's left end: the view model stays at the game's point, the fist cannot.
+- The knife in the body's shadow was not confirmed by a picture (the sun is low in the default
+  scene, the shadow runs out of the frame). The body's shadow is there with the 4 added faces.
+- In first person the shadow's knife is at the hand, the drawn one at the game's point.
+- Mirrors and bounce rays: whether they see the traced knife was not looked at.
+- The hand joint keeps the clip's rotation; the fingers stay open around the knife (no grip pose).
+  Grip offset and lean were set by eye from the side and the front at 3.2 m.
+- T-pose and test clip (`F`) with a debug camera: the knife is on the hand joint there too; not recorded.
+- No automated test: the rig links only into the web build. `measure.py` and `fps.py` are in `/tmp/kv/`.

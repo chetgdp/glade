@@ -19,11 +19,32 @@ static const char skin_fs[] = {
 #embed "skin.fs"
 , 0 };
 
-#define RIG_NT (SOMA77_NI / 3)
+#define RIG_MESH_NT (SOMA77_NI / 3)
+// The traced body: the mesh, then the four faces of the knife in the right hand.
+#define RIG_NT (RIG_MESH_NT + 4)
 // The body's rows: a triangle is 3 texels and may start up to 2 texels into its row; the nodes
 // are one header entry plus at most RIG_NT - 1 inner entries of 4 texels.
 _Static_assert(3 * RIG_NT + 2 <= BODY_TRI_ROWS * DATA_TEX_W, "body triangles must fit their rows");
 _Static_assert(4 * RIG_NT <= BODY_NODE_ROWS * DATA_TEX_W, "body nodes must fit their rows");
+// The knife in the right hand, in the hand joint's own axes: -x runs along the fingers, +z is the
+// thumb's side, -y the palm's.
+#define KNIFE_GRIP_X (-0.075f) // [chosen] m: the knife's base, in the palm under the knuckles
+#define KNIFE_GRIP_Y (-0.025f) // [chosen] m: and on the palm's side of the joints
+#define KNIFE_TILT 1.22f       // [chosen] rad (70 degrees) the blade leans from the thumb's side toward the fingers
+static const unsigned char knife_face[4][3] = { { 0, 1, 2 }, { 0, 2, 3 }, { 0, 3, 1 }, { 1, 3, 2 } };
+// The knife's four corners (the tip, then the base's three) from the hand joint's matrix m: the
+// base sits in the palm, the blade leaves the fist on the thumb's side, the base's first corner
+// is on the back of the hand.
+static void knife_place(const float m[12], float v[4][3]) {
+  float c = cosf(KNIFE_TILT), s = sinf(KNIFE_TILT), h = 0.866f * KNIFE_W;
+  // The blade's direction is (-s, 0, c); across it in the palm's plane is (c, 0, s).
+  const float l[4][3] = { { KNIFE_GRIP_X - s * KNIFE_LEN, KNIFE_GRIP_Y, c * KNIFE_LEN },
+                          { KNIFE_GRIP_X, KNIFE_GRIP_Y + KNIFE_W, 0.0f },
+                          { KNIFE_GRIP_X + c * h, KNIFE_GRIP_Y - 0.5f * KNIFE_W, s * h },
+                          { KNIFE_GRIP_X - c * h, KNIFE_GRIP_Y - 0.5f * KNIFE_W, -s * h } };
+  for (int i = 0; i < 4; i++)
+    for (int r = 0; r < 3; r++) v[i][r] = m[4 * r] * l[i][0] + m[4 * r + 1] * l[i][1] + m[4 * r + 2] * l[i][2] + m[4 * r + 3];
+}
 
 // Local rotations (x, y, z, w) of the 77 joints and the root's position in the model.
 typedef struct { float q[SOMA77_NJ][4]; float root[3]; } Pose;
@@ -76,8 +97,9 @@ static struct {
   int kn;                        // the knife arm's mode at the last call, -1 before the first
   float kn_blend;                // s since that mode started
   float kn_q[4][4], kn_from[4][4]; // the right arm's four local rotations as shown, and as they were when the mode started
-  int grip_on;                   // the shown hand holds the knife
-  float grip[3];                 // where the knife's base is in that hand, world
+  float hand[12];                // the right hand joint of the last pose, to the world
+  int knife_on, knife_sent;      // the hand holds the knife in the last pose; in the pose the textures hold
+  float knife[4][3];             // the knife in that hand, world: the tip, then the base's three corners
   Mesh mesh;
   Material mat;
   int bone_loc, light_loc;
@@ -423,10 +445,23 @@ void player_rig_init(void) {
   rig.light_loc = GetShaderLocation(rig.mat.shader, "u_light");
 
   Tri *t = malloc(sizeof(Tri) * RIG_NT);
-  for (int i = 0; i < RIG_NT; i++) {
+  for (int i = 0; i < RIG_MESH_NT; i++) {
     const float *a = soma77_pos + 3 * soma77_index[3 * i], *b = soma77_pos + 3 * soma77_index[3 * i + 1],
                 *c = soma77_pos + 3 * soma77_index[3 * i + 2];
     t[i] = (Tri){ { a[0], a[1], a[2] }, { b[0], b[1], b[2] }, { c[0], c[1], c[2] }, WHITE, 0 };
+  }
+  // The knife's faces go into the tree where the bind pose has the hand: the joint's matrix
+  // there is the inverse of its inverse bind matrix (a rotation and a shift).
+  const float *ib = soma77_inv_bind + (SOMA77_RIGHT_SHOULDER + 3) * 12;
+  float hb[12], kb[4][3];
+  for (int r = 0; r < 3; r++) {
+    for (int c = 0; c < 3; c++) hb[r * 4 + c] = ib[c * 4 + r];
+    hb[r * 4 + 3] = -(ib[r] * ib[3] + ib[4 + r] * ib[7] + ib[8 + r] * ib[11]);
+  }
+  knife_place(hb, kb);
+  for (int i = 0; i < 4; i++) {
+    const float *a = kb[knife_face[i][0]], *b = kb[knife_face[i][1]], *c = kb[knife_face[i][2]];
+    t[RIG_MESH_NT + i] = (Tri){ { a[0], a[1], a[2] }, { b[0], b[1], b[2] }, { c[0], c[1], c[2] }, WHITE, 0 };
   }
   // bvh_build only allocates when it is handed no storage.
   rig.bvh.nodes = rig.nodes;
@@ -464,9 +499,18 @@ static void trace_upload(const Bvh *world) {
   int entry0 = node_row * (DATA_TEX_W / 4) + 1;         // entry of the body's root
   // Leaves first: the triangle texels, and each triangle's box into lo/hi by leaf position.
   static float lo[RIG_NT][3], hi[RIG_NT][3];
+  // A knife out of the hand leaves its four faces as points at the hand joint: no ray hits them.
+  const float hj[3] = { rig.hand[3], rig.hand[7], rig.hand[11] };
   for (int k = 0; k < RIG_NT; k++) {
-    const unsigned short *ix = soma77_index + 3 * rig.order[k];
-    const float *a = wp[ix[0]], *b = wp[ix[1]], *c = wp[ix[2]];
+    int id = rig.order[k];
+    const float *a, *b, *c;
+    if (id < RIG_MESH_NT) {
+      const unsigned short *ix = soma77_index + 3 * id;
+      a = wp[ix[0]]; b = wp[ix[1]]; c = wp[ix[2]];
+    } else if (rig.knife_on) {
+      const unsigned char *ix = knife_face[id - RIG_MESH_NT];
+      a = rig.knife[ix[0]]; b = rig.knife[ix[1]]; c = rig.knife[ix[2]];
+    } else a = b = c = hj;
     float *o = rig.tri_buf + 4 * (pad + 3 * k);
     for (int r = 0; r < 3; r++) {
       o[r] = a[r]; o[4 + r] = b[r] - a[r]; o[8 + r] = c[r] - a[r];
@@ -640,17 +684,16 @@ static void knife_layer(const RigMove *mv, const float w[12], float dt, Pose *p)
   }
   memcpy(rig.kn_q, q, sizeof q);
   memcpy(p->q[SH], q, sizeof q);
-  rig.grip_on = hold;
-  if (!hold) return;
-  arm_fk(qs, s, q[1], q[2], e, g, ga, gf);
-  rig.grip[0] = w[0] * g[0] + w[2] * g[2] + w[3];
-  rig.grip[1] = g[1] + w[7];
-  rig.grip[2] = w[8] * g[0] + w[10] * g[2] + w[11];
 }
 
-int player_rig_grip(Vector3 *g) {
-  if (rig.grip_on) *g = (Vector3){ rig.grip[0], rig.grip[1], rig.grip[2] };
-  return rig.grip_on;
+int player_rig_knife(Vector3 v[4]) {
+  if (rig.knife_on) for (int i = 0; i < 4; i++) v[i] = (Vector3){ rig.knife[i][0], rig.knife[i][1], rig.knife[i][2] };
+  return rig.knife_on;
+}
+
+int player_rig_hand(Vector3 *p) {
+  *p = (Vector3){ rig.hand[3], rig.hand[7], rig.hand[11] };
+  return 1;
 }
 
 void player_rig_pose(const Bvh *world, int trace, Vector3 feet, float yaw, int mode, float t, const RigMove *mv) {
@@ -675,7 +718,7 @@ void player_rig_pose(const Bvh *world, int trace, Vector3 feet, float yaw, int m
     for (int j = 0; j < SOMA77_NJ; j++) { rig.cur.q[j][0] = rig.cur.q[j][1] = rig.cur.q[j][2] = 0.0f; rig.cur.q[j][3] = 1.0f; }
     memcpy(rig.cur.root, soma77_offset, sizeof rig.cur.root);
   }
-  if (mode != RIG_LIVE) { rig.face = 0.0f; rig.kn = -1; rig.grip_on = 0; }
+  if (mode != RIG_LIVE) { rig.face = 0.0f; rig.kn = -1; }
   rig.mode = mode;
   // World = feet + yaw * model: the model's +Z (its front) onto the facing direction.
   yaw += rig.face;
@@ -693,11 +736,16 @@ void player_rig_pose(const Bvh *world, int trace, Vector3 feet, float yaw, int m
     if (p >= 0) mul34(g[p], l, g[j]); else mul34(w, l, g[j]);
     mul34(g[j], soma77_inv_bind + j * 12, rig.bone[j]);
   }
+  // The knife rides on the hand joint, whatever the arm does.
+  memcpy(rig.hand, g[SOMA77_RIGHT_SHOULDER + 3], sizeof rig.hand);
+  rig.knife_on = mv->knife_held;
+  if (rig.knife_on) knife_place(rig.hand, rig.knife);
   if (!trace) { player_rig_untrace(world); return; }
   // A body that has not moved is already in the textures.
-  if (rig.traced == 1 && memcmp(rig.sent, rig.bone, sizeof rig.bone) == 0) return;
+  if (rig.traced == 1 && rig.knife_sent == rig.knife_on && memcmp(rig.sent, rig.bone, sizeof rig.bone) == 0) return;
   trace_upload(world);
   memcpy(rig.sent, rig.bone, sizeof rig.bone);
+  rig.knife_sent = rig.knife_on;
   rig.traced = 1;
 }
 
