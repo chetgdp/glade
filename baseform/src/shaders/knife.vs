@@ -16,5 +16,5 @@ void main() {
     v_wp = (matModel * vec4(vertexPosition, 1.0)).xyz;
     v_alb = vertexColor.rgb;
     v_mat = vec3(vertexTexCoord, vertexTexCoord2.x);
-    gl_Position = mvp * vec4(v_wp, 1.0);
+    gl_Position = mvp * vec4(vertexPosition, 1.0);
 }
