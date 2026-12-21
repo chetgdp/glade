@@ -1,10 +1,11 @@
 // kunai.c
-// The kunai: a simple low-poly throwing knife from the proportions of the reference photo
-// (fractions of the whole length, pommel ring outside to tip). Three parts:
-//   blade  a 4-plane diamond spearhead: one ridge down the top and bottom, sloping straight to the
-//          left and right edges; widest at a shoulder close to the grip, short heel back to the grip
-//   grip   a straight octagonal cord wrap
-//   pommel a faceted ring with a rectangular section and a hole through it, joined straight to the grip
+// The kunai as a 3D version of the approved flat SVG (measurement/knife/kunai.svg): a thin flat
+// stamped steel throwing knife. Proportions are fractions of the whole length L, u = 0 at the back
+// of the pommel ring, u = 1 at the tip.
+//   ring   12-sided flat steel ring, one plate thick, with a short flat collar into the grip
+//   grip   slim cord wrap, a chamfered flattened section over the flat tang
+//   blade  on each side a flat centre triangle, and upper and lower ground bevels sloping from the
+//          grind lines and the centre ridge out to the sharp convex edge
 // The mesh is pure data: knife.c uploads it for the draw, measurement/knife renders it on the CPU.
 #include "kunai.h"
 #include <math.h>
@@ -14,28 +15,37 @@
 #define PI 3.14159265358979323846f
 #endif
 
-// Whole length, pommel ring outside to tip.
-#define KUNAI_HAND_SCALE 1.16f   // [chosen] sized so the ring clears the back of the fist (hand mesh ends 0.074 m behind the grip point)
-#define KUNAI_LEN 0.29f          // [chosen] m: the kunai's length before the hand scale
-// Stations along the length, as fractions of KUNAI_LEN from the pommel ring's outside.
-#define KUNAI_RING_D 0.17f       // [chosen] ring outer diameter / length (photo: 258 px of 1635 = 0.158)
-#define KUNAI_GRIP_0 0.155f      // [chosen] where the grip meets the ring, just inside the ring's front
-#define KUNAI_GRIP_1 0.395f      // [chosen] where the grip meets the blade: ring 15.5%, grip 24%, blade 60.5%
-#define KUNAI_SHOULDER 0.15f     // [chosen] the widest station, this far along the blade from the grip
-// Half sizes, as fractions of KUNAI_LEN.
-#define KUNAI_RING_IN 0.056f     // [doc] ring hole radius / length (photo: 174 px hole = 0.053)
-#define KUNAI_GRIP_R 0.0475f     // [chosen] cord wrap radius / length: width ~9.5% of the length
-#define KUNAI_HEEL_W 0.052f      // [chosen] blade half width where it meets the grip
-#define KUNAI_WIDE_W 0.0775f     // [chosen] blade half width at the shoulder: width ~15.5% of the length
-#define KUNAI_BLADE_T 0.26f      // [chosen] ridge height / blade half width: a thin diamond section
+#define KUNAI_L 0.326f        // [chosen] m: tip to back of ring; leaves 0.076 m behind the grip point, past the fist's back (0.074 m)
+#define KUNAI_HALF_T 0.0075f       // [chosen] steel plate half thickness / L (about 4.9 mm thick)
+// Ring and collar, from kunai.svg (L_svg 1134 px, back of ring x = 31, centre line y = 120).
+#define KUNAI_RING_U 0.0785f  // [doc] ring centre
+#define KUNAI_RING_OUT 0.0785f // [doc] outer radius (89 px)
+#define KUNAI_RING_IN 0.0529f // [doc] hole radius (60 px)
+#define KUNAI_COLLAR_0 0.145f // [doc] collar start (x 196)
+#define KUNAI_COLLAR_1 0.158f // [doc] collar end, where the wrap starts
+#define KUNAI_COLLAR_W 0.032f // [doc] collar half width (36 px)
+// Grip.
+#define KUNAI_GRIP_0 0.158f   // [doc] wrap start (x 210)
+#define KUNAI_GRIP_1 0.387f   // [doc] wrap end, the blade's heel (x 470)
+#define KUNAI_GRIP_W 0.0370f  // [doc] wrap half width in the blade plane
+#define KUNAI_GRIP_T 0.018f   // [chosen] wrap half thickness across the blade plane: a slim flattened wrap
+#define KUNAI_GRIP_CHAMFER 0.35f // [chosen] chamfer of the wrap's section, as a share of its half thickness
+// Blade.
+#define KUNAI_HEEL_W 0.0370f  // [doc] blade half width at the heel
+#define KUNAI_APEX_U 0.727f   // [doc] where the two grind lines meet on the centre line (x 855)
 
 static int nt;
 static KunaiTri *tris;
 
+// Local frame: x = width, y = thickness, z = length. u along the length.
+static float z_of(float u) { return u * KUNAI_L; }
+static float xl(float w) { return w * KUNAI_L; }
+
 static void tri(const float a[3], const float b[3], const float c[3], int mat, const float out[3]) {
-  // Wind counter-clockwise seen from the outside direction out.
   float u[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, v[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
   float n[3] = { u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0] };
+  float area = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+  if (area < 1e-12f) return;   // degenerate
   int flip = n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0.0f;
   const float *p = flip ? c : b, *q = flip ? b : c;
   KunaiTri *t = &tris[nt++];
@@ -48,78 +58,98 @@ static void quad(const float a[3], const float b[3], const float c[3], const flo
   tri(a, c, d, mat, out);
 }
 
-// z of a length fraction, with the grip's middle at 0.
-static float z_at(float f) { return (f - 0.5f * (KUNAI_GRIP_0 + KUNAI_GRIP_1)) * KUNAI_LEN; }
+static void pt(float p[3], float w, float t, float u) { p[0] = xl(w); p[1] = t * KUNAI_L; p[2] = z_of(u); }
 
-float kunai_tip_z(void) { return z_at(1.0f); }
+float kunai_tip_z(void) { return z_of(1.0f); }
 
-// Diamond section at z, half width w: top ridge, right edge, bottom ridge, left edge.
-static void diamond(float z, float w, float p[4][3]) {
-  float t = w * KUNAI_BLADE_T;
-  const float s[4][2] = { { 0, t }, { w, 0 }, { 0, -t }, { -w, 0 } };
-  for (int k = 0; k < 4; k++) { p[k][0] = s[k][0]; p[k][1] = s[k][1]; p[k][2] = z; }
+// The sharp outer edge from kunai.svg: the heel, the shoulder (x 552, y 46), then the cubic
+// C 665 48, 860 65, 1165 120 sampled along u. Half width in units of L.
+static const float EDGE[][2] = {
+  { 0.387f, 0.0370f }, { 0.460f, 0.0653f }, { 0.510f, 0.0634f }, { 0.560f, 0.0603f }, { 0.610f, 0.0561f },
+  { 0.660f, 0.0508f }, { 0.727f, 0.0428f }, { 0.775f, 0.0363f }, { 0.820f, 0.0298f }, { 0.865f, 0.0229f },
+  { 0.910f, 0.0156f }, { 0.955f, 0.0080f }, { 1.000f, 0.0000f },
+};
+#define NEDGE ((int)(sizeof EDGE / sizeof EDGE[0]))
+
+// Inner boundary of a bevel on side sy (+1/-1) of the plate, at station i: on the straight grind
+// line from the heel corner to the apex until KUNAI_APEX_U, then on the centre ridge that drops
+// from the plate face to the tip.
+static void bevel_inner(int i, float sw, float sy, float p[3]) {
+  float u = EDGE[i][0], h = KUNAI_HALF_T;
+  if (u <= KUNAI_APEX_U + 1e-6f) {
+    float w = KUNAI_HEEL_W * (KUNAI_APEX_U - u) / (KUNAI_APEX_U - KUNAI_GRIP_1);
+    pt(p, sw * w, sy * h, u);
+  } else {
+    pt(p, 0.0f, sy * h * (1.0f - u) / (1.0f - KUNAI_APEX_U), u);
+  }
 }
 
 static void blade(void) {
-  float heel[4][3], sh[4][3], tip[3] = { 0.0f, 0.0f, z_at(1.0f) };
-  float blade_len = 1.0f - KUNAI_GRIP_1;
-  diamond(z_at(KUNAI_GRIP_1), KUNAI_HEEL_W * KUNAI_LEN, heel);
-  diamond(z_at(KUNAI_GRIP_1 + KUNAI_SHOULDER * blade_len), KUNAI_WIDE_W * KUNAI_LEN, sh);
-  for (int k = 0; k < 4; k++) {
-    int k1 = (k + 1) & 3;
-    float out[3] = { sh[k][0] + sh[k1][0], sh[k][1] + sh[k1][1], 0.0f };
-    quad(heel[k], heel[k1], sh[k1], sh[k], KUNAI_BLADE, out);   // heel: grip to shoulder
-    out[2] = 0.3f;
-    tri(sh[k], sh[k1], tip, KUNAI_BLADE, out);                  // shoulder to tip
+  float h = KUNAI_HALF_T;
+  for (int sy = -1; sy <= 1; sy += 2) {
+    // Face 1: the flat centre triangle.
+    float a[3], b[3], c[3], out[3] = { 0, (float)sy, 0 };
+    pt(a, KUNAI_HEEL_W, sy * h, KUNAI_GRIP_1);
+    pt(b, -KUNAI_HEEL_W, sy * h, KUNAI_GRIP_1);
+    pt(c, 0.0f, sy * h, KUNAI_APEX_U);
+    tri(a, b, c, KUNAI_BLADE, out);
+    // Faces 2 and 3: bevels on both edges.
+    for (int sw = -1; sw <= 1; sw += 2)
+      for (int i = 0; i + 1 < NEDGE; i++) {
+        float i0[3], i1[3], e0[3], e1[3];
+        bevel_inner(i, (float)sw, (float)sy, i0);
+        bevel_inner(i + 1, (float)sw, (float)sy, i1);
+        pt(e0, sw * EDGE[i][1], 0.0f, EDGE[i][0]);
+        pt(e1, sw * EDGE[i + 1][1], 0.0f, EDGE[i + 1][0]);
+        float o[3] = { (float)sw * 0.3f, (float)sy, 0.0f };
+        quad(i0, i1, e1, e0, KUNAI_BLADE, o);
+      }
   }
-  // Heel cap, facing the grip.
-  float c[3] = { 0.0f, 0.0f, heel[0][2] }, back[3] = { 0.0f, 0.0f, -1.0f };
-  tri(c, heel[0], heel[1], KUNAI_BLADE, back);
-  tri(c, heel[2], heel[3], KUNAI_BLADE, back);
+  // Heel face, toward the grip: the centre flats' back edge and the two heel edge lines.
+  float p[6][3];
+  pt(p[0], KUNAI_HEEL_W, h, KUNAI_GRIP_1);
+  pt(p[1], KUNAI_HEEL_W, 0.0f, KUNAI_GRIP_1);
+  pt(p[2], KUNAI_HEEL_W, -h, KUNAI_GRIP_1);
+  pt(p[3], -KUNAI_HEEL_W, -h, KUNAI_GRIP_1);
+  pt(p[4], -KUNAI_HEEL_W, 0.0f, KUNAI_GRIP_1);
+  pt(p[5], -KUNAI_HEEL_W, h, KUNAI_GRIP_1);
+  float back[3] = { 0, 0, -1 };
+  for (int k = 1; k < 5; k++) tri(p[0], p[k], p[k + 1], KUNAI_BLADE, back);
 }
 
-static void grip(void) {
-  // One straight octagonal prism from the ring to the blade.
-  float a[8][3], b[8][3], rg = KUNAI_GRIP_R * KUNAI_LEN;
-  for (int k = 0; k < 8; k++) {
-    float t = (float)k * (PI / 4.0f) + PI / 8.0f;
-    a[k][0] = b[k][0] = rg * cosf(t);
-    a[k][1] = b[k][1] = rg * 0.9f * sinf(t);
-    a[k][2] = z_at(KUNAI_GRIP_0);
-    b[k][2] = z_at(KUNAI_GRIP_1);
-  }
+// A chamfered, flattened box from u0 to u1: half width w, half thickness t.
+static void box(float u0, float u1, float w, float t, float ch, int mat, int cap_back) {
+  float s[8][2] = { { w, t - ch }, { w - ch, t }, { -w + ch, t }, { -w, t - ch },
+                    { -w, -t + ch }, { -w + ch, -t }, { w - ch, -t }, { w, -t + ch } };
+  float a[8][3], b[8][3];
+  for (int k = 0; k < 8; k++) { pt(a[k], s[k][0], s[k][1], u0); pt(b[k], s[k][0], s[k][1], u1); }
   for (int k = 0; k < 8; k++) {
     int k1 = (k + 1) & 7;
     float out[3] = { a[k][0] + a[k1][0], a[k][1] + a[k1][1], 0.0f };
-    quad(a[k], a[k1], b[k1], b[k], KUNAI_CORD, out);
+    if (fabsf(out[0]) + fabsf(out[1]) < 1e-9f) { out[0] = a[k][0]; out[1] = a[k][1]; }
+    quad(a[k], a[k1], b[k1], b[k], mat, out);
   }
-  // Front cap against the blade; the back end sits inside the ring.
-  float c[3] = { 0.0f, 0.0f, b[0][2] }, fwd[3] = { 0.0f, 0.0f, 1.0f };
-  for (int k = 1; k < 7; k++) tri(c, b[k], b[k + 1], KUNAI_CORD, fwd);
+  for (int e = 0; e < 2; e++) {
+    if (!e && !cap_back) continue;
+    float (*r)[3] = e ? b : a, c[3] = { 0, 0, r[0][2] }, out[3] = { 0, 0, e ? 1.0f : -1.0f };
+    for (int k = 1; k < 7; k++) tri(c, r[k], r[k + 1], mat, out);
+  }
 }
 
 static void ring(void) {
-  // 10 segments around, a rectangular section (outer face, inner face, two flat sides): the hole runs along y.
-  enum { S = 10 };
-  float ro = 0.5f * KUNAI_RING_D * KUNAI_LEN, ri = KUNAI_RING_IN * KUNAI_LEN, h = 0.36f * (ro - ri);
-  float zc = z_at(0.5f * KUNAI_RING_D);
+  enum { S = 12 };
+  float ro = KUNAI_RING_OUT, ri = KUNAI_RING_IN, h = KUNAI_HALF_T, uc = KUNAI_RING_U;
   float v[S][4][3];
   for (int s = 0; s < S; s++) {
     float a = (float)s * (2.0f * PI / S), c = cosf(a), n = sinf(a);
     const float rr[4] = { ro, ro, ri, ri }, yy[4] = { h, -h, -h, h };
-    for (int p = 0; p < 4; p++) {
-      v[s][p][0] = rr[p] * c; v[s][p][1] = yy[p]; v[s][p][2] = zc + rr[p] * n;
-    }
+    for (int p = 0; p < 4; p++) pt(v[s][p], rr[p] * c, yy[p], uc + rr[p] * n);
   }
   for (int s = 0; s < S; s++) {
     int s1 = (s + 1) % S;
     float am = ((float)s + 0.5f) * (2.0f * PI / S), c = cosf(am), n = sinf(am);
-    // Outward per face of the section: radially out, -y, radially in, +y.
     const float out[4][3] = { { c, 0, n }, { 0, -1, 0 }, { -c, 0, -n }, { 0, 1, 0 } };
-    for (int p = 0; p < 4; p++) {
-      int p1 = (p + 1) & 3;
-      quad(v[s][p], v[s][p1], v[s1][p1], v[s1][p], KUNAI_STEEL, out[p]);
-    }
+    for (int p = 0; p < 4; p++) quad(v[s][p], v[s][(p + 1) & 3], v[s1][(p + 1) & 3], v[s1][p], KUNAI_STEEL, out[p]);
   }
 }
 
@@ -127,13 +157,8 @@ int kunai_mesh(KunaiTri *out) {
   nt = 0;
   tris = out;
   ring();
-  grip();
+  box(KUNAI_COLLAR_0, KUNAI_COLLAR_1, KUNAI_COLLAR_W, KUNAI_HALF_T, 0.0015f, KUNAI_STEEL, 0);
+  box(KUNAI_GRIP_0, KUNAI_GRIP_1, KUNAI_GRIP_W, KUNAI_GRIP_T, KUNAI_GRIP_T * KUNAI_GRIP_CHAMFER, KUNAI_CORD, 1);
   blade();
-  // Scale about the tip: the tip stays where the game has it (KNIFE_LEN ahead of the old
-  // tetrahedron's base, in the palm), and the pommel ring ends past the back of the fist.
-  float tip = z_at(1.0f), k = KUNAI_HAND_SCALE;
-  for (int i = 0; i < nt; i++)
-    for (int j = 0; j < 3; j++)
-      for (int c = 0; c < 3; c++) tris[i].p[j][c] = c == 2 ? tip + (tris[i].p[j][2] - tip) * k : tris[i].p[j][c] * k;
   return nt;
 }
