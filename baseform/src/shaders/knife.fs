@@ -79,6 +79,9 @@ vec3 envBRDF(vec3 f0, float r, float ndv) {
 
 // Brushed steel in the knife's own frame: streaks run along the blade (z), so they stay on the
 // metal as the knife turns; they vary across the face. Faded once a period is under a pixel.
+// [chosen] share of the sky tint removed from a metal's environment reflection
+const float KUNAI_ENV_DESAT = 0.8;
+
 void brushed(inout vec3 alb, inout float rough) {
     float w = (v_lp.x + v_lp.y) * 900.0;
     float s = 2.0 * vnoise(vec2(v_lp.z * 12.0, w)) - 1.0;
@@ -121,6 +124,10 @@ void main() {
     vec3 amb = mix(toLinear(u_hc) * u_sky_gain * 0.3, skyUp, 0.5 + 0.5 * n.y);
     vec3 kS = envBRDF(f0, rough, ndv);
     vec3 env = envRadiance(reflect(-V, n));
+    // The sky's blue would tint dark gunmetal bright blue; pull the reflection toward its own
+    // luminance so the steel reads as neutral charcoal and the highlights stay white.
+    float envLum = dot(env, vec3(0.2126, 0.7152, 0.0722));
+    env = mix(env, vec3(envLum), KUNAI_ENV_DESAT * metal);
     vec3 lit = direct + diffAlb * (1.0 - kS) * amb + kS * env;
     float dist = length(v_wp - viewPos);
     vec3 c = pow(aces(lit * u_exposure), vec3(1.0 / 2.2));

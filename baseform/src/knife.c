@@ -14,13 +14,12 @@ static const char knife_fs[] = {
 #embed "knife.fs"
 , 0 };
 
-// Linear albedo, roughness, metallic, brushed grain. The reference kunai: dark gunmetal blade flats,
-// bright honed bevels, matte black cord, dark brushed steel ring and neck.
+// Linear albedo, roughness, metallic, brushed grain. The reference kunai: dark satin gunmetal
+// blade and ring, matte black cord.
 static const struct { float albedo[3], rough, metal, grain; } KUNAI_MAT[KUNAI_MATERIALS] = {
-  [KUNAI_BLADE_FLAT]  = { { 0.13f, 0.135f, 0.145f }, 0.45f, 1.0f, 1.0f },   // [chosen] dark gunmetal
-  [KUNAI_BLADE_BEVEL] = { { 0.56f, 0.57f, 0.58f }, 0.20f, 1.0f, 1.0f },     // [chosen] honed steel, MAT_BRUSHED_STEEL's F0
-  [KUNAI_CORD]        = { { 0.045f, 0.042f, 0.040f }, 0.92f, 0.0f, 0.0f },  // [chosen] matte black paracord
-  [KUNAI_STEEL]       = { { 0.30f, 0.305f, 0.315f }, 0.30f, 1.0f, 1.0f },   // [chosen] dark brushed gunmetal
+  [KUNAI_BLADE] = { { 0.14f, 0.145f, 0.155f }, 0.40f, 1.0f, 1.0f },   // [chosen] dark satin gunmetal
+  [KUNAI_CORD]  = { { 0.045f, 0.042f, 0.040f }, 0.92f, 0.0f, 0.0f },  // [chosen] matte black paracord
+  [KUNAI_STEEL] = { { 0.14f, 0.145f, 0.155f }, 0.40f, 1.0f, 1.0f },   // [chosen] the ring, same steel as the blade
 };
 
 static struct {
