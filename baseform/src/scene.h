@@ -198,7 +198,8 @@ typedef struct Knife {
     Vector3 pos, prev_pos;  // tip; prev_pos is the previous tick, for render interpolation
     Vector3 dir;            // unit; fixed at the throw, faces the flight while returning
     Vector3 from;           // where the return flight started
-    float t;                // seconds since the throw
+    float t;                // seconds since the knife left the hand (a throw's release, a melee's start)
+    float throw_t;          // seconds since a throw was started, while the arm winds up with the knife still in hand; 0 else
     float back;             // t at which it is back in hand; counted from the hit: wall 4, body 3, crit 2
     float ret_t0;           // t at which the return flight started
     float hold_t;           // seconds the attack button has been held, -1 when up
@@ -209,6 +210,7 @@ typedef struct Knife {
     Vector3 view, prev_view, view_dir;
     unsigned char held;     // 1 when the last tick placed the knife in hand
 } Knife;
+#define KNIFE_RELEASE 0.067f     // [measured] s from the throw's press to the knife leaving the hand: frame 4 of the 5 the reference's hand takes to whip out (rec 22.10 s)
 #define KNIFE_SWIPE_REACH 2.0f   // [chosen] m
 #define KNIFE_STAB_REACH 2.5f    // [chosen] m
 #define KNIFE_DMG_SWIPE 20       // [chosen] a crit doubles every hit

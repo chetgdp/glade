@@ -123,8 +123,9 @@ enum { RIG_HIDDEN, RIG_LIVE, RIG_CLIP, RIG_TPOSE };
 // SWIPE: 0 to 1 through the swipe, STAB: 0 to 1 how far out the thrust is, THROWN: s since the release;
 // grip = where the game has the knife's base, world, in every mode that holds it (CATCH: where it will land);
 // knife_held = the knife is in the hand (not thrown, stuck or flying back).
+// view = first person: the body shows only as its shadow, and its two arms take the view arms' pose (player_rig_view).
 enum { RIG_KNIFE_NONE, RIG_KNIFE_GUARD, RIG_KNIFE_SWIPE, RIG_KNIFE_STAB, RIG_KNIFE_AIM, RIG_KNIFE_THROWN, RIG_KNIFE_CATCH };
-typedef struct RigMove { int grounded; float vy, jump_speed, vf, vr; int crouch, slide; float dash, adash, djump, ddash; int ajump, wjump; float wall, whold, mantle; int knife; float knife_u; Vector3 grip; int knife_held; } RigMove;
+typedef struct RigMove { int grounded; float vy, jump_speed, vf, vr; int crouch, slide; float dash, adash, djump, ddash; int ajump, wjump; float wall, whold, mantle; int knife; float knife_u; Vector3 grip; int knife_held; int view; } RigMove;
 #define KNIFE_LEN 0.25f   // m from the knife's base to its tip
 #define KNIFE_W 0.07f     // m from the base's centre to each of its three corners
 // Once per frame while the body shows, before anything traces: poses the joints and, with trace
@@ -137,11 +138,29 @@ void player_rig_untrace(const Bvh *world);  // clears the body's rows, so the ca
 // three corners. 0 while the hand does not hold it. The traced body carries the same four faces.
 int player_rig_knife(Vector3 v[4]);
 int player_rig_hand(Vector3 *p);  // 1 and the right hand joint of the last pose, world
-void player_rig_draw(const float light[3]);  // the pose of the last player_rig_pose
+void player_rig_draw(const Scene *s);  // the pose of the last player_rig_pose, under the world's light
+// The first-person arms and the knife in them, once per frame in first person: keyed clips on the view
+// (eye and its three axes, world), swaying with t (s) by move (0 standing to 1 at full walking speed),
+// drawn through their own field of view (tan_v = tan of half the camera's vertical one). mode = the
+// game's knife state, which starts the clips: IDLE the crossed-hands idle (after an aim it is the cancel,
+// after a throw, a catch or a holster the draw); CHARGE the attack held; SWIPE and STAB, mode_u s since
+// the game started one (a chain of swipes goes left to right, then right to left and up in turn; the
+// stab ends in the twirl); AIM; THROWN, mode_u s since the throw started (the knife leaves the hand at
+// KNIFE_RELEASE of it); CATCH, mode_u 0 to 1 through the return flight; HOLSTER. held = the hand has the
+// knife (the game's Knife.held). v = the knife in the right hand: its tip, then the columns d, r, u knife_draw takes.
+enum { RIG_VIEW_IDLE, RIG_VIEW_CHARGE, RIG_VIEW_SWIPE, RIG_VIEW_STAB, RIG_VIEW_AIM, RIG_VIEW_THROWN, RIG_VIEW_CATCH, RIG_VIEW_HOLSTER };
+void player_rig_view(Vector3 eye, Vector3 right, Vector3 up, Vector3 fwd, float t, float move, float tan_v, int mode, float mode_u, int held, Vector3 v[4]);
+// The mode and mode_u for player_rig_view from the game's knife. aim: the aim button is down. holster: the knife is put away.
+int player_rig_view_mode(const Knife *k, float beat, float tick_dt, float accum, int aim, int holster, float *u);
+// A thrown knife in first person: v = the game's flight (tip, then unit d, r, u) in, the drawn knife out: it starts as the
+// knife in the view model's hand on the frame of the release. 0 (v untouched) when no release was seen in first person.
+int player_rig_view_thrown(Vector3 v[4]);
+void player_rig_view_debug(int clip, float t);  // holds clip (the order of player_rig.c's VC_ list) at t s for inspection; clip < 0 ends it
+void player_rig_view_draw(const Scene *s);  // the arms of the last player_rig_view
 
 // knife.c: the kunai, drawn with its own PBR shader
 void knife_init(void);
-// tip, direction d (unit), width axis r, thickness axis u, all world; eye = the camera
+// tip, direction d, width axis r, thickness axis u, all world: the model's columns (unit, or the view model's scaled ones); eye = the camera
 void knife_draw(const Scene *s, Vector3 eye, Vector3 tip, Vector3 d, Vector3 r, Vector3 u);
 
 // perf.c

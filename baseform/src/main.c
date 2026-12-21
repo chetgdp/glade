@@ -26,6 +26,9 @@ static int g_hud = 1;
 // them for an unattended recorder.
 static int g_rig = RIG_LIVE; // F cycles RIG_LIVE, RIG_CLIP, RIG_TPOSE, RIG_HIDDEN
 static int g_cam3;           // 0 first person, 1 behind the body, 2 in front of it looking back, 3 from its right side
+static int g_view_on;        // first person: the view arms were posed this frame, and the knife in their right hand
+static Vector3 g_view_knife[4]; // its tip, then the columns d, r, u (the view model's size and field of view)
+static int g_holster;          // first person: the knife is put away (0 toggles; an attack or the aim takes it out)
 static int g_rig_trace = 1;  // ?bodytrace=0: shadow rays see the capsule, not the body's triangles (an A/B switch)
 static Vector3 g_rig_feet;   // the body's feet this frame, interpolated like the camera
 
@@ -163,15 +166,22 @@ static void knife_held(const Scene *s, Vector3 *tip, Vector3 *d) {
 
 // The kunai (knife.c) is placed by its tip, its direction d, and the two axes across it: r along
 // the blade's width, u along its thickness. A thrown knife keeps its world place in every view.
-// A held one is drawn in first person as the view model: at the game's view-space point, rebuilt
-// on this frame's eye. From outside (the debug cameras) that point is in part beyond the arm's
+// A held one is drawn in first person as the view model, in the right hand of the view arms
+// (player_rig_view); one flying back ends its flight there.
+// From outside (the debug cameras) the game's point is in part beyond the arm's
 // reach, so there the held knife is the one fixed to the body's right hand joint (player_rig_knife),
 // which the shadow rays trace in every view.
 static void draw_knife(const Scene *s, Vector3 eye) {
   const Knife *k = &s->knife;
+  // The view arms hold the knife: as large as the view model, in its field of view.
+  if (k->held && g_view_on) {
+    if (Vector3LengthSqr(g_view_knife[1]) > 0.0f) knife_draw(s, eye, g_view_knife[0], g_view_knife[1], g_view_knife[2], g_view_knife[3]);   // not while the hand is out of the frame
+    return;
+  }
   if (Vector3Length(k->dir) < 1e-5f) return;  // never thrown yet
   Vector3 v[4];   // tip, then the base's three corners
   Vector3 tip, d, r, u;
+  float size = 1.0f;
   if (k->held && g_cam3 && g_rig && player_rig_knife(v)) {
     tip = v[0];
     Vector3 base = Vector3Scale(Vector3Add(v[1], Vector3Add(v[2], v[3])), 1.0f / 3.0f);
@@ -185,15 +195,38 @@ static void draw_knife(const Scene *s, Vector3 eye) {
     u = fabsf(d.y) < 0.9f ? (Vector3){ 0, 1, 0 } : (Vector3){ 1, 0, 0 };
     r = Vector3Normalize(Vector3CrossProduct(d, u));
     u = Vector3CrossProduct(d, r);
-    if (k->state == KNIFE_RETURNING) {
+    if (k->state == KNIFE_RETURNING || k->state == KNIFE_AWAY) {   // AWAY and not held: the tick it landed on
       // [chosen] two full rolls per beat while it flies back
       float roll = (k->t - k->ret_t0) / s->params.beat * 4.0f * PI;
       u = Vector3Add(Vector3Scale(u, cosf(roll)), Vector3Scale(r, sinf(roll)));
+      if (g_view_on) {
+        // The game's flight ends at its own point; the view's ends in the hand that is up to catch it,
+        // turning and growing into the knife that hand will hold over the last of the way.
+        float ru = fminf(fmaxf((k->t - s->params.tick_dt + s->move.accum - k->ret_t0) / (k->back - k->ret_t0), 0.0f), 1.0f);
+        float in = ru * ru * ru * ru, len = Vector3Length(g_view_knife[1]);
+        Vector3 way = Vector3Subtract(g_view_knife[0], k->from);
+        tip = Vector3Add(k->from, Vector3Scale(way, ru * ru));
+        if (Vector3Length(way) > 1e-5f) d = Vector3Normalize(way);
+        if (len > 1e-5f) {
+          d = Vector3Normalize(Vector3Lerp(d, Vector3Scale(g_view_knife[1], 1.0f / len), in));
+          u = Vector3Lerp(u, Vector3Normalize(g_view_knife[3]), in);
+          size = 1.0f + (len - 1.0f) * in;
+        }
+      }
+    } else if (g_view_on && !k->held) {
+      // First person: the flight starts from the knife in the view model's hand on the frame of the release.
+      Vector3 tv[4] = { tip, d, Vector3CrossProduct(u, d), u };
+      if (player_rig_view_thrown(tv)) {
+        tip = tv[0];
+        size = Vector3Length(tv[1]);
+        d = Vector3Scale(tv[1], 1.0f / size);
+        u = Vector3Normalize(tv[3]);
+      }
     }
   }
   r = Vector3Normalize(Vector3CrossProduct(u, d));
   u = Vector3CrossProduct(d, r);
-  knife_draw(s, eye, tip, d, r, u);
+  knife_draw(s, eye, tip, Vector3Scale(d, size), Vector3Scale(r, size), Vector3Scale(u, size));
 }
 
 // Sky box then the world, into whichever target is bound. Both passes take the same jittered
@@ -215,8 +248,9 @@ static Matrix draw_scene(Scene *s, Camera3D cam, int half) {
     draw_world(s, cam, half ? LIT_COMPOSITE : LIT_INLINE);
     draw_knife(s, cam.position);
     draw_enemies();
-    // First person draws only the view model; the traced shadow still carries the body.
-    if (g_rig && g_cam3) player_rig_draw(s->sky.block.key_dir);
+    // First person draws only the view model, the knife and the idle arms; the traced shadow still carries the body.
+    if (g_rig && g_cam3) player_rig_draw(s);
+    if (!g_cam3) player_rig_view_draw(s);
   EndMode3D();
   return vp;
 }
@@ -438,17 +472,18 @@ static void frame(void) {
       knife_held(s, &tip, &d);
       mv.grip = Vector3Subtract(tip, Vector3Scale(d, KNIFE_LEN));
       float u = k->melee ? k->t / ((k->melee == 1 ? 0.25f : 0.5f) * s->params.beat) : 1.0f;
-      mv.knife = u < 1.0f ? (k->melee == 1 ? RIG_KNIFE_SWIPE : RIG_KNIFE_STAB) :
+      mv.knife = k->throw_t > 0.0f ? RIG_KNIFE_THROWN : u < 1.0f ? (k->melee == 1 ? RIG_KNIFE_SWIPE : RIG_KNIFE_STAB) :
                  k->state == KNIFE_READY && (s->input.keys & BIND_AIM) ? RIG_KNIFE_AIM : RIG_KNIFE_GUARD;
-      mv.knife_u = k->melee == 1 ? u : sinf(u * PI);
+      mv.knife_u = k->throw_t > 0.0f ? k->throw_t + s->move.accum : k->melee == 1 ? u : sinf(u * PI);
     } else if (k->state == KNIFE_RETURNING) {
       mv.knife = RIG_KNIFE_CATCH;
       mv.grip = view_point(s, (Vector3){ 0.52f, 0.40f, 0.6f });   // [from update.c] knife_hand, where the return flight ends
     } else if (k->state == KNIFE_FLYING || k->state == KNIFE_STUCK) {
       mv.knife = RIG_KNIFE_THROWN;
-      mv.knife_u = k->t + s->move.accum;
+      mv.knife_u = KNIFE_RELEASE + k->t + s->move.accum;
     }
     mv.knife_held = k->held;
+    mv.view = !g_cam3;
     player_rig_pose(&s->bvh, g_rig_trace, g_rig_feet, s->player.yaw, g_rig, (float)GetTime(), &mv);
     // ?pos=1 also publishes, in m: the hand-fixed knife's base to the right hand joint, and the
     // game's view-space base (the first-person view model's) to that joint.
@@ -459,6 +494,27 @@ static void frame(void) {
     }
   }
   else player_rig_untrace(&s->bvh);
+  // First person: the view arms and the knife in them. The game's knife state picks the clip (player_rig_view).
+  g_view_on = !g_cam3;
+  if (g_view_on) {
+    const Knife *k = &s->knife;
+    Vector3 o = view_point(s, (Vector3){ 0, 0, 0 });
+    // 0 puts the knife away and takes it out again; an attack or the aim takes it out too.
+    if (IsKeyPressed(KEY_ZERO)) g_holster = !g_holster;
+    if (s->input.keys & (BIND_ATTACK | BIND_AIM)) g_holster = 0;
+    float vu;
+    int vm = player_rig_view_mode(k, s->params.beat, s->params.tick_dt, s->move.accum, (s->input.keys & BIND_AIM) != 0, g_holster, &vu);
+    if (pos_hook > 0) {
+      // ?pos=1: window.__vdbg = [clip, s] holds a clip of the view arms at a time; window.__kview = [the view's mode, its clock, the hand has the knife].
+      EM_ASM((window["__kview"] = [$0, $1, $2]), vm, vu, k->held);
+      int dc = EM_ASM_INT({ var d = window["__vdbg"]; return d ? d[0] : -1; });
+      player_rig_view_debug(dc, dc >= 0 ? (float)EM_ASM_DOUBLE({ return window["__vdbg"][1]; }) : 0.0f);
+    }
+    player_rig_view(o, Vector3Subtract(view_point(s, (Vector3){ 1, 0, 0 }), o), Vector3Subtract(view_point(s, (Vector3){ 0, 1, 0 }), o),
+                    Vector3Subtract(view_point(s, (Vector3){ 0, 0, 1 }), o), (float)GetTime(),
+                    fminf(hypotf(s->player.vel.x, s->player.vel.z) / s->params.move_speed, 1.0f),
+                    tanf(0.5f * s->view.fov_v_deg * (PI / 180.0f)), vm, vu, k->held, g_view_knife);
+  }
   SetShaderValue(s->gpu.sh_sky, s->gpu.view_loc_sky, vp, SHADER_UNIFORM_VEC3);
   for (int p = 0; p < 4; p++) {
     SetShaderValue(s->gpu.lit[p].sh, s->gpu.lit[p].view_loc, vp, SHADER_UNIFORM_VEC3);

@@ -633,7 +633,7 @@ static void knife_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed) {
     Vector3 aim = Vector3Lerp(eye, far, f <= 1.0f ? f : 1.0f);
     float w = k->state == KNIFE_READY ? fminf(k->hold_t / p->beat, 1.0f) : 0.0f;
     w = w * w * (3.0f - 2.0f * w);
-    if (k->state == KNIFE_READY && (down & BIND_AIM)) k->pos = knife_hand(pl);
+    if (k->state == KNIFE_READY && ((down & BIND_AIM) || k->throw_t > 0.0f)) k->pos = knife_hand(pl);
     else k->pos = knife_at(pl, KNIFE_GUARD_R + (KNIFE_WINDUP_R - KNIFE_GUARD_R) * w,
                            KNIFE_GUARD_U + (KNIFE_WINDUP_U - KNIFE_GUARD_U) * w);
     if (k->melee) {
@@ -668,7 +668,9 @@ static void knife_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed) {
                                Vector3DotProduct(k->dir, fwd) };
       k->held = 1;
     }
-    if (k->state == KNIFE_READY && (down & BIND_AIM)) {
+    if (k->throw_t > 0.0f) {
+      k->hold_t = 0.0f;   // the throw is under way: no other input counts until the knife is out
+    } else if (k->state == KNIFE_READY && (down & BIND_AIM)) {
       k->hold_t = 0.0f;
     } else if (k->state == KNIFE_READY && !busy && (down & BIND_ATTACK)) {
       if (pressed & BIND_ATTACK) k->hold_t = 0.0f;
@@ -687,7 +689,15 @@ static void knife_tick(Scene *s, enum KEYBINDS down, enum KEYBINDS pressed) {
     }
   }
   if (k->state == KNIFE_READY) {
-    if (k->melee || !((down & BIND_AIM) && (pressed & BIND_ATTACK))) return;
+    // A throw is the arm's wind-up first: the knife stays in the hand for KNIFE_RELEASE, then flies from there.
+    if (k->throw_t <= 0.0f) {
+      if (!k->melee && (down & BIND_AIM) && (pressed & BIND_ATTACK)) k->throw_t = 1e-6f;
+      return;
+    }
+    k->throw_t += dt;
+    if (k->throw_t < KNIFE_RELEASE) return;
+    k->throw_t = 0.0f;
+    k->held = 0;   // out of the hand on this tick: no frame sees it held and flying
     k->melee = 0;
     k->prev_pos = k->pos;
     k->t = 0.0f;

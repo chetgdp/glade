@@ -1684,3 +1684,260 @@ A thrown knife (flying, stuck, flying back) keeps its world place in every view.
   Grip offset and lean were set by eye from the side and the front at 3.2 m.
 - T-pose and test clip (`F`) with a debug camera: the knife is on the hand joint there too; not recorded.
 - No automated test: the rig links only into the web build. `measure.py` and `fps.py` are in `/tmp/kv/`.
+
+## Knife: first-person idle
+In first person the knife at rest is held by two arms: the right hand low, the blade flat and pointing
+left; the left wrist crossed over it, the back of the open hand to the eye. Reference: G34RFzc
+41.45-43.42 s (`~/sequences/knife_refs/idle/NOTES.md`, with the measurement and the keying script).
+
+### What
+- `player_rig.c`: `player_rig_view` poses the same mesh a second time, fixed to the view (the T-pose's
+  eye joints on the eye), from the hand-keyed table `view_q` (27 joints per arm, the fingers included);
+  everything but the two arms shrinks to a point at the chest joint. `player_rig_view_draw` draws it.
+- The knife is `knife_place` on that pose's right hand joint. `draw_knife` (`main.c`) moves the
+  first-person knife from the game's view-space point into that hand by the share of the idle shown.
+- Sway: side to side 1.44 Hz, up and down at twice that (a figure eight), 0.0159 m and 0.0108 m at full
+  walking speed, 0.35 of it standing; breathing 0.25 Hz, 0.004 m.
+- The idle shows while the knife is in the hand and ready, no swipe or stab runs, and neither attack
+  nor aim is held. Else the arms sink out of view in 0.06 s and the knife is where the game has it,
+  as before; they come back up in 0.2 s.
+
+### Measured
+- Reference (960x540, knife tip): x 1.44 Hz, 17.8 px; y 2.88 Hz, about 12 px. The player moves in the
+  whole window; no standing idle is in it.
+- This build, same measure, W held: x 1.45 Hz, 18.0 px; y 2.87 Hz, 12.3 px. Standing: 6.2 px and 4.4 px.
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0; `baseform.html` 742,269 -> 746,301 bytes.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal, Apple M5 Pro), 960x540, `?scene=5&novsync&pos=1`,
+  the build before and this one side by side, 2.5 s windows, three per page, two rounds: standing
+  (the idle arms shown) 170-174, before 171-175; W held 171-180, before 168-179.
+
+### Proof
+- `recordings/knife/idle_compare.mp4` (1920x540, 60 fps, 4 s): the reference window twice on the left;
+  on the right this build standing, then with W held. `idle_compare.png`: its frame at 0.75 s.
+
+### Gaps
+- An attack, the aim and a throw show no arms: they sink, the knife jumps to the game's point.
+- The traced shadow carries the body's guard arm, not the crossed idle.
+- The knife is 0.25 m from grip to tip, the reference's about 1.8 times that on screen; the right fist
+  shows left of the left hand, where the reference hides it; the fingers pass through the grip's wrap.
+- The arms use the body's flat shader and take no shadow; like the knife they can pass into a wall.
+- No automated test: the rig links only into the web build.
+
+## Knife: first-person right arm IK
+
+Superseded by "Knife: first-person clips": the modes, the squeeze of the game's knife points and the wrist limit below are gone.
+
+### What
+- The view arms no longer sink. The left arm and all fingers keep the idle; the right upper arm,
+  forearm and hand are solved per frame (`view_arm_ik` in `src/player_rig.c`) whenever the knife
+  leaves the idle.
+- `player_rig_view` takes a mode: `RIG_VIEW_IDLE` (the keyed idle), `RIG_VIEW_HELD` (attack held,
+  swipe, stab, aim: IK onto the game's held knife), `RIG_VIEW_THROWN` (from the aim point through
+  the release in 0.15 s, back to the idle 0.4 s after it), `RIG_VIEW_CATCH` (up to the aim point
+  while the knife flies back). A change of mode cross-fades the three rotations: 0.06 s into an
+  attack or the aim, 0.2 s back to the idle and up to the catch.
+- The game's knife points are squeezed into the arm's reach and the view: x times 0.6, y times 0.35
+  less 0.10 m, depth past the 0.6 m plane times 0.25. The hand joint follows from the grip
+  (`knife_place`), the elbow bends down, out and back, the reach stops at 0.98 of the straight arm.
+- The eye's shoulder is 0.16 m right, 0.22 m below and 0.12 m behind the eye, so the forearm seldom
+  runs along the game's knife direction: the wrist turns the hand toward it by 40 degrees at most.
+- The held knife in first person is always the one in the view arms' right hand (`draw_knife`); a
+  knife flying back ends its flight at that hand's knife tip, not at the game's point.
+- After a stab and after a catch the knife's cooldown shows the idle.
+
+### Measured
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0.
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal), 960x540, `?scene=5&novsync&pos=1`, the build
+  before and this one side by side, 2.5 s windows, three per page, two rounds: standing 171-175,
+  before 172-177; W held 171-183, before 171-181.
+
+### Proof
+- `recordings/knife/right_arm_ik.mp4` (960x540, 60 fps, 9.6 s, `?hud=0`): idle, swipes at 1.5 s and
+  2.3 s, attack held from 3.1 s and the stab at 4.0 s, aim from 5.2 s, throw at 6.2 s, the catch.
+  `right_arm_ik.png`: frames at 0.8, 1.6, 4.12, 5.9, 6.3 and 7.9 s.
+
+### Gaps
+- The first-person knife is no longer at the game's point or along its direction: it does not point
+  at the crosshair. The hits are the game's rays and are unchanged.
+- The left hand stays up through every attack; a swipe passes behind it.
+- A thrust is the arm going straight, 0.55 m; the game's is 1.2 m.
+- The shoulder joint keeps the T-pose. No automated test: the rig links only into the web build.
+
+## Knife: first-person clips
+
+### What
+- The view arms play keyed clips timed from the user's own recording (`~/sequences/knife_refs/own/rec.mp4`,
+  60 fps): idle, draw, holster, swipe left to right, swipe right to left, swipe up, charge, stab with the
+  twirl after it, aim, throw, aim cancel. A catch is the draw from the moment the hand is up.
+- A key (`VKey` in `src/player_rig.c`) places the grip point in the palm on the screen (share of a 16:9
+  frame, m ahead), the blade's direction, the back of the hand, the knife's angle in the palm, its spin and
+  flip, how far out in the fingers it is held, the fingers' curl, and how far the shoulders lean or shift.
+  The place runs on a Hermite curve through the keys; both arms follow by two-bone IK (the left one solved
+  mirrored); the forearm takes 70 % of the hand's turn about its line; the fingers mix an open hand and a fist.
+- The game's knife state starts the clips (`RIG_VIEW_*`, `src/main.c`): a swipe, a stab, a cancel and a draw
+  play to their end unless another starts; a start cross-fades 0.02 to 0.08 s from the pose shown. A chain
+  of swipes within 1.5 s goes left to right, then right to left and up in turn. The arms raise for the
+  stab once the attack has been held 0.1 s. Key 0 holsters and draws (view only; an attack or the aim draws).
+- The view model has its own field of view, 80 degrees wide at 16:9: the arm mesh and the knife are drawn
+  widened about the view's axis by tan(camera) / 0.47. The first-person knife is 1.4 times the kunai; a
+  knife flying back grows and turns into it over the end of its flight.
+- An arm between two keys that are out of the frame is not drawn, nor the knife in it.
+- In first person the body that casts the traced shadow takes the view arms' rotations (one frame late).
+- `skin.fs` lights the body and the arms with the world's key light and sky under its exposure; the arms
+  draw skin coloured.
+- `?pos=1` with `window.__vdbg = [clip, s]` holds a clip at a time (clip = place in the `VC_` list).
+
+### Measured
+- Build: `RAYLIB_SRC=$HOME/TPP/raylib/src ./build.sh`, exit 0, 6.6 s, `baseform.html` 769,158 bytes (749,211 before).
+- Scene 5, headless Chromium, Mac GPU (ANGLE Metal), 960x540, `?scene=5&novsync&pos=1`, the build before
+  and this one, 2.5 s windows, three per page, two rounds, fps:
+  standing 170.2-174.8 (before 170.8-175.6); swipes every 0.3 s 164.8-166.1 (before 163.7-169.6);
+  charge and stab 167.6-170.2 (before 165.9-173.3); aim and throw 167.3-171.8 (before 168.4-172.2).
+- Clip times against the reference, read on 60 fps sheets: within one to two frames (the game starts a
+  swipe on the release of the button, one tick after it).
+
+### Proof
+- `recordings/knife/polish/<move>.mp4` (1920x540, 60 fps): the reference left, this build right, in real
+  time and then at a quarter speed. Moves: idle, draw, holster, swipe-L-R, swipe-R-L, swipe-up, charge,
+  stab, twirl, aim, throw, aim-cancel, catch.
+- Tools and notes: `~/sequences/knife_refs/polish/`, `~/sequences/knife_refs/KnifePolish.md`.
+
+### Gaps
+- The blade follows the reference, which points it at the crosshair in no move; the hits are the game's rays.
+- The arm mesh is thinner and coarser than the reference's; the fingers have two shapes only (open, fist).
+- The twirl and the aim's flip turn the knife in the palm's plane; the reference spins it on the index finger.
+- The left fist of the charge and the pinch of the aim are approximate; so is the right forearm's line in the
+  charge (the reference's comes from above).
+- The catch shows the open hand about 0.15 s before the knife lands in it; the reference has no flying knife.
+- The body's shadow takes the arms' rotations on a chest that does not pitch with the view.
+- No automated test: the rig links only into the web build.
+
+## Knife: first-person hand limits, palm grip, throw release
+
+### What
+- Joint ranges (`LIM_*` in `src/player_rig.c`): wrist flexion 70, extension 65, radial 20, ulnar 35; forearm turn
+  90 each way; elbow 150; finger knuckle -20..90, middle joint -5..110, end joint -5..80; thumb base 75 below
+  the palm's plane and 70 to the side, its joints 60 and 80. The wrist is clamped to them after the IK
+  (`wrist_angles`); with the knife in the hand it also stops where the forearm meets the knife's ring.
+- Keys carry an elbow swing (`swv`). `view_check keys emit` sets every key's back-of-hand direction and swing so
+  that the clamp has nothing to do; `~/sequences/knife_refs/polish2/bake_keys.py` writes them into the tables.
+- Fingers close joint by joint until a bone touches the knife, the palm or (thumb) a finger (`digit_close`).
+  The thumb's base is turned so that it bends toward the grip in every pose (`thumb_cmc`).
+- The knife sits in one of two grips: the middle of its wrap on the palm at (-0.066, -0.0372, 0.003) in the hand
+  joint's axes, flat to the palm, 40 degrees from across the palm (`HAND_GRIP_FWD`) or 195 (`HAND_GRIP_REV`, the
+  ice-pick grip of the charge, the stab and the backhand). A knife turning between the two rides under the open
+  fingers, blade past the finger tips (`knife_seat`). The left arm moves out of the knife's way.
+- Throw: the press starts the arm's wind-up; the knife stays in the hand for `KNIFE_RELEASE` (0.067 s), then
+  flies (`Knife.throw_t`, `src/update.c`). In first person the flight starts as the knife in the hand on that
+  frame and joins the game's line over 0.1 s (`player_rig_view_thrown`).
+- `?pos=1` also publishes `window.__kview = [view mode, its clock, held]`.
+
+### Measured
+- `RAYLIB_SRC=$HOME/TPP/raylib/src ./view_check.sh` (native, 2 s): every frame of every clip at 1/240 s (1,469
+  frames) and of the game played at 60 fps with scripted and random buttons (6,854 frames): 0 joints out of
+  range, 0 frames with the knife (thinned 2.5 mm) crossing either arm's mesh, 0 frames with the held knife
+  more than 4 mm from the hand, 22 of 22 throws released on the frame after 0.067 s with the projectile on the
+  hand's knife.
+- fps, same set-up as the section above: standing 171.6-174.3 (before 171.4-174.0); swipes 162.5-164.7 (before
+  164.8-167.1); charge and stab 163.3-168.8 (before 165.2-167.6); aim and throw 165.6-169.3 (before 163.5-171.1).
+- Build: exit 0, `baseform.html` 779,559 bytes (769,158 before).
+- The movement sim's hash (`sim_bench --preset 2 --ticks 4000 --hash`) is the same with and without this change.
+
+### Proof
+- `recordings/knife/polish2/<move>.mp4` (1920x540, 60 fps): the reference left, this build right, real time then a
+  quarter speed; one live take. Moves as in the section above.
+- Notes, tools: `~/sequences/knife_refs/KnifePolish2.md`, `~/sequences/knife_refs/polish2/`.
+
+### Gaps
+- Draw and aim keep the knife in the grip where the reference flips it in the fingers; the twirl is a half turn
+  under the open fingers, not a spin on the index finger through the ring.
+- At the keys where the hand enters or leaves the frame in the swipes and the aim cancel the wrist's range turns
+  the blade 10 to 60 degrees from the reference's line (`view_check keys` lists them).
+- Cross-fades of 0.02 to 0.04 s between unlike poses turn the hand up to 175 degrees in one frame.
+- The throw's ray starts 0.070 s after the press.
+- No shoulder range; no test of hand against hand.
+
+## Knife: idle pass 1
+One move per pass from here on (`~/sequences/knife_refs/PROGRESS.md`). This pass: the idle, against own/rec.mp4
+38.60-39.85 s (standing) and G34RFzc 41.45-43.42 s (running).
+
+### What
+- The knife is a dagger (`kunai.h`, `kunai.c`): pommel, octagonal grip, cross guard, double-edged diamond-section
+  blade, 0.388 m at the view's scale (blade 0.246 m), sizes read from the reference. `knife.c` / `knife.fs`: bright
+  steel blade with two rows of holes along each edge, dark grip. The same mesh is the thrown and the third-person
+  knife. `knife_sdf` and `knife_seat` (`player_rig.c`) follow the new solid.
+- Grip: the gripping hand's thumb starts beside the grip behind the guard (`thumb_beside`) and closes across the
+  grip's far side onto the index and middle fingers (`thumb_wrap`). Where a knife turning in the hand is in that
+  start's way (the twirl, a cross-fade between the two grips) the thumb stays out to the side as before.
+- Keys have `spread` (degrees the fingers fan apart). The idle's pose is `VK_IDLE_R` / `VK_IDLE_L`; every clip
+  that starts or ends in the idle uses the two macros.
+- Sway: none standing still (was 0.35 of the walking sway). Up and down while moving 0.0050 m (was 0.0108).
+  Breathing 0.5 Hz, 0.0048 m (was 0.25 Hz, 0.004 m).
+
+### Measured (960x540, knife tip = leftmost 1 % of the knife's mask, `~/sequences/knife_refs/idle/pass1/meas.py`)
+- Standing, per frame over the reference's 75 frames (`pass1/deltas_own.csv`), ours minus reference: tip x +1.3 px
+  (-0.1..+2.4), tip y -5.0 (-10.4..-1.0), blade angle 0.0 degrees (-0.4..+0.3), visible knife length -2.3 px
+  (-3.1..-0.8), top of the hands +1.3 px (-1.0..+4.0). Before: tip x +35.7, blade +1.0 degree, length -37.6, hands' top +14.8.
+- Left hand's finger tips against the reference's nails (mesh dump at the 80 degree view field): index (+13, -11),
+  middle (+22, -14), ring (+12, -29), pinky (+9, +3) px.
+- Standing sway of the tip: side to side p2p 1.8 px (reference 1.7, before 9.0); up and down 3.9 px at 0.5 Hz,
+  p2p 7.9 px, 95th percentile speed 18 px/s (reference 8.0 px at 0.6 Hz, p2p 15.0, 41 px/s; before p2p 10.5, 95 px/s).
+- W held: up and down 4.1 px at 2.88 Hz (before 7.4; G34 running 6.5), p2p 17.4 px (before 19.2; G34 42.3).
+- `view_check.sh`: PASS (0 joints out of range, 0 penetration, 0 detached frames, 22 of 22 releases).
+- fps (`pass1/fps_idle.py`, scene 5, novsync, 960x540, 2.5 s x3, two rounds): standing 171.2-172.8 (before
+  168.9-172.3); W held 165.2-179.6 (before 171.0-179.4). `baseform.html` 780,098 bytes (779,522 before).
+
+### Proof
+- `recordings/knife/idle/idle_pass1.mp4` (1920x540, 60 fps, 18.7 s): own reference against ours standing three
+  times and at a quarter speed, then G34 against ours with W held.
+- Notes, tools: `~/sequences/knife_refs/idle/NOTES.md`, `~/sequences/knife_refs/idle/pass1/`.
+
+### Gaps
+- The arms' mesh is the body's: about 20 triangles per finger, flat skin colour, no nails. The reference's fingers
+  read thicker.
+- The reference's knife has a mechanism on the blade's upper half and a shaped guard; ours is a plain dagger.
+- Breathing is half the reference's amplitude (chosen: the user asked for less bounce). While running the
+  reference also moves 9.9 px up and down at the side-to-side rate; ours does not.
+- The other clips' first and last keys moved with the idle's pose; their middles are as they were.
+- The thumb changes pose in one frame where a turning knife crosses its start (twirl, grip cross-fades).
+
+## Knife: aim pass 1
+Reference: own/rec.mp4 20.583-21.2 s (raise) and the hold to 22.08 s. Notes, tools, per-frame tables: `~/sequences/knife_refs/aim/NOTES.md`, `aim/pass1/`.
+
+### What changed (`src/player_rig.c`, `src/view_check.c`)
+- `VKey` / `VArm` scalars `side` (m the knife sits toward the thumb's side of the palm's middle) and `roll` (degrees about the knife's length; 90 = on edge, its flat under
+  the thumb's pad). `knife_seat` takes both; beside the index finger the open thumb no longer pushes the knife away; on edge the ring's rim is tested against palm and forearm.
+  At side 0 / roll 0 nothing changes (the idle's pose dump is byte-identical).
+- `vk_aim_r`: 25 keys written by `aim/pass1/mk_keys.py` from the reference's frames (tip, tail, blade angle per frame in `aim/pass1/ref_manual.csv`); `vk_aim_l`: hold lowered, a dip at 0.30 s.
+  The clip settles at 0.617 s (0.450 before), as the reference does.
+- `VK_AIM_R`, `VK_AIM_GRIP`, `VK_AIM_L`: the hold, also the first key of the throw and of the cancel. The throw's keys to the release and the cancel's keys to 0.150 s keep the
+  pinch (g, ax, side, roll; n and swv from `view_check keys emit`); their t, p, d, lunge, shift are as they were.
+- Cross-fade between the pinch and the fist's grip: the fingers open 0.7 halfway (`VIEW_SEAT_OPEN`).
+- `view_check track <clip> <end s>`: the knife and the wrists on a 960x540 screen per frame; `keys emit` prints the two new scalars.
+
+### Measured
+- Hold, ours - reference: tip (0, 0) px (before (-23, -12)), blade +0.2 degrees (before -8.2), blade's base (+1, +3) px (before (+64, +24)).
+- Raise, 38 frames: tip error mean 51.3 px, max 413.3 (before 162.0 / 498.3); blade angle error mean 4.8 degrees, max 31.6 (before 38.3 / 179.2).
+- Hands at the hold (skin masks): right hand's left edge +36 px, top -35 px, centroid (-5, -57) px; left hand's right edge -4 px, top +7 px (before -33, -44).
+- `view_check.sh`: aim 0 joints out of range, 0 penetration, 0 detached; other clips' rows as before; fails on stab+twirl t=1.204 as it did before this pass (ring against the arm).
+- fps (scene 5, novsync, 960x540): standing 188.6-195.2 (before 192.5-194.1), aim held 188.5-194.3 (before 186.4-192.3), aim loop 182.9-185.8 (before 181.9-184.8).
+  `baseform.html` 783,647 bytes (780,551 before).
+
+### Proof
+- `recordings/knife/aim_pass1.mp4` (1920x540, 60 fps, 21 s): reference | ours three times and at a quarter speed, then reference | before.
+
+### Gaps
+- The right hand at the hold sits about 35 px (top) to 57 px (centroid) higher than the reference's: there the handle lies over the web of the thumb and the hand hangs below it.
+- The kunai's blade is longer and 2.4x as wide as the reference's and its ring is the size of the fist; the hold is at 0.30 m instead of the reference's 0.22 m to keep it smaller.
+- 0.317-0.350 s is an even blend (blade up to 32 degrees off); 0.383 and 0.400 s are not keyed.
+- Throw and cancel start from the new hold with their old motion.
+
+## Knife: aim loop (passes 2-5)
+- Keys: `vk_aim_r` 38, `vk_aim_l` 39, one per reference frame (1/60 s), fitted to `~/sequences/knife_refs/aim_ref_marks.json` by `~/sequences/knife_refs/aimloop/fit_all.py`
+  through `view_check probe` and written by `aimloop/apply_keys.py` (state: `aimloop/fit_state_r5.json`). `VK_AIM_R`, `VK_AIM_GRIP`, `VK_AIM_L` are the hold, the first key of the throw and of the cancel.
+- Hold: knife's heel 0.68 m out, tip farther, flat to the camera, tip up and left at 47 degrees; right hand behind and below, pinch at the finger tips (ax 1.43, side 0.039, roll 0, g 90 / 450),
+  shoulders lunge 0.26 m and shift 0.08 m; left hand open low at the left, back of the hand to the camera, z 0.50 m.
+- The knife turns once in the palm's plane in frames 11-22 (g 76 -> 450); the idle's key carries spin 0.
+- `view_check probe` (stdin: keys in, one line of screen places / limits / pen / gap per frame out) and `VIEW_CLIP_QUAL` in `player_rig.c` (const in the game build) are the fitting tools.
+- Verifier's final verdict FAIL (28 of 90 frames; the hold passes): `~/sequences/knife_refs/AimLoop.md` has the table and the remaining defects.
+
