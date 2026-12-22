@@ -1974,3 +1974,36 @@ Replaces the right-hand keys described above; the left hand's keys, the idle, th
 ### Aim soma pass 4
 - The hold's index finger is almost straight: knuckle 45, middle 7, end 5 degrees (was 30, 48, 32). The hand goes over to the new hold in frames 24 to 33 of the raise and its grip on the knife is constant from frame 33; the knife's path stays. The throw and the cancel start from the new hold.
 - `view_check.sh` passes. Tools: `p4_margin.py`, `p4_fade.py`, `p4_apply.py`, `p2_emit.py` in `~/sequences/knife_refs/own/aim_soma`.
+
+### Aim soma pass 6
+- Frames 23 to 26 of the raise have their own grip: thumb across the handle's near face, index along its upper edge, the other three behind it. The hand then closes on the hold's grip by frame 31. The knife's line follows the footage in frames 25 to 32. The hold is unchanged.
+- The hand turns up to 27 degrees a frame while it closes. The ring shows below the hand until frame 29: it is wider than the handle of the reference knife.
+- `view_check.sh` passes. Tools: `p5_wrap.py`, `p6_close.py`, `p6_apply.py`, `p2_emit.py` in `~/sequences/knife_refs/own/aim_soma`.
+
+### Aim soma pass 7
+- The elbow hangs lower in the hold (`swv` 23, was -22), so the hand continues the forearm: 6 degrees between them, 39 before. The hand, the digits and the knife are where they were. The elbow moves there over frames 27 to 32 of the raise.
+- `view_check.sh` fails when the hold's hand is more than 15 degrees off the forearm (`BEND_TOL`).
+- Tools: `p7_sweep.py`, `p7_apply.py`, `p2_emit.py` in `~/sequences/knife_refs/own/aim_soma`.
+
+### Aim soma pass 8
+- The knife sits 10 mm lower in the hold, along its own axis toward the ring. The hand and the digits are where they were. It slides there over frames 27 to 32 of the raise, and the throw and the cancel start from it.
+- Tools: `p8_slide.py`, `p8_apply.py`, `p8_emit.py` in the same directory.
+
+### Aim soma pass 10
+- The knife is turned 45 degrees about its length in the hold, so its flat stands steeper to the ground. The hand and the arm are pass 8's in every frame; the thumb and the index are refitted. The knife is also tilted 2.3 degrees and shifted by less than 2 mm each way, because the ring's corner cut the palm.
+- It turns over frames 27 to 32 of the raise, the digits move over 25 to 30. The throw and the cancel keep the hand's path.
+- Tools: `p10_hold.py`, `p10_raise.py`, `p10_apply.py`, `p10_emit.py` in the same directory.
+
+### Aim soma pass 11
+- The knife is 10 mm further up its own length in the hold, which takes back the slide of pass 8. The angle, the hand and the digits are pass 10's.
+- Tools: `p11_up.py`, `p11_emit.py` in the same directory.
+
+### Aim soma pass 12: the knife 5 mm back down toward the ring
+- User: "another half centimetre down", no validation asked. Half of pass 11's slide: p11_up.up(5) -> p12_final.pkl -> p11_emit.py. view_check.sh not run.
+
+### Aim soma pass 13: the knife 10 mm further down toward the ring
+- User: "another one cm", read as down like pass 12. 5 mm below pass 10: p11_up.up(-5) -> p13_final.pkl -> p11_emit.py. view_check.sh not run.
+
+### Aim soma pass 14: the knife 16 mm up from pass 10
+- User: "the finger is on the knifes edge". Pass 13 (5 mm below pass 10) put the blade through the index finger in every hold frame. From 16 mm up the index reading stops changing: the whole fingertip is past the heel, on the handle.
+- p11_up.up(16) -> p14_final.pkl -> p11_emit.py. Passes 12 and 13 moved the wrong way.

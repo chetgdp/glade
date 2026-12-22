@@ -17,6 +17,7 @@
 //   attach   while the game says the hand has the knife: it is drawn in the hand and touches it (gap under TOUCH_TOL);
 //            a throw's knife stays so until KNIFE_RELEASE of the throw clip, and on the first frame after it the drawn
 //            projectile is the knife in that frame's hand.
+//   bend     in the aim's hold the hand continues the forearm: no more than BEND_TOL between them.
 #define VIEW_CLIP_QUAL
 #include "player_rig.c"
 #include "kunai.h"
@@ -118,6 +119,7 @@ static void dump_obj(const char *path, const Vector3 v[4], int knife) {
 #define SKIN_TOL 0.0025f  // m the knife's section is thinned by for the penetration test
 #define SELF_TOL 0.006f   // m a digit's bone may sit inside the palm or another digit (the proxies are rounder than the mesh)
 #define TOUCH_TOL 0.004f  // m between the knife and the nearest part of the hand that still counts as held
+#define BEND_TOL 15.0f    // [chosen] degrees between the hand and the forearm in the aim's hold: LIM_WRIST_ alone lets a hold through that no arm would keep
 #define FPS 60.0f
 
 static int verbose;
@@ -126,6 +128,18 @@ static void tally_init(Tally *t, const char *name) { *t = (Tally){ .name = name,
 
 static int out_of(float v, float lo, float hi) { return v < lo - ANG_TOL || v > hi + ANG_TOL; }
 #define FAIL(...) do { n++; if (verbose) { printf("    " __VA_ARGS__); printf("\n"); } } while (0)
+
+// Degrees between the right forearm's line and the hand's.
+static float wrist_bend(void) {
+  const float (*q)[4] = rig.view_lq[1], *ow = soma77_offset + (SOMA77_RIGHT_SHOULDER + 3) * 3, along[3] = { -1.0f, 0.0f, 0.0f };
+  float gf[4], gh[4], f[3], h[3];
+  qmul(q[0], q[1], gf);
+  qmul(gf, q[2], gh);
+  qrot(gf, ow, f);
+  norm3(f);
+  qrot(gh, along, h);
+  return acosf(fminf(fmaxf(f[0] * h[0] + f[1] * h[1] + f[2] * h[2], -1.0f), 1.0f)) / DEG;
+}
 
 // One arm's joint angles against the ranges; the arm as a right arm. Returns the count of violations.
 static int check_limits(int left, Tally *tl) {
@@ -417,6 +431,11 @@ static int sweep(void) {
       check_frame(&tl[c], clip_name[c], t, v, c != VC_THROW || t < KNIFE_RELEASE);
     }
     bad += tl[c].lim + tl[c].pen + tl[c].att;
+    if (c == VC_AIM) {   // the loop ends past the last key: the hold is posed
+      float bend = wrist_bend();
+      printf("aim hold: hand %.1f degrees off the forearm%s\n", bend, bend > BEND_TOL ? "  FAIL" : "");
+      bad += bend > BEND_TOL;
+    }
   }
   player_rig_view_debug(-1, 0.0f);
   report(tl, VC_N, "Clips held at every 1/240 s (no cross-fades)");
