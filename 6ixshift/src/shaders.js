@@ -345,10 +345,6 @@ fn shadePBR(worldPos : vec3<f32>, rawN : vec3<f32>, matId : u32, extra : f32) ->
 
   var color = direct + ambient + envSpec + mat.emissive;
 
-  // Subtle atmospheric haze at far edges
-  let camDist = length(u.camPos.xyz - worldPos);
-  let fog = clamp((camDist - 2400.0) / 5200.0, 0.0, 0.55);
-  color = mix(color, u.horizonColor.rgb, fog);
   return color;
 }
 

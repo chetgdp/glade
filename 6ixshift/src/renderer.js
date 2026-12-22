@@ -478,7 +478,8 @@
     u[48] = eye[0]; u[49] = eye[1]; u[50] = eye[2]; u[51] = state.time;
     u[52] = sunDir[0]; u[53] = sunDir[1]; u[54] = sunDir[2]; u[55] = sunInt;
     u[56] = nx; u[57] = ny; u[58] = nz; u[59] = planeW;
-    u[60] = state.tiltShift.blur; u[61] = state.tiltShift.bandWidth; u[62] = state.xray; u[63] = aspect;
+    const zoomBand = state.tiltShift.bandWidth * Math.max(0.45, state.cam.distance / 1850.0);
+    u[60] = state.tiltShift.blur; u[61] = zoomBand; u[62] = state.xray; u[63] = aspect;
     u[64] = g.width; u[65] = g.height; u[66] = 1 / g.width; u[67] = 1 / g.height;
     u[68] = sunCol[0]; u[69] = sunCol[1]; u[70] = sunCol[2]; u[71] = 0;
     u[72] = skyCol[0]; u[73] = skyCol[1]; u[74] = skyCol[2]; u[75] = 0;
