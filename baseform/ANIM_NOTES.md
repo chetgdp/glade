@@ -1779,8 +1779,9 @@ Superseded by "Knife: first-person clips": the modes, the squeeze of the game's 
   of swipes within 1.5 s goes left to right, then right to left and up in turn. The arms raise for the
   stab once the attack has been held 0.1 s. Key 0 holsters and draws (view only; an attack or the aim draws).
 - The view model has its own field of view, 80 degrees wide at 16:9: the arm mesh and the knife are drawn
-  widened about the view's axis by tan(camera) / 0.47. The first-person knife is 1.4 times the kunai; a
-  knife flying back grows and turns into it over the end of its flight.
+  widened about the view's axis by tan(camera) / 0.47. The first-person knife is the kunai's own size
+  (`VIEW_KNIFE_SCALE` 1.0, 0.326 m; 1.4 until aim pass 6): its size on the screen comes from the hand's distance
+  (idle: fist 0.40 m out, blade 287 px of 960 against the reference's 288).
 - An arm between two keys that are out of the frame is not drawn, nor the knife in it.
 - In first person the body that casts the traced shadow takes the view arms' rotations (one frame late).
 - `skin.fs` lights the body and the arms with the world's key light and sky under its exposure; the arms
@@ -1933,11 +1934,43 @@ Reference: own/rec.mp4 20.583-21.2 s (raise) and the hold to 22.08 s. Notes, too
 - Throw and cancel start from the new hold with their old motion.
 
 ## Knife: aim loop (passes 2-5)
-- Keys: `vk_aim_r` 38, `vk_aim_l` 39, one per reference frame (1/60 s), fitted to `~/sequences/knife_refs/aim_ref_marks.json` by `~/sequences/knife_refs/aimloop/fit_all.py`
-  through `view_check probe` and written by `aimloop/apply_keys.py` (state: `aimloop/fit_state_r5.json`). `VK_AIM_R`, `VK_AIM_GRIP`, `VK_AIM_L` are the hold, the first key of the throw and of the cancel.
-- Hold: knife's heel 0.68 m out, tip farther, flat to the camera, tip up and left at 47 degrees; right hand behind and below, pinch at the finger tips (ax 1.43, side 0.039, roll 0, g 90 / 450),
-  shoulders lunge 0.26 m and shift 0.08 m; left hand open low at the left, back of the hand to the camera, z 0.50 m.
-- The knife turns once in the palm's plane in frames 11-22 (g 76 -> 450); the idle's key carries spin 0.
+- Keys: `vk_aim_r` 38, `vk_aim_l` 39, one per reference frame (1/60 s), fitted to `~/sequences/knife_refs/aim_ref_marks.json` by `~/sequences/knife_refs/aimloop/r6/fit6.py`
+  through `view_check probe` and written by `aimloop/apply_keys.py` (state: `aimloop/fit_state_r7.json`). `VK_AIM_R`, `VK_AIM_GRIP`, `VK_AIM_L` are the hold, the first key of the throw and of the cancel.
+- Hold: knife's heel 0.54 m out, tip 17 degrees away, flat to the camera, tip up and left at 47 degrees; right hand behind and below, pinch at the finger tips (ax 1.35, side 0.036, roll 0, g 90 / 450),
+  no lunge or shift; left hand open low at the left, back of the hand to the camera, z 0.44 m.
+- The knife turns once in the fingers in frames 12-22 (g 687 -> 465, tip toward the camera in 12-14, away from 15); the idle's key carries spin 720. Frames 1-4: the idle's fist carried with the knife.
+- Throw and aim-cancel keep the hold's pinch through their first keys (`aimloop/r6/throw_fit.py`): no change of depth or grip in one frame.
 - `view_check probe` (stdin: keys in, one line of screen places / limits / pen / gap per frame out) and `VIEW_CLIP_QUAL` in `player_rig.c` (const in the game build) are the fitting tools.
-- Verifier's final verdict FAIL (28 of 90 frames; the hold passes): `~/sequences/knife_refs/AimLoop.md` has the table and the remaining defects.
+- Verifier's verdict after pass 6: FAIL (22 of 90 frames by the second verifier, 29 by the first; the hold passes): `~/sequences/knife_refs/AimLoop.md` has the tables and the remaining defects.
 
+## Knife: aim, right hand from the SOMA overlay (aim soma pass 1)
+Replaces the right-hand keys described above; the left hand's keys, the idle, the knife and the view's field are unchanged. Reference: `recordings/knife/aim2_ref.mp4`, marks
+`~/sequences/knife_refs/own/aim_marks3.json`. Notes and tools: `~/sequences/knife_refs/own/aim_soma/NOTES.md`.
+- Clip time = (reference frame - 1) / 60 s; the hold is reached at 0.600 s.
+- `VKey` has two more scalars. `pose`: row of `hand_pose` (five digits, four angles each) the right hand takes as it is; 0 = the fingers close by `curl` as in every other clip.
+  `drop`: m the knife sits off the palm. With a pose the knife stays where the key has it (`knife_seat` does not move it).
+- A cross-fade between a fist and a posed grip, or between two unlike posed grips, closes the digits on the knife instead of mixing angles; `roll` takes the short way round, as the knife's angle does.
+- Hold: grip 0.39 m out, thumb along the handle's lower left edge, index over the upper right edge with its pad on the far face, ring in the hollow of the palm, other fingers loose behind.
+- Throw (to 0.067 s) and aim-cancel (to 0.150 s) keep the hold's grip; only the arm moves.
+- `view_check dump` prints the thumb's and the index finger's skin to knife distance and the hand as a `hand_pose` row; `probe` takes `P n a20` for a row.
+- Measured, before -> after: hand's largest turn per frame 65 -> 19 degrees, knife's 98 -> 46; digit marks in the hold 130 -> 16 px (1920 wide), frames 8-14 305 -> 24, 16-28 209 -> 39;
+  thumb and index skin 0.4 and 0.3 mm into the handle. `view_check.sh` PASS, random run 0 of 5384 frames (5 before).
+
+### Aim soma pass 2
+- Hold: the wrist 37 px lower on a 1080 px high screen, the hand turned about the grip, the knife where it was; the index finger lies against the handle (no window). Settle (frames 25-31) 26-57 px lower.
+- Raise: the knife follows the tip and pommel of the footage; frames 13-16 it turns side-on in front of the opened hand. 41 keys: one per reference frame plus 13.5, 14.25, 14.5, 14.75.
+  `view_mix` mixes the knife's `g`, `flip` and `roll` one by one, so near a flip of 70 degrees two keys a frame apart need keys between them.
+- The wind-up and the cancel carry the knife as before with the new grip.
+- Measured, pass 1 -> pass 2: knife tip error frames 8-14 150 -> 30 px, 14-16 401 -> 100, 16-28 195 -> 12; blade length on the screen at frame 15 51 -> 661 px; digit marks hold 16 -> 13 px,
+  8-14 24 -> 37, 16-28 39 -> 36, 29-36 25 -> 32; largest turn per frame hand 18, knife 45 degrees. `view_check.sh` PASS, random run 0 of 5384.
+- fps (scene 5, novsync, 960x540): standing 169.4-173.9 -> 170.5-174.4, aim held 169.0-172.1 -> 168.3-174.0.
+- Gaps: at frame 15 the tip is 229 px past the reference's; the ring shows beside the hand in frames 24-30 (the reference knife has none); the wrist's height from frame 25 on is inferred, it is out of the reference's frame.
+- Tools: `p2_raise.py`, `p2_dense.py`, `p2_emit.py` in `~/sequences/knife_refs/own/aim_soma`.
+
+### Aim soma pass 3
+- The hold's index finger: knuckle 30, middle 48, end 32 degrees (was 31, 74, 75), its pad against the upper right edge opposite the thumb. The hand turns 14.7 degrees about the knife; the knife's path and the wrist's height on the screen stay. The change fades in over frames 28 to 33 of the raise; the throw and the cancel start from the new hold.
+- `view_check.sh` passes. Tools: `p3_mesh_final.py`, `p3_apply.py`, `p2_emit.py` in `~/sequences/knife_refs/own/aim_soma`.
+
+### Aim soma pass 4
+- The hold's index finger is almost straight: knuckle 45, middle 7, end 5 degrees (was 30, 48, 32). The hand goes over to the new hold in frames 24 to 33 of the raise and its grip on the knife is constant from frame 33; the knife's path stays. The throw and the cancel start from the new hold.
+- `view_check.sh` passes. Tools: `p4_margin.py`, `p4_fade.py`, `p4_apply.py`, `p2_emit.py` in `~/sequences/knife_refs/own/aim_soma`.

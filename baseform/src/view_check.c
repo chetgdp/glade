@@ -6,7 +6,7 @@
 //   view_check keys            per key: the degrees the wrist's range turns the hand, and the back-of-hand direction and elbow swing that need none
 //   view_check keys emit       every track as C source with those written in (~/sequences/knife_refs/polish2/bake_keys.py pastes it into player_rig.c)
 //   view_check bench              microseconds per player_rig_view
-//   view_check probe              stdin: `C` clears the aim's tracks, `R|L t p3 d3 n3 g spin ax curl lunge flip shift swv spread side roll` adds a key, `E t` prints that frame (screen places, limits, pen, gap), `D out.obj` dumps it
+//   view_check probe              stdin: `C` clears the aim's tracks, `R|L t p3 d3 n3 g spin ax curl lunge flip shift swv spread side roll drop pose` adds a key, `P n a20` sets row n of hand_pose, `E t` prints that frame (screen places, limits, pen, gap), `D out.obj` dumps it
 //   view_check dump <clip> <s> out.obj    one held frame of a clip as an OBJ (arms + knife) and out.obj.frame (the hand joints' axes)
 // Per frame:
 //   limits   every joint angle of both arms inside the LIM_ ranges of player_rig.c (wrist, forearm turn, elbow, fingers,
@@ -266,6 +266,32 @@ static float knife_depth(int *joint) {
     if (in > deep) { deep = in; *joint = j - SOMA77_RIGHT_SHOULDER; }
   }
   return deep;
+}
+
+// m from the skin of a right digit's last bone (f: -1 the thumb, 0 the index ...) to the knife's surface, negative inside: the mesh's
+// triangles led by its last two joints, sampled, since the nearest point is seldom a vertex of so coarse a mesh.
+static float pad_gap(int f) {
+  int last = SOMA77_RIGHT_SHOULDER + (f < 0 ? 7 : 12 + 5 * f);
+  float m[12], gap = 1e9f;
+  joint_world(SOMA77_RIGHT_SHOULDER + 3, m);
+  for (int t = 0; t < RIG_MESH_NT; t++) {
+    float c[3][3];
+    int in = 1;
+    for (int k = 0; k < 3 && in; k++) {
+      int v = soma77_index[3 * t + k], best = 0;
+      for (int i = 1; i < 4; i++) if (soma77_weight[4 * v + i] > soma77_weight[4 * v + best]) best = i;
+      int j = soma77_joint[4 * v + best];
+      in = j == last || j == last - 1;
+      float d[3] = { wp[v][0] - m[3], wp[v][1] - m[7], wp[v][2] - m[11] };
+      for (int r = 0; r < 3; r++) c[k][r] = m[r] * d[0] + m[4 + r] * d[1] + m[8 + r] * d[2];
+    }
+    for (int a = 0; in && a <= 8; a++) for (int b = 0; a + b <= 8; b++) {
+      float x = (float)a / 8.0f, y = (float)b / 8.0f, p[3];
+      for (int r = 0; r < 3; r++) p[r] = c[0][r] + (c[1][r] - c[0][r]) * x + (c[2][r] - c[0][r]) * y;
+      gap = fminf(gap, knife_dist(&rig.view_kn, p));
+    }
+  }
+  return gap;
 }
 
 // Segment a-b through triangle t (Moller-Trumbore).
@@ -594,8 +620,8 @@ static void keys(int emit) {
       }
       char gs[32];
       if (out.g == HAND_GRIP_FWD) snprintf(gs, sizeof gs, "HAND_GRIP_FWD"); else if (out.g == HAND_GRIP_REV) snprintf(gs, sizeof gs, "HAND_GRIP_REV"); else snprintf(gs, sizeof gs, "%g", out.g);
-      printf("  { %.3ff, { %s, %s, %s }, { %s, %s, %s }, { %.2ff, %.2ff, %.2ff }, %s, %g, %s, %s, %s, %g, %s, %g, %s, %s, %g },\n", out.t, fnum(out.p[0]), fnum(out.p[1]), fnum(out.p[2]),
-             fnum(out.d[0]), fnum(out.d[1]), fnum(out.d[2]), out.n[0], out.n[1], out.n[2], gs, out.spin, fnum(out.ax), fnum(out.curl), fnum(out.lunge), out.flip, fnum(out.shift), out.swv, fnum(out.spread), fnum(out.side), out.roll);
+      printf("  { %.3ff, { %s, %s, %s }, { %s, %s, %s }, { %.2ff, %.2ff, %.2ff }, %s, %g, %s, %s, %s, %g, %s, %g, %s, %s, %g, %s, %g },\n", out.t, fnum(out.p[0]), fnum(out.p[1]), fnum(out.p[2]),
+             fnum(out.d[0]), fnum(out.d[1]), fnum(out.d[2]), out.n[0], out.n[1], out.n[2], gs, out.spin, fnum(out.ax), fnum(out.curl), fnum(out.lunge), out.flip, fnum(out.shift), out.swv, fnum(out.spread), fnum(out.side), out.roll, fnum(out.drop), out.pose);
     }
   }
 }
@@ -621,6 +647,7 @@ static void screen_line(int clip, float t) {
 // probe: the aim clip's tracks replaced by keys from stdin, a frame of them measured (~/sequences/knife_refs/aimloop/fit.py drives it).
 static void probe(void) {
   static VKey pk[2][128];
+  enum { POSES = sizeof hand_pose / sizeof hand_pose[0] };
   int pn[2] = { 0, 0 };
   char line[1024];
   const float f = 270.0f / VIEW_TANV;
@@ -632,6 +659,12 @@ static void probe(void) {
       char *s = line + 1;
       for (int i = 0; i < (int)(sizeof(VKey) / sizeof(float)); i++) v[i] = strtof(s, &s);
       if (pn[a] < 127) pn[a]++;
+      continue;
+    }
+    if (line[0] == 'P') {
+      char *s = line + 1;
+      int n = (int)strtol(s, &s, 10);
+      if (n > 0 && n < POSES) for (int i = 0; i < 20; i++) hand_pose[n][i / 4][i % 4] = strtof(s, &s);
       continue;
     }
     static Vector3 v[4];
@@ -656,7 +689,7 @@ static void probe(void) {
     skin();
     int pen = knife_cuts(v, SKIN_TOL, &where);
     verbose = sv;
-    printf(" %d %d %d %.4f %.1f %.1f %.3f %.3f %.3f %.3f %.3f %.3f\n", lim, liml, pen, knife_gap(), rig.view_turn[0], rig.view_turn[1], d.x, d.y, -d.z, v[3].x, v[3].y, -v[3].z);   // last: the flat's normal
+    printf(" %d %d %d %.4f %.1f %.1f %.3f %.3f %.3f %.3f %.3f %.3f %.4f %.4f\n", lim, liml, pen, knife_gap(), rig.view_turn[0], rig.view_turn[1], d.x, d.y, -d.z, v[3].x, v[3].y, -v[3].z, pad_gap(-1), pad_gap(0));   // last: the flat's normal, the thumb's and the index finger's skin to the knife
     fflush(stdout);
   }
 }
@@ -674,6 +707,19 @@ int main(int argc, char **argv) {
     player_rig_view(EYE, RIGHT, UP, FWD, 0.0f, 0.0f, VIEW_TANV, RIG_VIEW_IDLE, 0.0f, 1, v);
     player_rig_view(EYE, RIGHT, UP, FWD, 0.0f, 0.0f, VIEW_TANV, RIG_VIEW_IDLE, 0.0f, 1, v);
     dump_obj(argv[4], v, Vector3LengthSqr(v[1]) > 0.0f);
+    {   // the right hand as a row of hand_pose, and the knife's place in it as a key's drop
+      const float (*q)[4] = rig.view_lq[1] + 3;
+      float m[3], v0[3];
+      memcpy(v0, soma77_offset + (SOMA77_RIGHT_SHOULDER + 5) * 3, sizeof v0);
+      norm3(v0);
+      qrot(q[0], v0, m);
+#define FLEX(i) (2.0f * atan2f(q[i][2], q[i][3]) / DEG)
+      printf("pose { %.3f, %.3f, %.3f, %.3f }", asinf(-m[1]) / DEG, FLEX(1), FLEX(2), atan2f(m[2], -m[0]) / DEG);
+      for (int f = 0; f < 4; f++) printf(", { %.3f, %.3f, %.3f, %.3f }", FLEX(5 + 5 * f), FLEX(6 + 5 * f), FLEX(7 + 5 * f), 2.0f * atan2f(q[5 + 5 * f][1], q[5 + 5 * f][3]) / DEG);
+#undef FLEX
+      printf(" drop %.5f\n", HAND_GRIP_Y - rig.view_kn.o[1]);
+    }
+    if (Vector3LengthSqr(v[1]) > 0.0f) printf("skin to the knife: thumb %.4f, index %.4f m\n", pad_gap(-1), pad_gap(0));
     for (int h = 0; h < 2; h++) {
       const float (*q)[4] = rig.view_lq[h ? 0 : 1] + 3;
       printf("%s hand flexion: thumb %.0f %.0f", h ? "left" : "right", 2.0f * atan2f(fabsf(q[1][2]), q[1][3]) / DEG, 2.0f * atan2f(fabsf(q[2][2]), q[2][3]) / DEG);
