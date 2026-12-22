@@ -1,4 +1,4 @@
-// 6ixshift WebGPU Renderer — Data-Oriented Engineering pipeline:
+// 6ixshift WebGPU Renderer (Full City of Toronto, Reverse-Z) — Data-Oriented Engineering pipeline:
 //   State -> update(state, dt) -> upload(state) -> render(state)
 (function (root) {
   const M = root.SixShift.Math;
@@ -8,8 +8,17 @@
   const SHADOW_SIZE = 2048;
   const UNIFORM_FLOATS = 80; // 320 bytes (20 x vec4)
 
-  // Build unit low-poly articulated train/streetcar mesh (stride = 32 bytes: pos3 + norm3 + partId u32 + pad u32)
-  // Coordinates normalized in [-0.5, +0.5] along X (width), Y (height), Z (length, +Z = forward)
+  const PAN_X_MIN = -20500, PAN_X_MAX = 21000;
+  const PAN_Z_MIN = -16500, PAN_Z_MAX = 7500;
+  const DIST_MIN = 250, DIST_MAX = 36000;
+
+  const PRESETS = {
+    downtown: { target: [-100, 35, 500],   yaw: -0.52, pitch: 0.58, distance: 2600 },
+    islands:  { target: [200, 10, 2600],   yaw:  0.35, pitch: 0.48, distance: 4200 },
+    midtown:  { target: [-900, 35, -6200], yaw: -0.40, pitch: 0.60, distance: 4800 },
+    full:     { target: [-500, 0, -4200],  yaw: -0.18, pitch: 0.72, distance: 24500 },
+  };
+
   function buildVehicleUnitMesh() {
     const verts = [];
     const pushQuad = (a, b, c, d, partId) => {
@@ -23,21 +32,17 @@
       }
     };
     const addBox = (x0, x1, y0, y1, z0, z1, partId) => {
-      pushQuad([x0,y1,z0],[x0,y1,z1],[x1,y1,z1],[x1,y1,z0], partId); // +Y
-      pushQuad([x0,y0,z0],[x1,y0,z0],[x1,y0,z1],[x0,y0,z1], partId); // -Y
-      pushQuad([x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1], partId); // +Z front
-      pushQuad([x1,y0,z0],[x0,y0,z0],[x0,y1,z0],[x1,y1,z0], partId); // -Z back
-      pushQuad([x1,y0,z1],[x1,y0,z0],[x1,y1,z0],[x1,y1,z1], partId); // +X
-      pushQuad([x0,y0,z0],[x0,y0,z1],[x0,y1,z1],[x0,y1,z0], partId); // -X
+      pushQuad([x0,y1,z0],[x0,y1,z1],[x1,y1,z1],[x1,y1,z0], partId);
+      pushQuad([x0,y0,z0],[x1,y0,z0],[x1,y0,z1],[x0,y0,z1], partId);
+      pushQuad([x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1], partId);
+      pushQuad([x1,y0,z0],[x0,y0,z0],[x0,y1,z0],[x1,y1,z0], partId);
+      pushQuad([x1,y0,z1],[x1,y0,z0],[x1,y1,z0],[x1,y1,z1], partId);
+      pushQuad([x0,y0,z0],[x0,y0,z1],[x0,y1,z1],[x0,y1,z0], partId);
     };
 
-    // Lower body (part 0: TTC red on streetcars, brushed silver on subways)
     addBox(-0.48, 0.48, -0.48, 0.05, -0.49, 0.49, 0);
-    // Window band (part 2: dark glass)
     addBox(-0.46, 0.46, 0.05, 0.34, -0.47, 0.47, 2);
-    // Roof / accent cap (part 1: crisp white on streetcars, Line 1/2 glow strip on subways)
     addBox(-0.44, 0.44, 0.34, 0.50, -0.48, 0.48, 1);
-    // Front headlight bar (+Z nose, part 3: warm emissive)
     addBox(-0.34, 0.34, -0.22, 0.02, 0.485, 0.515, 3);
 
     const vCount = verts.length / 7;
@@ -67,19 +72,18 @@
   function createInitialState(city) {
     const ttc = TTC.createMockTTC(city.tracks);
     TTC.updateMockTTC(ttc, 0);
+    const d = PRESETS.downtown;
     return {
-      // Camera (high-angle telephoto miniature vantage over Financial District / CN Tower)
       cam: {
-        target: [-100, 35, 340],  // Focus near Union / Financial District / CN Tower
-        yaw: -0.58,               // Looking NE from Harbourfront-SW
-        pitch: 0.62,              // ~35.5 deg elevation
-        distance: 1850,
-        fovDeg: 28,               // Telephoto ~55mm compressed miniature perspective
+        target: [d.target[0], d.target[1], d.target[2]],
+        yaw: d.yaw,
+        pitch: d.pitch,
+        distance: d.distance,
+        fovDeg: 28,
       },
-      // Tilt-shift & X-ray params
       tiltShift: {
         blur: 1.05,
-        bandWidth: 260,
+        bandWidth: 280,
         tiltDeg: 22,
         shiftY: 0.12,
       },
@@ -87,10 +91,8 @@
       xray: 0.0,
       sunHour: 15.5,
       time: 0.0,
-      // Input state
       keys: Object.create(null),
       drag: { active: false, button: 0, lastX: 0, lastY: 0 },
-      // CPU scratch matrices & uniforms
       uniformData: new Float32Array(UNIFORM_FLOATS),
       viewMat: new Float32Array(16),
       projMat: new Float32Array(16),
@@ -99,12 +101,9 @@
       lightViewMat: new Float32Array(16),
       lightProjMat: new Float32Array(16),
       lightViewProjMat: new Float32Array(16),
-      // City & TTC data
       city,
       ttc,
-      // GPU handles (populated in initGPU)
       gpu: null,
-      // FPS tracking
       fpsAcc: 0,
       fpsFrames: 0,
       fpsDisplay: 60,
@@ -135,14 +134,12 @@
     const city = state.city;
     const vehMesh = buildVehicleUnitMesh();
 
-    // Static baked city GPU buffers
     const solidBuf = createBufferFromBytes(device, city.solidBytes, GPUBufferUsage.VERTEX);
     const groundBuf = createBufferFromBytes(device, city.groundBytes, GPUBufferUsage.VERTEX);
     const tunnelBuf = createBufferFromBytes(device, city.tunnelBytes, GPUBufferUsage.VERTEX);
     const surfaceTrackBuf = createBufferFromBytes(device, city.surfaceTrackBytes, GPUBufferUsage.VERTEX);
     const vehMeshBuf = createBufferFromBytes(device, vehMesh.bytes, GPUBufferUsage.VERTEX);
 
-    // Dynamic vehicle instance buffer + uniform buffer
     const vehInstBuf = device.createBuffer({
       size: Math.max(32, state.ttc.data.byteLength),
       usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
@@ -152,7 +149,6 @@
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
-    // Shadow map texture & comparison sampler
     const shadowTex = device.createTexture({
       size: [SHADOW_SIZE, SHADOW_SIZE],
       format: "depth32float",
@@ -171,12 +167,10 @@
       addressModeV: "clamp-to-edge",
     });
 
-    // Shader modules
     const shadowMod = device.createShaderModule({ code: Shaders.SHADOW_WGSL });
     const sceneMod = device.createShaderModule({ code: Shaders.SCENE_WGSL });
     const postMod = device.createShaderModule({ code: Shaders.POST_WGSL });
 
-    // Vertex buffer layouts
     const cityVBL = [{
       arrayStride: 16,
       stepMode: "vertex",
@@ -205,7 +199,7 @@
       },
     ];
 
-    // Shadow pipelines
+    // Shadow pipelines (standard ortho depthCompare: less)
     const shadowBGL = device.createBindGroupLayout({
       entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: "uniform" } }],
     });
@@ -234,7 +228,7 @@
       entries: [{ binding: 0, resource: { buffer: uniformBuf } }],
     });
 
-    // Main scene pipelines (HDR rgba16float + depth32float)
+    // Main scene pipelines (HDR rgba16float + Reverse-Z depth32float, depthCompare: greater)
     const sceneBGL = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
@@ -253,35 +247,35 @@
       vertex: { module: sceneMod, entryPoint: "vs_city", buffers: cityVBL },
       fragment: { module: sceneMod, entryPoint: "fs_opaque", targets: [{ format: "rgba16float" }] },
       primitive: { topology: "triangle-list", cullMode: "back" },
-      depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "less" },
+      depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "greater" },
     });
     const ribbonOpaquePipe = device.createRenderPipeline({
       layout: scenePL,
       vertex: { module: sceneMod, entryPoint: "vs_city", buffers: cityVBL },
       fragment: { module: sceneMod, entryPoint: "fs_opaque", targets: [{ format: "rgba16float" }] },
       primitive: { topology: "triangle-list", cullMode: "none" },
-      depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "less" },
+      depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "greater" },
     });
     const cityXrayPipe = device.createRenderPipeline({
       layout: scenePL,
       vertex: { module: sceneMod, entryPoint: "vs_city", buffers: cityVBL },
       fragment: { module: sceneMod, entryPoint: "fs_xray_city", targets: [{ format: "rgba16float", blend: alphaBlend }] },
       primitive: { topology: "triangle-list", cullMode: "back" },
-      depthStencil: { format: "depth32float", depthWriteEnabled: false, depthCompare: "less" },
+      depthStencil: { format: "depth32float", depthWriteEnabled: false, depthCompare: "greater" },
     });
     const groundXrayPipe = device.createRenderPipeline({
       layout: scenePL,
       vertex: { module: sceneMod, entryPoint: "vs_city", buffers: cityVBL },
       fragment: { module: sceneMod, entryPoint: "fs_xray_ground", targets: [{ format: "rgba16float", blend: alphaBlend }] },
       primitive: { topology: "triangle-list", cullMode: "none" },
-      depthStencil: { format: "depth32float", depthWriteEnabled: false, depthCompare: "less" },
+      depthStencil: { format: "depth32float", depthWriteEnabled: false, depthCompare: "greater" },
     });
     const vehiclePipe = device.createRenderPipeline({
       layout: scenePL,
       vertex: { module: sceneMod, entryPoint: "vs_vehicle", buffers: vehicleVBL },
       fragment: { module: sceneMod, entryPoint: "fs_opaque", targets: [{ format: "rgba16float" }] },
       primitive: { topology: "triangle-list", cullMode: "back" },
-      depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "less" },
+      depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "greater" },
     });
     const sceneBG = device.createBindGroup({
       layout: sceneBGL,
@@ -292,7 +286,6 @@
       ],
     });
 
-    // Post-process Tilt-Shift DoF + ACES pipeline
     const postBGL = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
@@ -366,13 +359,10 @@
     });
   }
 
-  // Pure state update: camera WASD pan, smooth X-ray interpolation, mock TTC step
   function update(state, dt) {
     state.time += dt;
-    // Smooth X-ray blend
     state.xray += (state.xrayTarget - state.xray) * Math.min(1, dt * 8.5);
 
-    // WASD / Arrow camera pan in camera-relative XZ plane
     const panSpeed = state.cam.distance * 0.55 * dt;
     const fx = -Math.sin(state.cam.yaw), fz = -Math.cos(state.cam.yaw);
     const rx = Math.cos(state.cam.yaw), rz = -Math.sin(state.cam.yaw);
@@ -383,14 +373,12 @@
     if (state.keys["KeyA"] || state.keys["ArrowLeft"])  { mx -= rx; mz -= rz; }
     if (mx !== 0 || mz !== 0) {
       const l = Math.hypot(mx, mz);
-      state.cam.target[0] = Math.max(-1800, Math.min(1800, state.cam.target[0] + (mx / l) * panSpeed));
-      state.cam.target[2] = Math.max(-2100, Math.min(2000, state.cam.target[2] + (mz / l) * panSpeed));
+      state.cam.target[0] = Math.max(PAN_X_MIN, Math.min(PAN_X_MAX, state.cam.target[0] + (mx / l) * panSpeed));
+      state.cam.target[2] = Math.max(PAN_Z_MIN, Math.min(PAN_Z_MAX, state.cam.target[2] + (mz / l) * panSpeed));
     }
 
-    // Step mock TTC vehicles
     TTC.updateMockTTC(state.ttc, dt);
 
-    // FPS counter
     state.fpsAcc += dt;
     state.fpsFrames++;
     if (state.fpsAcc >= 0.4) {
@@ -402,7 +390,6 @@
     }
   }
 
-  // Compute matrices & upload uniforms + vehicle instances to GPU
   function upload(state) {
     const g = state.gpu;
     resizeTargets(state);
@@ -418,46 +405,63 @@
 
     const aspect = g.width / g.height;
     M.mat4LookAt(state.viewMat, eye, c.target, [0, 1, 0]);
-    M.mat4PerspectiveAsymmetric(
+    M.mat4PerspectiveAsymmetricReverseZ(
       state.projMat,
       (c.fovDeg * Math.PI) / 180,
       aspect,
       25.0,
-      14000.0,
+      90000.0,
       state.tiltShift.shiftY
     );
     M.mat4Mul(state.viewProjMat, state.projMat, state.viewMat);
     M.mat4Invert(state.invViewProjMat, state.viewProjMat);
 
     // Sun position & color from sunHour (7:00 .. 19:30)
-    const tDay = (state.sunHour - 6.0) / 14.0; // 0=dawn, 0.5=noon, 1=dusk
+    const tDay = (state.sunHour - 6.0) / 14.0;
     const sunElev = Math.max(0.14, Math.sin(Math.max(0.05, Math.min(0.95, tDay)) * Math.PI) * 1.12);
-    const sunAz = (tDay - 0.5) * 2.55 + 0.35; // Sweeps East -> South -> West
+    const sunAz = (tDay - 0.5) * 2.55 + 0.35;
     const sdx = Math.sin(sunAz) * Math.cos(sunElev);
     const sdy = Math.sin(sunElev);
     const sdz = Math.cos(sunAz) * Math.cos(sunElev);
     const sl = Math.hypot(sdx, sdy, sdz) || 1;
     const sunDir = [sdx / sl, sdy / sl, sdz / sl];
 
-    // Golden-hour warmth when sun is low
     const lowSun = Math.max(0, 1.0 - sunElev / 0.55);
     const sunCol = [1.0, 0.96 - lowSun * 0.22, 0.90 - lowSun * 0.42];
     const sunInt = 2.85 - lowSun * 0.55;
     const skyCol = [0.46 - lowSun * 0.12, 0.66 - lowSun * 0.18, 0.92 - lowSun * 0.15];
     const horCol = [0.76 + lowSun * 0.14, 0.80 - lowSun * 0.08, 0.86 - lowSun * 0.22];
 
-    // Directional shadow frustum covering downtown Toronto
-    const lightEye = [sunDir[0] * 3200, sunDir[1] * 3200, sunDir[2] * 3200];
+    // Dynamic directional shadow frustum following cam.target, scaled to cam.distance, snapped to shadow texel grid
+    const halfExtent = Math.max(700, Math.min(26000, c.distance * 1.15));
+    const texelWorld = (2.0 * halfExtent) / SHADOW_SIZE;
+    const lightDist = 36000.0;
+    const lightEye = [sunDir[0] * lightDist, sunDir[1] * lightDist, sunDir[2] * lightDist];
     M.mat4LookAt(state.lightViewMat, lightEye, [0, 0, 0], [0, 1, 0]);
-    M.mat4Ortho(state.lightProjMat, -2400, 2400, -2400, 2400, 400, 7200);
-    M.mat4Mul(state.lightViewProjMat, state.lightProjMat, state.lightViewMat);
 
-    // 3D Tilted Focal Plane passing through camera target:
-    // Start with camera forward vector, then rotate around camera-right by tiltDeg!
+    const lv = state.lightViewMat;
+    const tx = lv[0] * c.target[0] + lv[4] * 0 + lv[8]  * c.target[2] + lv[12];
+    const ty = lv[1] * c.target[0] + lv[5] * 0 + lv[9]  * c.target[2] + lv[13];
+    const tz = lv[2] * c.target[0] + lv[6] * 0 + lv[10] * c.target[2] + lv[14];
+    const sx = Math.floor(tx / texelWorld) * texelWorld;
+    const sySnap = Math.floor(ty / texelWorld) * texelWorld;
+    const zCenter = -tz;
+    const zHalf = Math.max(2200, halfExtent * 1.65);
+
+    M.mat4Ortho(
+      state.lightProjMat,
+      sx - halfExtent, sx + halfExtent,
+      sySnap - halfExtent, sySnap + halfExtent,
+      Math.max(100, zCenter - zHalf),
+      zCenter + zHalf
+    );
+    M.mat4Mul(state.lightViewProjMat, state.lightProjMat, state.lightViewMat);
+    const shadowBias = Math.max(1.4, Math.min(26.0, texelWorld * 1.35));
+
+    // 3D Tilted Focal Plane passing through camera target
     let fx = c.target[0] - eye[0], fy = c.target[1] - eye[1], fz = c.target[2] - eye[2];
     const fl = Math.hypot(fx, fy, fz) || 1;
     fx /= fl; fy /= fl; fz /= fl;
-    // Camera up vector (approx: forward x right)
     const rx = Math.cos(c.yaw), ry = 0, rz = -Math.sin(c.yaw);
     const ux = ry * fz - rz * fy, uy = rz * fx - rx * fz, uz = rx * fy - ry * fx;
     const ul = Math.hypot(ux, uy, uz) || 1;
@@ -470,7 +474,6 @@
     nx /= nl; ny /= nl; nz /= nl;
     const planeW = -(nx * c.target[0] + ny * c.target[1] + nz * c.target[2]);
 
-    // Pack FrameUniforms (80 floats = 320 bytes)
     const u = state.uniformData;
     u.set(state.viewProjMat, 0);
     u.set(state.invViewProjMat, 16);
@@ -478,10 +481,10 @@
     u[48] = eye[0]; u[49] = eye[1]; u[50] = eye[2]; u[51] = state.time;
     u[52] = sunDir[0]; u[53] = sunDir[1]; u[54] = sunDir[2]; u[55] = sunInt;
     u[56] = nx; u[57] = ny; u[58] = nz; u[59] = planeW;
-    const zoomBand = state.tiltShift.bandWidth * Math.max(0.45, state.cam.distance / 1850.0);
+    const zoomBand = state.tiltShift.bandWidth * Math.max(0.35, state.cam.distance / 2200.0);
     u[60] = state.tiltShift.blur; u[61] = zoomBand; u[62] = state.xray; u[63] = aspect;
     u[64] = g.width; u[65] = g.height; u[66] = 1 / g.width; u[67] = 1 / g.height;
-    u[68] = sunCol[0]; u[69] = sunCol[1]; u[70] = sunCol[2]; u[71] = 0;
+    u[68] = sunCol[0]; u[69] = sunCol[1]; u[70] = sunCol[2]; u[71] = shadowBias;
     u[72] = skyCol[0]; u[73] = skyCol[1]; u[74] = skyCol[2]; u[75] = 0;
     u[76] = horCol[0]; u[77] = horCol[1]; u[78] = horCol[2]; u[79] = 0;
 
@@ -494,7 +497,7 @@
     const city = state.city;
     const enc = g.device.createCommandEncoder();
 
-    // Pass 1: Directional Shadow Map
+    // Pass 1: Directional Shadow Map (standard depth: clear 1.0)
     const shPass = enc.beginRenderPass({
       colorAttachments: [],
       depthStencilAttachment: {
@@ -518,7 +521,7 @@
     }
     shPass.end();
 
-    // Pass 2: Main Baseform PBR Scene (+ X-Ray mode)
+    // Pass 2: Main Baseform PBR Scene (+ X-Ray mode, Reverse-Z: clear 0.0)
     const xr = state.xray;
     const clearCol = xr > 0.02
       ? { r: 0.06 * xr + state.uniformData[76] * (1 - xr), g: 0.09 * xr + state.uniformData[77] * (1 - xr), b: 0.14 * xr + state.uniformData[78] * (1 - xr), a: 1.0 }
@@ -533,7 +536,7 @@
       }],
       depthStencilAttachment: {
         view: g.sceneDepthView,
-        depthClearValue: 1.0,
+        depthClearValue: 0.0,
         depthLoadOp: "clear",
         depthStoreOp: "store",
       },
@@ -541,7 +544,6 @@
     scPass.setBindGroup(0, g.sceneBG);
 
     if (xr < 0.02) {
-      // Standard opaque miniature pass
       if (city.groundVertCount > 0) {
         scPass.setPipeline(g.ribbonOpaquePipe);
         scPass.setVertexBuffer(0, g.groundBuf);
@@ -564,8 +566,6 @@
         scPass.draw(g.vehMeshCount, state.ttc.count);
       }
     } else {
-      // X-Ray pass: draw glowing underground tunnels + stations + all TTC vehicles opaque first,
-      // then ghosted translucent ground & city skyline on top!
       if (city.tunnelVertCount > 0) {
         scPass.setPipeline(g.ribbonOpaquePipe);
         scPass.setVertexBuffer(0, g.tunnelBuf);
@@ -595,7 +595,7 @@
     }
     scPass.end();
 
-    // Pass 3: Depth-Based 3D Tilted Focal Plane Tilt-Shift DoF + ACES Tonemap
+    // Pass 3: Reverse-Z Tilt-Shift DoF + ACES Tonemap
     const postPass = enc.beginRenderPass({
       colorAttachments: [{
         view: g.context.getCurrentTexture().createView(),
@@ -618,13 +618,22 @@
       const btn = document.getElementById("btn-xray");
       if (btn) btn.classList.toggle("active", state.xrayTarget > 0.5);
     };
-    const resetView = () => {
-      state.cam.target[0] = -100; state.cam.target[1] = 35; state.cam.target[2] = 340;
-      state.cam.yaw = -0.58; state.cam.pitch = 0.62; state.cam.distance = 1850;
+    const applyPreset = (name) => {
+      const p = PRESETS[name] || PRESETS.downtown;
+      state.cam.target[0] = p.target[0];
+      state.cam.target[1] = p.target[1];
+      state.cam.target[2] = p.target[2];
+      state.cam.yaw = p.yaw;
+      state.cam.pitch = p.pitch;
+      state.cam.distance = p.distance;
     };
 
     document.getElementById("btn-xray")?.addEventListener("click", toggleXray);
-    document.getElementById("btn-reset")?.addEventListener("click", resetView);
+    document.getElementById("btn-reset")?.addEventListener("click", () => applyPreset("downtown"));
+    document.getElementById("pre-downtown")?.addEventListener("click", () => applyPreset("downtown"));
+    document.getElementById("pre-islands")?.addEventListener("click", () => applyPreset("islands"));
+    document.getElementById("pre-midtown")?.addEventListener("click", () => applyPreset("midtown"));
+    document.getElementById("pre-full")?.addEventListener("click", () => applyPreset("full"));
 
     const bindRange = (id, valId, fmt, setter) => {
       const el = document.getElementById(id);
@@ -648,13 +657,12 @@
       return String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0");
     }, v => { state.sunHour = v; });
 
-    // Static vehicle counts
     const setTxt = (id, txt) => { const e = document.getElementById(id); if (e) e.textContent = txt; };
     setTxt("st-veh", String(state.ttc.count));
     setTxt("st-sub", String(state.ttc.subwayCount));
+    setTxt("st-lrt", String(state.ttc.lrtCount));
     setTxt("st-sc",  String(state.ttc.streetcarCount));
 
-    // Mouse orbit & pan
     canvas.addEventListener("contextmenu", e => e.preventDefault());
     canvas.addEventListener("pointerdown", e => {
       state.drag.active = true;
@@ -677,8 +685,8 @@
         const scale = state.cam.distance * 0.0011;
         const rx = Math.cos(state.cam.yaw), rz = -Math.sin(state.cam.yaw);
         const fx = -Math.sin(state.cam.yaw), fz = -Math.cos(state.cam.yaw);
-        state.cam.target[0] = Math.max(-1800, Math.min(1800, state.cam.target[0] + (-dx * rx + dy * fx) * scale));
-        state.cam.target[2] = Math.max(-2100, Math.min(2000, state.cam.target[2] + (-dx * rz + dy * fz) * scale));
+        state.cam.target[0] = Math.max(PAN_X_MIN, Math.min(PAN_X_MAX, state.cam.target[0] + (-dx * rx + dy * fx) * scale));
+        state.cam.target[2] = Math.max(PAN_Z_MIN, Math.min(PAN_Z_MAX, state.cam.target[2] + (-dx * rz + dy * fz) * scale));
       }
     });
     const endDrag = () => { state.drag.active = false; };
@@ -688,13 +696,17 @@
     canvas.addEventListener("wheel", e => {
       e.preventDefault();
       const factor = Math.exp(e.deltaY * 0.001);
-      state.cam.distance = Math.max(260, Math.min(5200, state.cam.distance * factor));
+      state.cam.distance = Math.max(DIST_MIN, Math.min(DIST_MAX, state.cam.distance * factor));
     }, { passive: false });
 
     window.addEventListener("keydown", e => {
       state.keys[e.code] = true;
       if (e.code === "KeyX" && !e.repeat) toggleXray();
-      if (e.code === "KeyR" && !e.repeat) resetView();
+      if (e.code === "KeyR" && !e.repeat) applyPreset("downtown");
+      if (e.code === "Digit1" && !e.repeat) applyPreset("downtown");
+      if (e.code === "Digit2" && !e.repeat) applyPreset("islands");
+      if (e.code === "Digit3" && !e.repeat) applyPreset("midtown");
+      if (e.code === "Digit4" && !e.repeat) applyPreset("full");
     });
     window.addEventListener("keyup", e => { state.keys[e.code] = false; });
   }

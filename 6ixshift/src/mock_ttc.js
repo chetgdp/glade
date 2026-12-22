@@ -1,70 +1,81 @@
-// Clean mock live TTC boundary.
-// Produces a flat Float32Array of vehicles matching what a live BusTime + gtfsrt.ttc.ca poller will write:
-// Stride = 8 floats per vehicle: [x, y, z, yaw, mode, routeId, occupancy, lengthScale]
-//   mode: 0 = surface streetcar, 1 = underground subway
+// Deterministic mock live TTC vehicle feed across full City of Toronto:
+// Lines 1, 2, 4 (subways, mode=1), Lines 5, 6 (LRTs, mode=2), Streetcars 501-512 (mode=0).
+// Writes directly into a flat Float32Array (8 floats / 32 bytes per vehicle):
+//   [x, y, z, yaw, mode, routeId, occupancy, scale]
+// Designed so real BusTime GTFS-RT + gtfsrt.ttc.ca/trips/subway can drop straight into the same buffer.
 (function (root) {
   const VEHICLE_STRIDE = 8;
 
   function sampleTrack(track, dist, dir, laneOffset) {
-    const clamped = Math.max(0, Math.min(track.totalLen, dist));
+    const pts = track.pts;
     const cum = track.cumDist;
-    // Binary search segment
-    let lo = 0, hi = track.pointCount - 1;
+    const n = track.pointCount;
+    const d = Math.max(0, Math.min(track.totalLen, dist));
+
+    let lo = 0, hi = n - 1;
     while (lo + 1 < hi) {
       const mid = (lo + hi) >> 1;
-      if (cum[mid] <= clamped) lo = mid; else hi = mid;
+      if (cum[mid] <= d) lo = mid;
+      else hi = mid;
     }
+
     const segLen = Math.max(1e-4, cum[hi] - cum[lo]);
-    const t = (clamped - cum[lo]) / segLen;
-    const ax = track.pts[lo * 3], ay = track.pts[lo * 3 + 1], az = track.pts[lo * 3 + 2];
-    const bx = track.pts[hi * 3], by = track.pts[hi * 3 + 1], bz = track.pts[hi * 3 + 2];
+    const t = (d - cum[lo]) / segLen;
+    const ax = pts[lo * 3 + 0], ay = pts[lo * 3 + 1], az = pts[lo * 3 + 2];
+    const bx = pts[hi * 3 + 0], by = pts[hi * 3 + 1], bz = pts[hi * 3 + 2];
+
     let dx = bx - ax, dz = bz - az;
-    const dl = Math.hypot(dx, dz) || 1;
-    dx /= dl; dz /= dl;
     if (dir < 0) { dx = -dx; dz = -dz; }
-    // Perpendicular right offset so opposing directions pass cleanly
-    const rx = -dz * laneOffset;
-    const rz = dx * laneOffset;
+    const l = Math.hypot(dx, dz) || 1;
+    const nx = dx / l, nz = dz / l;
+    const rx = -nz, rz = nx;
+
     return {
-      x: ax + (bx - ax) * t + rx,
+      x: ax + (bx - ax) * t + rx * laneOffset,
       y: ay + (by - ay) * t,
-      z: az + (bz - az) * t + rz,
-      yaw: Math.atan2(dx, dz),
+      z: az + (bz - az) * t + rz * laneOffset,
+      yaw: Math.atan2(nx, nz),
     };
   }
 
   function createMockTTC(tracks) {
     const agents = [];
-    // Deterministic pseudo-random helper
-    let seed = 619416;
+    let seed = 133742;
     const rand = () => {
       seed = (seed * 1664525 + 1013904223) >>> 0;
       return seed / 4294967296;
     };
 
     for (const tr of tracks) {
-      if (tr.totalLen < 200) continue;
-      const isSubway = tr.mode === 1;
-      const countPerDir = isSubway
-        ? (tr.routeId === 1 ? 7 : 4)
-        : Math.max(3, Math.round(tr.totalLen / 750));
+      if (tr.totalLen < 120) continue;
+      const mode = tr.mode; // 0 = streetcar, 1 = subway, 2 = LRT
+      let count = 8;
+      if (tr.routeId === 1) count = 34;
+      else if (tr.routeId === 2) count = 26;
+      else if (tr.routeId === 4) count = 6;
+      else if (tr.routeId === 5) count = 18;
+      else if (tr.routeId === 6) count = 12;
+      else count = Math.max(4, Math.min(18, Math.round(tr.totalLen / 1150)));
 
-      for (const dir of [1, -1]) {
-        for (let i = 0; i < countPerDir; i++) {
-          const baseDist = ((i + 0.15 + rand() * 0.25) / countPerDir) * tr.totalLen;
-          agents.push({
-            track: tr,
-            routeId: tr.routeId,
-            mode: tr.mode,
-            dir,
-            dist: baseDist,
-            baseSpeed: isSubway ? (32 + rand() * 6) : (16 + rand() * 5), // miniature timelapse feel
-            dwellTimer: 0,
-            lastStopIdx: -1,
-            occupancy: Math.floor(rand() * 3), // 0=empty, 1=seats, 2=full
-            laneOffset: isSubway ? (dir > 0 ? 3.2 : -3.2) : (dir > 0 ? 2.1 : -2.1),
-          });
-        }
+      for (let i = 0; i < count; i++) {
+        const dir = (i & 1) === 0 ? 1 : -1;
+        const frac = (i + 0.35 + rand() * 0.3) / count;
+        const baseSpeed = mode === 1 ? (52 + rand() * 10)
+                        : mode === 2 ? (40 + rand() * 8)
+                        : (22 + rand() * 6);
+        const laneOffset = (mode === 1 ? 4.2 : mode === 2 ? 3.2 : 2.3) * dir;
+        agents.push({
+          track: tr,
+          routeId: tr.routeId,
+          mode,
+          dist: frac * tr.totalLen,
+          dir,
+          baseSpeed,
+          laneOffset,
+          dwellTimer: 0,
+          lastStopIdx: -1,
+          occupancy: Math.floor(rand() * 3),
+        });
       }
     }
 
@@ -73,6 +84,7 @@
       agents,
       count: agents.length,
       subwayCount: agents.filter(a => a.mode === 1).length,
+      lrtCount: agents.filter(a => a.mode === 2).length,
       streetcarCount: agents.filter(a => a.mode === 0).length,
       stride: VEHICLE_STRIDE,
       data,
@@ -92,16 +104,15 @@
       if (a.dwellTimer > 0) {
         a.dwellTimer = Math.max(0, a.dwellTimer - stepDt);
       } else {
-        // Smooth ease-in/out near stations
         let speedScale = 1.0;
         for (let s = 0; s < stops.length; s++) {
           const dToStop = Math.abs(a.dist - stops[s]);
-          if (dToStop < 55) {
-            speedScale = Math.min(speedScale, 0.25 + 0.75 * (dToStop / 55));
+          if (dToStop < 70) {
+            speedScale = Math.min(speedScale, 0.25 + 0.75 * (dToStop / 70));
           }
-          if (dToStop < 8 && s !== a.lastStopIdx) {
+          if (dToStop < 10 && s !== a.lastStopIdx) {
             a.lastStopIdx = s;
-            a.dwellTimer = a.mode === 1 ? 1.8 : 1.1;
+            a.dwellTimer = a.mode === 1 ? 1.8 : a.mode === 2 ? 1.4 : 1.0;
             break;
           }
         }
@@ -121,14 +132,15 @@
 
       const pose = sampleTrack(tr, a.dist, a.dir, a.laneOffset);
       const o = i * stride;
+      const yOff = a.mode === 1 ? 3.2 : (a.mode === 2 ? 2.6 : 2.3);
       out[o + 0] = pose.x;
-      out[o + 1] = pose.y + (a.mode === 1 ? 3.2 : 2.3);
+      out[o + 1] = pose.y + yOff;
       out[o + 2] = pose.z;
       out[o + 3] = pose.yaw;
       out[o + 4] = a.mode;
       out[o + 5] = a.routeId;
       out[o + 6] = a.occupancy;
-      out[o + 7] = a.mode === 1 ? 1.0 : 1.0;
+      out[o + 7] = 1.0;
     }
     return mock;
   }

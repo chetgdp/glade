@@ -1,4 +1,4 @@
-// Minimal column-major Float32Array math for WebGPU (NDC Z in [0, 1])
+// Minimal column-major Float32Array math for WebGPU (NDC Z in [0, 1], Reverse-Z support)
 (function (root) {
   const M = {};
 
@@ -19,8 +19,9 @@
     return out;
   };
 
-  // WebGPU asymmetric perspective (NDC Z in [0, 1]) supporting true optical vertical shift
-  M.mat4PerspectiveAsymmetric = function (out, fovyRad, aspect, near, far, shiftY) {
+  // WebGPU Reverse-Z asymmetric perspective (NDC Z in [0, 1]: near -> 1.0, far -> 0.0)
+  // Eliminates depth-buffer z-fighting across city-wide distances (25 m .. 90,000 m).
+  M.mat4PerspectiveAsymmetricReverseZ = function (out, fovyRad, aspect, near, far, shiftY) {
     const halfH = near * Math.tan(fovyRad * 0.5);
     const halfW = halfH * aspect;
     const dy = (shiftY || 0) * halfH;
@@ -31,13 +32,13 @@
     out[5]  = (2 * near) / (t - b);
     out[8]  = (r + l) / (r - l);
     out[9]  = (t + b) / (t - b);
-    out[10] = -far / (far - near);
+    out[10] = near / (far - near);
     out[11] = -1;
-    out[14] = -(far * near) / (far - near);
+    out[14] = (far * near) / (far - near);
     return out;
   };
 
-  // WebGPU orthographic projection (NDC Z in [0, 1])
+  // Standard WebGPU orthographic projection (NDC Z in [0, 1]: near -> 0.0, far -> 1.0)
   M.mat4Ortho = function (out, l, r, b, t, near, far) {
     out.fill(0);
     out[0]  = 2 / (r - l);
@@ -86,7 +87,7 @@
     const b10 = a21 * a33 - a23 * a31, b11 = a22 * a33 - a23 * a32;
 
     let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
-    if (Math.abs(det) < 1e-12) return M.mat4Identity(out);
+    if (Math.abs(det) < 1e-18) return M.mat4Identity(out);
     det = 1.0 / det;
 
     out[0]  = (a11 * b11 - a12 * b10 + a13 * b09) * det;

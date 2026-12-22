@@ -3,7 +3,7 @@
 <div id="hud">
   <div class="hud-header">
     <span class="hud-title">6IXSHIFT</span>
-    <span class="hud-sub">Toronto · WebGPU</span>
+    <span class="hud-sub">Full Toronto · WebGPU</span>
   </div>
 
   <div class="btn-row">
@@ -11,13 +11,20 @@
     <button id="btn-reset" class="hud-btn" title="Reset Camera (R)">Reset [R]</button>
   </div>
 
+  <div class="preset-row">
+    <button id="pre-downtown" class="hud-btn hud-btn-sm" title="Downtown Core (1)">Downtown</button>
+    <button id="pre-islands" class="hud-btn hud-btn-sm" title="Toronto Islands & Harbour (2)">Islands</button>
+    <button id="pre-midtown" class="hud-btn hud-btn-sm" title="Yonge-Eglinton & Midtown (3)">Midtown</button>
+    <button id="pre-full" class="hud-btn hud-btn-sm" title="Full City of Toronto (4)">Full City</button>
+  </div>
+
   <div class="ctrl">
-    <div class="ctrl-label"><span>Tilt-Shift Blur</span><span id="val-blur" class="ctrl-val">1.00</span></div>
+    <div class="ctrl-label"><span>Tilt-Shift Blur</span><span id="val-blur" class="ctrl-val">1.05</span></div>
     <input id="sl-blur" type="range" min="0" max="2.2" step="0.05" value="1.05">
   </div>
   <div class="ctrl">
-    <div class="ctrl-label"><span>Focus Band</span><span id="val-band" class="ctrl-val">260 m</span></div>
-    <input id="sl-band" type="range" min="80" max="700" step="10" value="260">
+    <div class="ctrl-label"><span>Focus Band</span><span id="val-band" class="ctrl-val">280 m</span></div>
+    <input id="sl-band" type="range" min="80" max="900" step="10" value="280">
   </div>
   <div class="ctrl">
     <div class="ctrl-label"><span>Plane Tilt</span><span id="val-tilt" class="ctrl-val">22°</span></div>
@@ -36,22 +43,26 @@
     <div>FPS: <strong id="st-fps">--</strong></div>
     <div>TTC: <strong id="st-veh">--</strong></div>
     <div>Subways: <strong id="st-sub">--</strong></div>
+    <div>LRTs: <strong id="st-lrt">--</strong></div>
     <div>Streetcars: <strong id="st-sc">--</strong></div>
   </div>
 
   <div class="hud-legend">
-    <span><i class="dot dot-l1"></i>Line 1</span>
-    <span><i class="dot dot-l2"></i>Line 2</span>
+    <span><i class="dot dot-l1"></i>L1</span>
+    <span><i class="dot dot-l2"></i>L2</span>
+    <span><i class="dot dot-l4"></i>L4</span>
+    <span><i class="dot dot-l5"></i>L5</span>
+    <span><i class="dot dot-l6"></i>L6</span>
     <span><i class="dot dot-sc"></i>Streetcars</span>
   </div>
   <div class="hud-hint">
-    Drag: Orbit · Right-drag / WASD: Pan · Wheel: Zoom · X: X-Ray
+    Drag: Orbit · Right-drag / WASD: Pan · Wheel: Zoom · 1-4: Views · X: X-Ray
   </div>
 </div>
 
 <div id="fallback">
   <div class="fb-card">
     <h2>WebGPU Required</h2>
-    <p id="fb-msg">6ixshift uses WebGPU for baseform PBR lighting, shadow mapping, and 3D depth-based tilt-shift DoF. Open this file in a WebGPU-capable browser (Chrome 113+, Edge 113+, Safari 18+, or Firefox Nightly with WebGPU enabled).</p>
+    <p id="fb-msg">6ixshift uses WebGPU for baseform PBR lighting, shadow mapping, and Reverse-Z 3D depth-based tilt-shift DoF. Open this file in a WebGPU-capable browser (Chrome 113+, Edge 113+, Safari 18+, or Firefox Nightly with WebGPU enabled).</p>
   </div>
 </div>
