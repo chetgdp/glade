@@ -1,0 +1,57 @@
+<canvas id="gpu-canvas"></canvas>
+
+<div id="hud">
+  <div class="hud-header">
+    <span class="hud-title">6IXSHIFT</span>
+    <span class="hud-sub">Toronto · WebGPU</span>
+  </div>
+
+  <div class="btn-row">
+    <button id="btn-xray" class="hud-btn" title="Toggle Underground TTC X-Ray (X)">X-Ray [X]</button>
+    <button id="btn-reset" class="hud-btn" title="Reset Camera (R)">Reset [R]</button>
+  </div>
+
+  <div class="ctrl">
+    <div class="ctrl-label"><span>Tilt-Shift Blur</span><span id="val-blur" class="ctrl-val">1.00</span></div>
+    <input id="sl-blur" type="range" min="0" max="2.2" step="0.05" value="1.05">
+  </div>
+  <div class="ctrl">
+    <div class="ctrl-label"><span>Focus Band</span><span id="val-band" class="ctrl-val">260 m</span></div>
+    <input id="sl-band" type="range" min="80" max="700" step="10" value="260">
+  </div>
+  <div class="ctrl">
+    <div class="ctrl-label"><span>Plane Tilt</span><span id="val-tilt" class="ctrl-val">22°</span></div>
+    <input id="sl-tilt" type="range" min="-45" max="45" step="1" value="22">
+  </div>
+  <div class="ctrl">
+    <div class="ctrl-label"><span>Vertical Shift</span><span id="val-shift" class="ctrl-val">0.12</span></div>
+    <input id="sl-shift" type="range" min="-0.35" max="0.35" step="0.01" value="0.12">
+  </div>
+  <div class="ctrl">
+    <div class="ctrl-label"><span>Sun Hour</span><span id="val-sun" class="ctrl-val">15:30</span></div>
+    <input id="sl-sun" type="range" min="7" max="19.5" step="0.25" value="15.5">
+  </div>
+
+  <div class="hud-stats">
+    <div>FPS: <strong id="st-fps">--</strong></div>
+    <div>TTC: <strong id="st-veh">--</strong></div>
+    <div>Subways: <strong id="st-sub">--</strong></div>
+    <div>Streetcars: <strong id="st-sc">--</strong></div>
+  </div>
+
+  <div class="hud-legend">
+    <span><i class="dot dot-l1"></i>Line 1</span>
+    <span><i class="dot dot-l2"></i>Line 2</span>
+    <span><i class="dot dot-sc"></i>Streetcars</span>
+  </div>
+  <div class="hud-hint">
+    Drag: Orbit · Right-drag / WASD: Pan · Wheel: Zoom · X: X-Ray
+  </div>
+</div>
+
+<div id="fallback">
+  <div class="fb-card">
+    <h2>WebGPU Required</h2>
+    <p id="fb-msg">6ixshift uses WebGPU for baseform PBR lighting, shadow mapping, and 3D depth-based tilt-shift DoF. Open this file in a WebGPU-capable browser (Chrome 113+, Edge 113+, Safari 18+, or Firefox Nightly with WebGPU enabled).</p>
+  </div>
+</div>

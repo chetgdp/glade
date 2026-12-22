@@ -1,0 +1,18 @@
+pack:
+  runtime:
+    enabled: false
+  metadata:
+    title: "6ixshift — Downtown Toronto Tilt-Shift WebGPU"
+    author: "chǝЧ"
+    description: "Low-poly baseform WebGPU tilt-shift miniature of downtown Toronto with live TTC streetcars and subways, packed by Histos."
+  css:
+    - ./src/app.css
+  html:
+    - ./src/app.html
+  scripts:
+    - ./src/city_blob.js
+    - ./src/math.js
+    - ./src/city_loader.js
+    - ./src/mock_ttc.js
+    - ./src/shaders.js
+    - ./src/renderer.js
